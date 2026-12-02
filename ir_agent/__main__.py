@@ -101,20 +101,26 @@ def main(argv: list[str] | None = None) -> int:
         print(err, file=sys.stderr)
         return 2
 
-    if a.views:
-        # 产物目录属于哪家公司、哪一期、哪个时点，以它自己的 state.json 为准：对不上会拿别家的数盖掉它，
-        # 或用分析时点之后才披露的数去配旧稿（前视）
+    # 产物目录属于哪家公司、哪一期、哪个时点，以它自己的 state.json 为准：对不上会拿别家的数盖掉它，
+    # 或用分析时点之后才披露的数去配旧稿（前视）。后续阶段（--brief / --assume / --value）同一规矩
+    # （2026-12-03，NVDA-1202：阶段② 跨过零点没写 --as-of，按次日重取行情、改写了 state.json）——
+    # 没给时点就沿用目录的；给了对不上就拒绝，要换时点另开新目录从 --analyse 重跑。
+    for flag in ("views", "brief", "assume", "value"):
+        d = getattr(a, flag)
+        if not d or (flag != "views" and not (Path(d) / "state.json").exists()):
+            continue
         try:
-            st = json.loads((Path(a.views) / "state.json").read_text(encoding="utf-8"))
+            st = json.loads((Path(d) / "state.json").read_text(encoding="utf-8"))
             if not isinstance(st, dict):
                 raise ValueError("不是一个对象")
         except ValueError as e:
-            print(f"--views {a.views}：state.json 读不了（{str(e)[:80]}）。", file=sys.stderr)
+            print(f"--{flag} {d}：state.json 读不了（{str(e)[:80]}）。", file=sys.stderr)
             return 2
         for what, mine, theirs in (("代码", a.code, st.get("code")), ("报告期", f"{a.year}{a.period}", st.get("period")),
                                    ("分析时点", a.as_of, st.get("as_of"))):
             if mine and theirs and str(mine).upper() != str(theirs).upper():
-                print(f"--views {a.views}：{what}不符，目录是 {theirs}，命令给的是 {mine}。", file=sys.stderr)
+                hint = "；要换分析时点，请另开新目录从 --analyse 重跑" if what == "分析时点" else ""
+                print(f"--{flag} {d}：{what}不符，目录是 {theirs}，命令给的是 {mine}{hint}。", file=sys.stderr)
                 return 2
         a.as_of = a.as_of or st.get("as_of")
 
