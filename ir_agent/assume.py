@@ -253,6 +253,8 @@ def to_json(a: "AssumptionSet", **extra) -> dict:
             k: {"value": str(v.value), "bases": [b.to_dict() for b in v.bases],
                 "note": v.note, "source": v.source}
             for k, v in a.base_values.items()}
+    if a.anchor_explain:
+        out["anchor_explain"] = a.anchor_explain       # 可选键，schema 版本不变
     return out
 
 
@@ -321,6 +323,7 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
         a.market = d["market"]
         a.opex_rows = [OJ.row_from_dict(x, edits) for x in d.get("opex_rows") or []]
         a.steady_rows = [OJ.row_from_dict(x, edits) for x in d.get("steady_rows") or []]
+    a.anchor_explain = str(d.get("anchor_explain") or "")
     return a, edits
 
 
@@ -390,6 +393,9 @@ class AssumptionSet:
     # 非空：三档首年一律取它，清单、审核事实、judg 与模型同一个数。派生量，不进 JSON ——
     # 第③步由 check() 按 anchor 算，第④步由 apply_to 按当时的 cal 再算（同源 anchored_year1）。
     anchor_y1: tuple | None = None
+    # 分解模式：首年因子按真实判断填，合成与锚定值对不上时填写者写的「锚定说明」（#3，2026-12-02）。
+    # 代码把偏差连同这句交审核者，不要求因子凑出锚定值。
+    anchor_explain: str = ""
 
     def _m(self) -> FormulaModel | None:
         if self.model is None and self.decomps:
@@ -810,6 +816,8 @@ def parse(text: str, years: int,
     """
     from ir_agent import opex_judg as OJ
 
+    explain = anchor_explain_of(text)
+    text = "\n".join(x for x in text.splitlines() if not _ANCHOR_EXPLAIN_RE.match(x))
     market = "us" if us else "cn"
     rest, mine = OJ.split_lines(text, market)
     a = (_parse_scalar(rest, years) if not decomps
@@ -817,7 +825,20 @@ def parse(text: str, years: int,
     a.market = market
     a.opex_rows, a.steady_rows, notes = OJ.parse(mine, market, min(years, OJ.JUDGED_YEARS))
     a.read_notes += notes
+    a.anchor_explain = explain
     return a
+
+
+_ANCHOR_EXPLAIN_RE = re.compile(r"^\s*锚定说明\s*[:：]\s*(.*?)\s*$")
+
+
+def anchor_explain_of(text: str) -> str:
+    """模型输出里「锚定说明: …」那一行（半角、全角冒号都认）；没有就空串。"""
+    for line in (text or "").splitlines():
+        m = _ANCHOR_EXPLAIN_RE.match(line)
+        if m and m.group(1):
+            return m.group(1)
+    return ""
 
 
 def _shown(raw: str) -> str:
@@ -1041,10 +1062,87 @@ def anchor_from_cal(cal: dict) -> dict | None:
     base_rev = (cal.get("rev") or {}).get(annual[-1]) if annual else None
     if not (it.get("fy_rev") and it.get("fy_cogs") is not None and base_rev):
         return None
-    return {"label": it.get("label") or "已披露中期", "k": int(it.get("k") or 0),
-            "fy_rev": float(it["fy_rev"]), "fy_cogs": float(it["fy_cogs"]),
-            "base_rev": float(base_rev),
-            "g_rev": float(it.get("g_rev") or 0), "g_cogs": float(it.get("g_cogs") or 0)}
+    out = {"label": it.get("label") or "已披露中期", "k": int(it.get("k") or 0),
+           "fy_rev": float(it["fy_rev"]), "fy_cogs": float(it["fy_cogs"]),
+           "base_rev": float(base_rev),
+           "g_rev": float(it.get("g_rev") or 0), "g_cogs": float(it.get("g_cogs") or 0),
+           # #2（2026-12-02）：外推方式、一次性项目与季度数 —— 规则说明与越界疑点都要用
+           "cogs_mode": it.get("cogs_mode") or "yoy", "one_off": list(it.get("one_off") or []),
+           "gm_ytd": it.get("gm_ytd"), "cur_src": list(it.get("cur_src") or [])}
+    for key in ("q_prev_rev", "q_prev_cogs", "q_cur_rev", "q_cur_cogs"):
+        out[key] = list(it.get(key) or [])
+    return out
+
+
+def anchor_rule_text(anchor: dict) -> str:
+    """本次首年锚定用的外推规则，一句话（横幅、提示词、审核者事实、研报都用它，不各写一份）。
+
+    默认：已公布季度用实际，其余季度按去年同季 ×（1 + 年初至今同比）外推，营收与营业成本各用各的
+    同比。去年参与同比的季度有一次性项目时（`one_off_quarters`，#2a 2026-12-02），营业成本改按本年
+    已公布季度毛利率外推。已公布季度里有取自业绩 8-K 新闻稿的（10-Q 未申报，#2b）也写明。"""
+    k = int(anchor.get("k") or 0)
+    qs = "Q1" + (f"–Q{k}" if k > 1 else "")
+    src = anchor.get("cur_src") or []
+    pr = [f"Q{i + 1}" for i, s in enumerate(src) if s == "8-K"]
+    head = f"{qs} 已公布、用实际" + (f"（{'、'.join(pr)} 取自 8-K 业绩新闻稿，10-Q 尚未申报）" if pr else "")
+    if anchor.get("cogs_mode") == "ytd_gm" and anchor.get("one_off"):
+        why = "；".join(f"去年 Q{o['q']} 毛利率 {o['gm']:.2%}，其余三季 {o['rest_gm']:.2%}、本年同季 "
+                       f"{o['cur_gm']:.2%}" for o in anchor["one_off"])
+        return (f"{head}；营收其余季度按去年同季 ×（1 + 年初至今同比）外推；去年同季有一次性项目（{why}），"
+                f"营业成本不用同比，按本年已公布季度毛利率 {float(anchor.get('gm_ytd') or 0):.2%} 外推")
+    return f"{head}，其余季度按去年同季 ×（1 + 年初至今同比）外推，营收与营业成本各用各的同比"
+
+
+YEAR_FRAME_TAIL = ("因子描述的是**全年相对上一全年**的变化。单季、环比、年初至今的数，要先换算成全年口径；"
+                   "最新季度的水平不是第 1 年的起点。")
+
+
+def _plain_label(lbl: str) -> str:
+    """「FY2026A」「2026E」→「FY2026」「2026」（实际 / 预测后缀不进说明）。"""
+    return re.sub(r"[AE]$", "", str(lbl or ""))
+
+
+def year_frame_note(cal: dict | None, *, us: bool) -> str:
+    """第 0 年、第 1 年是什么（#4，2026-12-02）：方法论撰写与审核、辩论②、阶段③ 共用一段。
+
+    NVDA-1127：方法论审核者建议「首年起点取最新季度 74.8%」，把季度水平当成了第 1 年的起点。
+    cal 缺失（阶段② 校准失败）时只给定义句，不带数值。锚定数值经 `anchor_from_cal` 与
+    `dcf.anchored_year1` 取得，不另算。"""
+    if not cal:
+        return ("第 0 年 = 基期全年（最近一份年报的全年）；第 1 年 = 基期之后的下一个全年，以此类推，"
+                "每年都是完整财年。\n" + YEAR_FRAME_TAIL)
+    per = cal.get("periods") or {}
+    annual, labels, proj = per.get("annual") or [], per.get("labels") or [], per.get("proj") or []
+    base = _plain_label(labels[len(annual) - 1]) if annual and len(labels) >= len(annual) else "基期"
+    y1 = _plain_label(proj[0]) if proj else "下一个财年"
+    rev = (cal.get("rev") or {}).get(annual[-1]) if annual else None
+    cogs = (cal.get("cogs") or {}).get(annual[-1]) if annual else None
+    vals = []
+    if rev:
+        vals.append(f"营收 {rev:,.0f} 百万美元" if us else f"营收 {rev:,.2f} 亿元")
+        if cogs is not None:
+            vals.append(f"毛利率 {1 - cogs / rev:.2%}")
+    line0 = (f"第 0 年 = 基期全年 {base}" + (f"（{'，'.join(vals)}）" if vals else "")
+             + f"；第 1 年 = {y1} 全年，以此类推，每年都是完整财年。")
+    anchor = anchor_from_cal(cal)
+    if anchor is not None:
+        g1, m1 = anchor_year1(anchor)["base"]
+        k = int(anchor.get("k") or 0)
+        qs = "Q1" + (f"–Q{k}" if k > 1 else "")
+        line1 = (f"{y1} 已公布 {qs}，第 1 年由代码按季度锚定（营收增速 {g1:.2%}、毛利率 {m1:.2%}，"
+                 "三档相同，你改不了）。")
+    elif cal.get("interim_skip"):
+        line1 = f"{y1} 已有季报，但本次不锚定（{cal['interim_skip']}），第 1 年按判断填写。"
+    else:
+        line1 = f"{y1} 还没有已公布的季度，第 1 年按判断填写。"
+    return "\n".join([line0, line1, YEAR_FRAME_TAIL])
+
+
+def anchor_row_note(anchor: dict | None) -> str:
+    """两标量模式首年锚定行的说明。"""
+    if not anchor:
+        return ANCHOR_NOTE
+    return f"锚定：首年已有季报，{anchor_rule_text(anchor)}，取全年值，三档相同（代码写入，不是判断）"
 
 
 _CASES3 = ("bull", "base", "bear")
@@ -1661,7 +1759,7 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
         _fill_from_ledger(a, ledger, as_of)
         _check_factors(a, years, decomps, base_margin, anchor, facts)
     else:
-        _check_scalar(a, years, facts)
+        _check_scalar(a, years, facts, anchor)
     if balances:
         facts.problems += check_deviation(a, balances)
     a.implied = None
@@ -1712,13 +1810,13 @@ def _basis_problems(a: AssumptionSet, *, ledger: FactLedger, body: str,
     return out
 
 
-def _check_scalar(a: AssumptionSet, years: int, facts: "Facts") -> None:
+def _check_scalar(a: AssumptionSet, years: int, facts: "Facts", anchor: dict | None = None) -> None:
     """两标量模式的计算前提与事实。重复行、缺年份 → 算不下去（`path()` 按年份
     排序后按下标取值，错位一格就是错数）；三档没拉开 → 事实，交审核者 [合成]。"""
     inv = {v: k for k, v in DRIVERS.items()}
     if a.anchor_y1 is not None:
         n0 = len(a.read_notes)
-        _write_anchor_rows(a, inv)
+        _write_anchor_rows(a, inv, anchor)
         # read_notes 在 check() 开头已抄进 facts.problems；这里新增的要另外送到审核者（终审 I2）
         facts.problems += a.read_notes[n0:]
     seen: set[tuple[str, int]] = set()
@@ -1780,7 +1878,7 @@ def year1_override_note(a: AssumptionSet, anchor: dict | None) -> str:
             + "、".join(parts) + "）未进模型")
 
 
-def _write_anchor_rows(a: AssumptionSet, inv: dict) -> None:
+def _write_anchor_rows(a: AssumptionSet, inv: dict, anchor: dict | None = None) -> None:
     """两标量模式：首年营收增速、毛利率由代码写入锚定值（三档相同）。AI 填了不同的值就覆盖，
     并在 read_notes 记一句（spec 2026-11-17：首年已有季报就用锚定值）。"""
     for drv, v in (("growth", a.anchor_y1[0]), ("gm", a.anchor_y1[1])):
@@ -1790,7 +1888,7 @@ def _write_anchor_rows(a: AssumptionSet, inv: dict) -> None:
                 a.read_notes.append(f"{inv.get(drv, drv)} 第 1 年填写值 {r.bear}/{r.base}/{r.bull}，"
                                     f"已由锚定值 {v} 替换（三档相同）")
         a.rows = [r for r in a.rows if not (r.driver == drv and r.year == 1)]
-        a.rows.append(Row(driver=drv, year=1, bear=v, base=v, bull=v, note=ANCHOR_NOTE))
+        a.rows.append(Row(driver=drv, year=1, bear=v, base=v, bull=v, note=anchor_row_note(anchor)))
     a.rows.sort(key=lambda r: (r.driver, r.year))
 
 
@@ -1903,8 +2001,10 @@ def _anchor_split_problems(a: AssumptionSet, base_margin: Decimal) -> list[str]:
         if not g or not m:
             continue
         if abs(g[0] - g1) > ANCHOR_TOL or abs(m[0] - m1) > ANCHOR_TOL:
+            why = (f"填写者说明：{a.anchor_explain}" if a.anchor_explain
+                   else "填写者没有说明差在哪（首年因子应按真实判断填，对不上时另起一行写锚定说明）")
             out.append(f"首年拆解（{c.value}）合成营收增速 {g[0]:.2%}、毛利率 {m[0]:.2%}，与锚定值 "
-                       f"{g1:.2%}、{m1:.2%} 相差超过 {ANCHOR_TOL:.1%} —— 拆解解释不了锚定值")
+                       f"{g1:.2%}、{m1:.2%} 相差超过 {ANCHOR_TOL:.1%} —— 拆解解释不了锚定值；{why}")
     return out
 
 
@@ -2151,14 +2251,13 @@ def _anchor_prompt(anchor: dict, *, decomposed: bool) -> str:
     k = int(anchor.get("k") or 0)
     qs = "Q1" + (f"–Q{k}" if k > 1 else "")
     lines = ["**首年锚定（代码规则，你改不了）**：首年已公布 "
-             f"{qs}（{anchor.get('label') or '已披露季度'}）。建模时首年 = 已公布季度实际 + 其余季度按"
-             "去年同季 ×（1 + 年初至今同比）外推，营收与营业成本各用各的同比，三档相同。",
+             f"{qs}（{anchor.get('label') or '已披露季度'}）。建模时首年：{anchor_rule_text(anchor)}，三档相同。",
              f"本公司首年锚定结果：营收增速 {g1:.2%}、毛利率 {m1:.2%}（年初至今同比：营收 "
              f"{float(anchor.get('g_rev') or 0):+.2%}、营业成本 {float(anchor.get('g_cogs') or 0):+.2%}）。"]
     if decomposed:
-        lines.append("第 1 年各因子填一组**能解释锚定值**的拆解，三档相同：由你判断首年增长来自量、价"
-                     "还是成本，这是首年唯一要判断的地方。代码按公式合成，与锚定值相差超过 "
-                     f"{ANCHOR_TOL:.1%} 会交审核者指出。")
+        lines.append("第 1 年各因子按你对这一年的真实判断填，三档相同。代码按公式合成后与锚定值相差超过 "
+                     f"{ANCHOR_TOL:.1%} 时，**不要扭曲因子去凑**：另起一行写 `锚定说明: <差在哪、为什么>`，"
+                     "代码会把偏差连同你的说明交审核者。")
     else:
         lines.append("第 1 年的营收增速、毛利率不用填，代码写入锚定值。")
     lines.append("第 2 年起照常判断（三档严格拉开）；「三档严格拉开」的要求不适用于第 1 年。")
@@ -2169,7 +2268,7 @@ def build_prompt(judg: dict, labels: list[str], context: str,
                  brief: str = "", decomps=None,
                  factor_data: dict | None = None,
                  ledger_bases: dict | None = None, us: bool = False,
-                 anchor: dict | None = None) -> str:
+                 anchor: dict | None = None, year_frame: str = "") -> str:
     g, gm = judg.get("g_stats") or (), judg.get("gm_stats") or ()
     hist = []
     if g:
@@ -2195,6 +2294,8 @@ def build_prompt(judg: dict, labels: list[str], context: str,
     head = head + "\n\n" + OJ.prompt_section("us" if us else "cn", judg)
     if anchor_y1_of(anchor) is not None:
         head = _anchor_prompt(anchor, decomposed=m is not None) + "\n\n" + head
+    if year_frame:
+        head = f"**年份口径**\n{year_frame}\n\n" + head
     return PROMPT.format(head=head, years=len(labels), labels="、".join(labels),
                          history="\n".join(hist) or "  （无）",
                          context=context, brief=brief or "（无）")
@@ -2207,7 +2308,7 @@ def decide(client, judg: dict, labels: list[str], context: str, *,
            decomps=None, factor_data: dict | None = None,
            base_margin: Decimal | None = None, anchor: dict | None = None,
            balances: list | None = None, catalog: str = "",
-           method_review=()) -> AssumptionSet:
+           method_review=(), year_frame: str = "") -> AssumptionSet:
     """AI 填判断项，AI 审核（子项目三，spec 2026-10-15）。
 
     `client` 是填写者，`judge` 是审核者（必须显式给 —— 两个角色）。流程见
@@ -2225,7 +2326,7 @@ def decide(client, judg: dict, labels: list[str], context: str, *,
         client, judge, judg=judg, labels=labels, context=context, ledger=ledger,
         body=body, as_of=as_of, code=code, decomps=decomps,
         factor_data=factor_data, base_margin=base_margin, anchor=anchor,
-        balances=balances, catalog=catalog, method_review=method_review)
+        balances=balances, catalog=catalog, method_review=method_review, year_frame=year_frame)
     a.judge_rounds = rounds
     return a
 

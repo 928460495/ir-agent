@@ -3431,6 +3431,9 @@ def _offline(monkeypatch, full, seq: list | None = None) -> list:
     # 2026-11-21：开放网络采集挪进定性层各模块之前 —— 离线时同样不联网
     monkeypatch.setattr(full, "_collect_module", lambda *a, **k: [])
     monkeypatch.setattr(full, "_load_announce", rec("公司公告", list))
+    # 2026-12-02（#4）：阶段② 取年份口径要跑一次校准（联网取行情）—— 离线时只给定义句
+    from ir_agent import assume as _A
+    monkeypatch.setattr(full, "_year_frame", lambda code, r, as_of: _A.year_frame_note(None, us=False))
     monkeypatch.setattr(full, "_analyse_qualitative",
                         rec("定性分析", _PhaseClient))
     monkeypatch.setattr(full, "_peer_names", lambda code: ("生益科技", "南亚新材"))
@@ -3458,6 +3461,8 @@ class _Bal:
 def _stub_brief(monkeypatch, full, seq):
     """把 run_brief 的五个模型环节打掉，只记录先后与收到的参数。"""
     got: dict = {}
+    from ir_agent import assume as _A
+    monkeypatch.setattr(full, "_year_frame", lambda code, r, as_of: _A.year_frame_note(None, us=False))
 
     def stance_round(client, out, fname, round_, *a, **k):
         seq.append(f"辩论{round_}")

@@ -254,10 +254,14 @@ def _anchor_lines(a, anchor: dict) -> list[str]:
     g1, m1 = assume.anchor_year1(anchor)["base"]
     k = int(anchor.get("k") or 0)
     qs = "Q1" + (f"–Q{k}" if k > 1 else "")
+    from ir_agent import dcf
     lines = ["", "【首年锚定】（代码的处理，填写者改不了）",
-             f"- 首个预测年按季度估算：{qs} 已公布、用实际，其余季度按年初至今同比外推"
-             f"（营收 {anchor['g_rev']:+.2%}、营业成本 {anchor['g_cogs']:+.2%}）。三档相同，"
+             f"- 首个预测年按季度估算：{assume.anchor_rule_text(anchor)}"
+             f"（年初至今同比：营收 {anchor['g_rev']:+.2%}、营业成本 {anchor['g_cogs']:+.2%}）。三档相同，"
              f"建模时第 1 年用这组值替换合成表的第 1 年：营收增速 {g1:.2%}；毛利率 {m1:.2%}"]
+    doubt = dcf.anchor_range_doubt(anchor)
+    if doubt:
+        lines.append(f"- ⚠ 锚定疑点（代码核对，只标注不改数）：{doubt}")
     mb = a.margin_bases or {}
     if all(len(mb.get(k) or []) > 1 for k, _ in order):
         sh = "、".join(f"{cn} {(mb[k][1] - mb[k][0]) * 100:+.2f}pp" for k, cn in order)
@@ -350,7 +354,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
                     ledger, body: str, as_of, code: str = "", decomps=None,
                     factor_data: dict | None = None, base_margin=None,
                     anchor: dict | None = None, balances=None, catalog: str = "",
-                    method_review=(), max_rounds: int = MAX_ROUNDS):
+                    method_review=(), max_rounds: int = MAX_ROUNDS, year_frame: str = ""):
     """填写 → 代码读数与计算（不驳回）→ 审核 → 汇总。返回 (AssumptionSet, ReviewResult,
     rounds)。
 
@@ -370,7 +374,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         ledger_bases = probe.base_values
     prompt = assume.build_prompt(judg, labels, context, brief=body, decomps=decomps,
                                  factor_data=factor_data, ledger_bases=ledger_bases,
-                                 anchor=anchor)
+                                 anchor=anchor, year_frame=year_frame)
     materials = prompt
     hay = "\n".join([body, *[getattr(fd, "source_excerpt", "") or ""
                              for fd in (factor_data or {}).values()]])

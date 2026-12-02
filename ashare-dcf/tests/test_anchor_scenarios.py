@@ -333,3 +333,67 @@ def test_季度表数值齐全但算不出首年时校验明确报错(cal, tmp_p
     wb.save(p)
     with pytest.raises(ValueError, match="算不出首年.*不为正"):
         V.read_inputs(str(p))
+
+
+# ---- #2a（2026-12-02）：去年同季有一次性项目时，未公布季度成本按本年已公布季度毛利率外推 ----
+# NV FY2026–27 季度（百万美元）缩到「亿元」量级（÷1000），毛利率不受缩放影响。
+NV_Q = dict(pr=[44.062, 46.743, 57.006, 68.127], pc=[17.394, 12.890, 15.157, 17.034],
+            cr=[81.615, 96.221], cc=[20.458, 24.079])
+MODE_LBL = PFX + "营业成本外推方式（0=按年初至今同比 1=按本年已公布季度毛利率）"
+
+
+@pytest.fixture(scope="module")
+def cal_nv(cal):
+    c = copy.deepcopy(cal)
+    it = c["interim"]
+    q, why = C.quarterly_estimate(NV_Q["pr"], NV_Q["pc"], NV_Q["cr"], NV_Q["cc"])
+    assert why == "" and q["cogs_mode"] == "ytd_gm"
+    it.update(q_prev_rev=NV_Q["pr"], q_prev_cogs=NV_Q["pc"], q_cur_rev=NV_Q["cr"], q_cur_cogs=NV_Q["cc"],
+              rev=sum(NV_Q["cr"]), cogs=sum(NV_Q["cc"]), gm=1 - sum(NV_Q["cc"]) / sum(NV_Q["cr"]),
+              **{k: q[k] for k in ("k", "g_rev", "g_cogs", "est_rev", "est_cogs", "fy_rev", "fy_cogs",
+                                   "cogs_mode", "one_off", "gm_ytd")})
+    it["share"] = it["rev"] / it["fy_rev"]
+    return c
+
+
+def test_一次性项目时工作簿按方式行用IF公式且独立重算一致(cal_nv, tmp_path):
+    p = _build(cal_nv, tmp_path)
+    a = load_workbook(p)["1_假设"]
+    m = _rowmap(a)
+    assert a.cell(m[MODE_LBL], 2).value == 1
+    assert "一次性项目" in str(a.cell(m[MODE_LBL], 6).value)
+    f = str(a.cell(m[PFX + "本年营业成本（单季）"], 4).value)          # Q3 未公布
+    assert f.startswith("=IF(") and f"$B${m[MODE_LBL]}=1" in f, f
+    it = V.read_inputs(str(p))["it"]
+    assert it["cogs_mode"] == 1
+    assert 1 - it["fy_cogs"] / it["fy_rev"] == pytest.approx(0.749561, abs=1e-6)
+    fails, _ = V.verify(str(p), quiet=True)
+    assert fails == []
+
+
+def test_方式行与独立重算不一致时验算报出(cal_nv, tmp_path):
+    p = _build(cal_nv, tmp_path)
+    wb = load_workbook(p)
+    a = wb["1_假设"]
+    a.cell(_rowmap(a)[MODE_LBL], 2).value = 0
+    wb.save(p)
+    fails, _ = V.verify(str(p), quiet=True)
+    assert any("营业成本外推方式" in str(f) for f in fails), fails
+
+
+def test_未触发时方式行为0且写按同比(cal, tmp_path):
+    a = load_workbook(_build(cal, tmp_path))["1_假设"]
+    m = _rowmap(a)
+    assert a.cell(m[MODE_LBL], 2).value == 0
+    assert "按年初至今同比" in str(a.cell(m[MODE_LBL], 6).value)
+
+
+def test_旧工作簿没有方式行时按同比验算不报错(cal, tmp_path):
+    p = _build(cal, tmp_path)
+    wb = load_workbook(p)
+    a = wb["1_假设"]
+    a.cell(_rowmap(a)[MODE_LBL], 1).value = None          # 模拟 2026-12-02 之前的工作簿
+    wb.save(p)
+    it = V.read_inputs(str(p))["it"]
+    assert it["cogs_mode"] == 0
+    assert it["fy_cogs"] == pytest.approx(cal["interim"]["fy_cogs"], rel=1e-6)

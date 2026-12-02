@@ -157,6 +157,10 @@ class DcfResult:
     # 首年被锚定覆盖的说明（`_anchor_note`）。它同时在 warnings 里进终端；
     # 单列出来是给研报附录用的——研报正文一直按批准值讲首年。
     anchor_note: str = ""
+    # 本次锚定的外推规则与越界疑点（`anchor_report_bits`，#2c 2026-12-02）。疑点与 anchor_note 分开：
+    # anchor_note 非空表示「批准值没进模型」，疑点与此无关，混在一起会被说成首年被覆盖。
+    anchor_rule: str = ""
+    anchor_doubt: str = ""
     # 模型实际用于 WACC 的 β（ashare-dcf：五年对上证综指回归 + Blume 调整）。
     # 研报谈 WACC 时必须引用它，而不是账本里另一个口径的 `beta`——生益科技
     # 研报曾写「WACC 9.84% 依赖的 β 为 1.84」，而 9.84% 是用 1.3717 算的。
@@ -551,7 +555,45 @@ def _effective_first_year(inp: dict) -> tuple[float, float] | None:
     return anchored_year1(fy_rev=fy_rev, fy_cogs=float(it["fy_cogs"]), base_rev=base_rev)
 
 
-def _anchor_note(judg: dict, inp: dict) -> str:
+# #2c（2026-12-02）：锚定后的全年毛利率落在「本年已公布季度 ∪ 去年未公布那几季」毛利率范围之外
+# （两端各放宽 0.5pp）就标疑点，只标注不改数。只用已公布季度会误报季节性公司（德赛西威 Q4 低）。
+ANCHOR_RANGE_TOL = 0.005
+
+
+def anchor_range_doubt(anchor: dict | None) -> str:
+    """锚定毛利率越界的疑点；不越界、缺季度数据或没有锚定时返回空串。"""
+    if not anchor:
+        return ""
+    k = int(anchor.get("k") or 0)
+    pr, pc = anchor.get("q_prev_rev") or [], anchor.get("q_prev_cogs") or []
+    cr, cc = anchor.get("q_cur_rev") or [], anchor.get("q_cur_cogs") or []
+    if not (1 <= k <= 3 and len(cr) >= k and len(cc) >= k and len(pr) == 4 and len(pc) == 4):
+        return ""
+    try:
+        gms = [1 - cc[j] / cr[j] for j in range(k)] + [1 - pc[j] / pr[j] for j in range(k, 4)]
+        gm = 1 - float(anchor["fy_cogs"]) / float(anchor["fy_rev"])
+    except (TypeError, ZeroDivisionError, KeyError):
+        return ""
+    lo, hi = min(gms), max(gms)
+    if lo - ANCHOR_RANGE_TOL <= gm <= hi + ANCHOR_RANGE_TOL:
+        return ""
+    cur = "Q1" + (f"–Q{k}" if k > 1 else "")
+    prev = f"Q{k + 1}" + ("–Q4" if k < 3 else "")
+    return (f"首年锚定毛利率 {gm:.2%} 超出已公布与可比季度的范围 {lo:.2%}–{hi:.2%}"
+            f"（本年已公布 {cur}，去年 {prev}），请核对锚定外推是否被个别季度带偏")
+
+
+def anchor_report_bits(cal: dict) -> tuple[str, str]:
+    """研报与终端用的 (锚定规则说明, 越界疑点)；没有锚定时两者都是空串。"""
+    from ir_agent import assume
+
+    anchor = assume.anchor_from_cal(cal)
+    if anchor is None:
+        return "", ""
+    return assume.anchor_rule_text(anchor), anchor_range_doubt(anchor)
+
+
+def _anchor_note(judg: dict, inp: dict, rule: str = "") -> str:
     """首年被锚定覆盖时，把「人批准的」与「实际用的」并排写出来。没锚定、
     或两者恰好一致时返回空串。
 
@@ -570,7 +612,7 @@ def _anchor_note(judg: dict, inp: dict) -> str:
             for cn, app, act in pairs if abs(app - act) > 5e-5]
     if not diff:
         return ""
-    return ("首年被「锚定」覆盖（已公布季度用实际，其余季度按年初至今同比外推），"
+    return (f"首年被「锚定」覆盖（{rule or '已公布季度用实际，其余季度按年初至今同比外推'}），"
             "人批准的值未参与建模："
             + "；".join(diff)
             + "。锚定以已披露的季度实际为主，通常比判断可靠，因此不算错"
@@ -605,7 +647,7 @@ def _readback_opex(judg: dict, inp: dict, tol: float) -> list[str]:
     return out
 
 
-def _readback_check(judg: dict, inp: dict, tol: float = 1e-9, code: str = "") -> list[str]:
+def _readback_check(judg: dict, inp: dict, tol: float = 1e-9, code: str = "", rule: str = "") -> list[str]:
     """建完表再回读一遍：工作簿里真正参与估值的数，是不是人批准的那几个。
 
     **闸门查的都是「用得对不对」，没有一道查「结果对不对」。** 人工批准
@@ -636,7 +678,7 @@ def _readback_check(judg: dict, inp: dict, tol: float = 1e-9, code: str = "") ->
     # 所以这条**不说"不可采信"**——说成错误会诱使人去关掉锚定，那才是
     # 坏事。要报的是"人批准的数没被用上"，让人知道自己批的是什么、
     # 模型跑的是什么。
-    note = _anchor_note(judg, inp)
+    note = _anchor_note(judg, inp, rule)
     if note:
         problems.append(note)
     eff = _effective_first_year(inp)
@@ -728,11 +770,14 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     rows, _ = V.recompute(inp)
     warns = (V.sanity(dv, rows) + V.balance_sheet_warnings(inp, rows)
              + V.assumption_warnings(inp))
+    a_rule, a_doubt = anchor_report_bits(cal)          # 锚定规则说明与越界疑点（#2c）
     if assumptions is not None:
         # 见 `_readback_check`：人批准的数必须真的进了工作簿。**排在所有
         # 健全性告警前面** —— 数要是根本没进去，后面那些告警都是在给一个
         # 错的模型体检。
-        warns = _readback_check(cal["judg"], inp) + list(warns)
+        warns = _readback_check(cal["judg"], inp, rule=a_rule) + list(warns)
+    if a_doubt:
+        warns = [a_doubt] + list(warns)
 
     # 与命令行 --mc 同一顺序：验算通过之后才追加「8_蒙特卡洛」页（见 `_monte_carlo`）。
     mc: dict = {}
@@ -758,7 +803,9 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         terminal_share=(Decimal(str(dv["pvtv"])) / ev0 if ev0 else Decimal(0)),
         verified=not fails,
         as_of=as_of,
-        anchor_note=(_anchor_note(cal["judg"], inp) if assumptions is not None else ""),
+        anchor_note=(_anchor_note(cal["judg"], inp, a_rule) if assumptions is not None else ""),
+        anchor_rule=a_rule,
+        anchor_doubt=a_doubt,
         beta=Decimal(str(inp["dcf"]["Beta（5年"])),
         mc=mc,
         scenario_ps=scenario_ps,

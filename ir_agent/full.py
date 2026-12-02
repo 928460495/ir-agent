@@ -1799,8 +1799,21 @@ def _facts_digest(r) -> str:
         return ""
 
 
+def _year_frame(code: str, r, as_of: date) -> str:
+    """第 0 年 / 第 1 年口径（#4，2026-12-02），给阶段② 的方法论预研与辩论②。
+
+    与阶段③ 同一个校准函数、同一份数据（`dcf.calibrate_only`）；校准失败只给定义句，不中断预研。"""
+    from ir_agent import assume
+
+    try:
+        cal = dcf.calibrate_only(code, as_of=as_of, ledger=r.ledger, **_dcf_kw(r))
+    except Exception:                                       # noqa: BLE001
+        cal = None
+    return assume.year_frame_note(cal, us=False)            # 本仓只有 A 股
+
+
 def _research_methodology(code: str, r, out: Path, client, *, judge,
-                          md: dict | None = None, stance_note: str = ""):
+                          md: dict | None = None, stance_note: str = "", year_frame: str = ""):
     """方法论预研 —— **就多空争执的这几点，这家公司该怎么分解**。
 
     **它现在排在辩论① 之后，手里有全部证据与多空结论。** 旧位置排在所有
@@ -1855,7 +1868,8 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
             f"【{k}】\n{v}" for k, v in (md or {}).items()
             if k in ("宏观定性", "战略", "产业链") and v),
         stance_note=stance_note,
-        available_keys=_ledger_keys(r))
+        available_keys=_ledger_keys(r),
+        year_frame=year_frame)
     try:
         # 提出者联网（`client`）；审核者不联网（`judge`）。审核者看到的「与提出
         # 者相同的资料」就是提出者的提示词本身。
@@ -2093,7 +2107,8 @@ def _human_edit_lines(edits: list[str]) -> list[str]:
     return [f"判断项经人工调整：{x}（签名确认）" for x in edits]
 
 
-def _assumption_caveats(a, anchor_note: str = "") -> tuple[str, str]:
+def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
+                        anchor_rule: str = "") -> tuple[str, str]:
     """判断项的软处要跟着交付物走：(进提示词的一句话, 追加进 report.md 的附录)。
 
     两件事，分别说：
@@ -2131,7 +2146,7 @@ def _assumption_caveats(a, anchor_note: str = "") -> tuple[str, str]:
     rebased = a.margin_rebased()
     anchored = getattr(a, "anchor_y1", None) is not None
     if (not unverified and not estimated and not anchor_note and not rebased
-            and not anchored):
+            and not anchored and not anchor_doubt):
         return "", ""
 
     says: list[str] = []
@@ -2145,7 +2160,10 @@ def _assumption_caveats(a, anchor_note: str = "") -> tuple[str, str]:
     info: list[str] = []
     if anchored:
         from ir_agent import assume as _A
-        info.append("**首年取锚定值**：已公布季度用实际、其余季度按年初至今同比外推的全年数，"
+        # 规则说明带数字（一次性项目的毛利率），不能进提示词：有规则时只说外推方式，数字在附录
+        _how = ("其余季度按年初至今同比外推，去年同季有一次性项目时营业成本改按本年已公布季度毛利率外推"
+                if "一次性项目" in anchor_rule else "其余季度按年初至今同比外推")
+        info.append(f"**首年取锚定值**：已公布季度用实际、{_how}的全年数，"
                     "是数据而不是判断"
                     + ("，首年各因子的取值是对它的拆解" if _A.has_model(a) else ""))
     if rebased:
@@ -2172,6 +2190,11 @@ def _assumption_caveats(a, anchor_note: str = "") -> tuple[str, str]:
     prompt_line = "".join(parts)
 
     body: list[str] = ["", "---", "", "## ⚠ 判断项依据核验", ""]
+    if anchor_doubt:
+        says.append("首年锚定毛利率**超出已公布与可比季度的范围**，估值一节须写明首年数字待核对")
+        body += [f"**锚定疑点：{anchor_doubt}。**", ""]
+    if anchor_rule:
+        body += [f"首年锚定规则（本次）：{anchor_rule}。", ""]
     if anchor_note:
         body += [f"**{anchor_note}**", "",
                  "季度估算的明细（去年各季、本年已公布各季、年初至今同比）见工作簿"
@@ -2777,10 +2800,12 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     # ── 方法论预研：现在能看到全部证据与多空结论 ────────────────
     # `stance_note=sa.summary()` 是「辩论① 排在预研之前」唯一的兑现处 ——
     # 不传它，辩论① 的结论就到不了预研，流程图上它在那儿而数据流上它不在。
+    # 第 0 年 / 第 1 年口径（#4）：方法论撰写与审核、辩论② 同一段
+    frame = _year_frame(code, r, as_of)
     try:
         meth, merr = _research_methodology(code, r, out, research_client,
                                            judge=client, md=md,
-                                           stance_note=sa.summary())
+                                           stance_note=sa.summary(), year_frame=frame)
     except MethodologyStop as e:
         o = _stop_for_methodology(code, r, as_of, out, arts, skipped, client,
                                   str(e))
@@ -2811,7 +2836,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
                        ctx + "\n\n【因子采集】\n" + _factor_ctx(factor_data),
                        cat, r, as_of, accept_manual, verified_by, skipped,
                        refresh=refresh_stance,
-                       brief=stance.factor_brief(meth), units=stance.units_of(meth))
+                       brief=stance.factor_brief(meth, year_frame=frame), units=stance.units_of(meth))
     if sb is None:
         o = _stop_for_manual(code, r, as_of, out, arts, skipped, client,
                              round_="B")
@@ -2968,8 +2993,12 @@ def _anchor_banner(cal: dict, labels: list[str], rebased: bool = False) -> str:
         "水平**，因此这些年份同样不能用「年报基期 + 累计 pp」手算复现——"
         "批准时请核对下表显示的合成结果本身，而不是自己重新加总；"
         if rebased else "批准时请把注意力放在后续年份；")
-    return (f"> ℹ **{first} 取锚定值**（{it.get('label') or '已披露中期'}）：按季度估算——"
-            f"{qs} 已公布、用实际，其余季度按去年同季 ×（1 + 年初至今同比）外推（营收 "
+    from ir_agent import assume as _A
+    anchor = _A.anchor_from_cal(cal) or {}
+    doubt = dcf.anchor_range_doubt(anchor)
+    doubt_line = f"> ⚠ **锚定疑点**：{doubt}。\n>\n" if doubt else ""
+    return (doubt_line + f"> ℹ **{first} 取锚定值**（{it.get('label') or '已披露中期'}）：按季度估算——"
+            f"{_A.anchor_rule_text(anchor)}（年初至今同比：营收 "
             f"{float(it.get('g_rev') or 0):+.2%}、营业成本 {float(it.get('g_cogs') or 0):+.2%}），"
             f"三档相同：营收增速 {g1:.2%}、毛利率 {m1:.2%}。下表 {first} 已是这两个数（是数据，"
             f"不是判断；分解模式下各因子的首年取值是对它的拆解），{rebase_note}"
@@ -3024,7 +3053,9 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                           # 辩论② 的平衡三元组：作为事实交审核者 [平衡点]。
                           balances=balances, catalog=catalog,
                           # 预研阶段审核者的提醒/待采集（子项目二决定 7）。
-                          method_review=list(method_review or []))
+                          method_review=list(method_review or []),
+                          # 第 0 年 / 第 1 年口径（#4），与阶段② 同一段
+                          year_frame=assume.year_frame_note(cal, us=False))
     except assume_review.ReviewStop as e:
         return _stop_for_assume_review(out, arts, e, code=code)
     except ClaudeCliError as e:
@@ -3300,13 +3331,17 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
             # 是「人批准的数没被用上」——换个前缀，不另起一条重复的。
             if dcf_res.anchor_note and x == dcf_res.anchor_note:
                 skipped.append(f"判断项被锚定覆盖：{x}")
+            elif dcf_res.anchor_doubt and x == dcf_res.anchor_doubt:
+                skipped.append(f"首年锚定疑点：{x}")
             else:
                 skipped.append(f"估值健全性：{x}")
 
     cost = 0.0
     # 判断项的软处（依据未逐字核验 / 取值是估计）要跟着交付物走，见 `_assumption_caveats`。
     caveat, caveats_md = _assumption_caveats(
-        a, anchor_note=((dcf_res.anchor_note if dcf_res is not None else "") or y1_override))
+        a, anchor_note=((dcf_res.anchor_note if dcf_res is not None else "") or y1_override),
+        anchor_doubt=(dcf_res.anchor_doubt if dcf_res is not None else ""),
+        anchor_rule=(dcf_res.anchor_rule if dcf_res is not None else ""))
     if dcf_res is not None:
         full, cost, ferr, debate_md, dnote = _write_full_report(
             code, r, body, model, dcf_res, _prompt_bundle(pr), out,

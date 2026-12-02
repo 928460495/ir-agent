@@ -219,8 +219,19 @@ def read_inputs(path):
             # 季度表在、却算不出首年：静默放过会让校验悄悄不锚定，与工作簿（开关=1
             # 时照样锚定）对不上——明确报错（终审 2026-10-19）。
             raise ValueError(f"「1_假设」季度估算表算不出首年：{why}")
+        # #2a（2026-12-02）：营业成本外推方式。读不到方式行 = 之前生成的工作簿，当时只有
+        # 同比外推，按同比重算；读得到就用重算结果，并与格子比对（verify 报不一致）。
+        calc=1 if q["cogs_mode"]=="ytd_gm" else 0
+        try:
+            mode=int(float(g("季度估算：营业成本外推方式")))
+        except KeyError:
+            mode=None
+        fy_cogs=q["fy_cogs"]
+        if mode is None:
+            fy_cogs=sum(cc)+sum(pc[k:])*(1+q["g_cogs"]); calc=0
         it=dict(sw=float(g("锚定开关")), k=k, rev=sum(cr), cogs=sum(cc),
-                fy_rev=q["fy_rev"], fy_cogs=q["fy_cogs"])
+                fy_rev=q["fy_rev"], fy_cogs=fy_cogs,
+                cogs_mode=calc if mode is None else mode, cogs_mode_calc=calc)
     except KeyError:
         # 2026-10-18 之前生成的工作簿：第三小节是「占比 + 剩余期毛利率」两格，按当时的
         # 规则重算，好让磁盘上已有的旧工作簿仍能校验。
@@ -426,6 +437,11 @@ def verify(path, quiet=False):
     if len([h for h in hdr if h])!=nh+ny: fails.append(("列头","不完整",hdr,None))
     fails += _check_fin_bridge(wb)
     if not all(str(h).endswith("E") for h in hdr[nh:]): fails.append(("预测列头",hdr[nh:],"应全部以E结尾",None))
+    _it=inp.get("it") or {}
+    if "cogs_mode_calc" in _it and _it["cogs_mode"]!=_it["cogs_mode_calc"]:
+        fails.append(("营业成本外推方式",
+                      f"「营业成本外推方式」格为 {_it['cogs_mode']}，按季度数据重算应为 {_it['cogs_mode_calc']}",
+                      _it["cogs_mode"], _it["cogs_mode_calc"]))
     sol=formulas.ExcelModel().loads(path).finish().calculate()
     _fn=os.path.basename(path)
     def G(sh,cell):

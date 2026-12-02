@@ -243,13 +243,20 @@ def build(cal: dict, path: str) -> dict:
                      "忽略上方该年的增速与毛利率判断项；0 时回到判断项")
         cc=ws.cell(r,2,1); cc.font=F_IN; cc.number_format="0"; cc.fill=P_O
         IT_ROWS[SW_LBL]=r; r+=1
+        # #2a（2026-12-02）：去年参与同比的季度有一次性项目时，未公布季度的营业成本改按
+        # 本年已公布季度毛利率外推（识别规则见 ashare_calibrate.one_off_quarters）。
+        from ashare_calibrate import cogs_mode_note
+        MODE_LBL="季度估算：营业成本外推方式（0=按年初至今同比 1=按本年已公布季度毛利率）"
+        _row(MODE_LBL, cogs_mode_note(IT), color="C00000" if IT.get("one_off") else "808080")
+        cc=ws.cell(r,2,1 if IT.get("cogs_mode")=="ytd_gm" else 0); cc.font=F_IN; cc.number_format="0"
+        MR=r; IT_ROWS[MODE_LBL]=r; r+=1
         _row("季度估算：已公布季度数", "本年已公布的季度数；其后各季按年初至今同比外推")
         cc=ws.cell(r,2,k); cc.font=F_IN; cc.number_format="0"; r+=1
         _row("季度估算：季度")
         for j in range(4):
             ws.cell(r,2+j,f"Q{j+1}").font=Font(bold=True,size=10)
         r+=1
-        def _quarter_block(item, prev, cur, g_lbl):
+        def _quarter_block(item, prev, cur, g_lbl, rev_row=None):
             nonlocal r
             pr=r
             _row(f"季度估算：去年{item}（单季）", f"{int(yr)-1} 年各季实际（累计数相减）")
@@ -258,10 +265,16 @@ def build(cal: dict, path: str) -> dict:
             r+=1
             cr=r; gr=r+1
             _row(f"季度估算：本年{item}（单季）",
-                 f"{qs} 为实际；其余 = 去年同季 × (1 + 年初至今同比)", color="C00000")
+                 f"{qs} 为实际；其余 = 去年同季 × (1 + 年初至今同比)"
+                 + ("；外推方式=1 时 = 本季营收 ×（1 − 本年已公布季度毛利率）" if rev_row else ""),
+                 color="C00000")
             for j in range(4):
                 if j < k:
                     cc=ws.cell(r,2+j,round(float(cur[j]),4)); cc.font=F_LNK
+                elif rev_row:
+                    col='BCDE'[j]
+                    cc=ws.cell(r,2+j,f"=IF($B${MR}=1,{col}{rev_row}*SUM(B{r}:{lastc}{r})/SUM(B{rev_row}:{lastc}{rev_row}),"
+                                     f"{col}{pr}*(1+$B${gr}))"); cc.font=F_FX; cc.fill=P_Y
                 else:
                     cc=ws.cell(r,2+j,f"={'BCDE'[j]}{pr}*(1+$B${gr})"); cc.font=F_FX; cc.fill=P_Y
                 cc.number_format=NUM
@@ -271,7 +284,8 @@ def build(cal: dict, path: str) -> dict:
             cc.font=F_FX; cc.number_format=PCT2; r+=1
             return cr
         cur_r=_quarter_block("营业总收入", IT["q_prev_rev"], IT["q_cur_rev"], "季度估算：营收年初至今同比")
-        cur_c=_quarter_block("营业成本", IT["q_prev_cogs"], IT["q_cur_cogs"], "季度估算：营业成本年初至今同比")
+        cur_c=_quarter_block("营业成本", IT["q_prev_cogs"], IT["q_cur_cogs"], "季度估算：营业成本年初至今同比",
+                             rev_row=cur_r)
         ws.cell(r,1,"已披露期营业总收入（实际）").font=Font(size=10); ws.cell(r,1).border=BX
         cc=ws.cell(r,2,round(IT["rev"],4)); cc.font=F_LNK; cc.number_format=NUM
         IT_ROWS["rev"]=r; ws.cell(r,6,f"{IT['period']} 累计实际值").font=Font(size=9,color="808080"); r+=1

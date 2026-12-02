@@ -539,8 +539,11 @@ def _reference(formula: str) -> str:
     return ""
 
 
-def factor_brief(meth) -> str:
-    """辩论② 要看的分解式：模式、两条公式、常量，每个因子的短名、单位、填法与数据线索，作者写明的陷阱。"""
+def factor_brief(meth, year_frame: str = "") -> str:
+    """辩论② 要看的分解式：模式、两条公式、常量，每个因子的短名、单位、填法与数据线索，作者写明的陷阱。
+    `year_frame`（#4）：第 0 年 / 第 1 年口径，放在最前面。"""
+    if year_frame:
+        return f"**年份口径**\n{year_frame}\n\n" + factor_brief(meth)
     if meth is None:
         return "\n".join(["**本轮两项**（不分解，逐项按单位填）"]
                          + [f"- {k}；单位 {u}；{_how(u)}" for k, u in FALLBACK_UNITS.items()])

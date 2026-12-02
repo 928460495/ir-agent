@@ -152,3 +152,64 @@ class TestInterimBlockWhy:
     def test_正常时原因为空(self):
         it, why = C.interim_block_why(TestInterimBlock()._inc_my(), "20260630")
         assert it is not None and why == ""
+
+
+# ── 去年同季一次性项目（2026-12-02，NVDA-1127）──────────────────────────────
+# 去年参与年初至今同比的某季毛利率，与去年其余三季合计相差 > 5pp、且与本年同季也相差 > 5pp，判为一次性项目：
+# 营收照旧按同比外推，未公布季度的营业成本 = 估算营收 ×（1 − 本年已公布季度合计毛利率）。
+
+# NVDA 单季（百万美元，取自 out/NVDA-1127 工作簿第三节）：去年 Q1 毛利率 60.5%（其余三季 73.8%）
+NV = dict(pr=[44062, 46743, 57006, 68127], pc=[17394, 12890, 15157, 17034],
+          cr=[81615, 96221], cc=[20458, 24079])
+
+# 历史五家：季度数抄自各自工作簿第三节，fy_rev / fy_cogs 是改规则之前的函数结果（冻结值）
+HIST_CASES = [
+    {'name': '德赛西威', 'pr': [67.9196, 78.5226, 76.9233, 102.2063], 'cr': [64.9518, 84.0577], 'pc': [53.9822, 62.6923, 62.6864, 84.1289], 'cc': [52.8731, 67.7105], 'fy_rev': 331.2794476735531, 'fy_cogs': 272.3178470640971},
+    {'name': '牧原', 'pr': [360.6124, 404.0152, 353.2725, 323.5496], 'cr': [298.9367, 295.1664], 'pc': [289.2159, 318.5244, 300.8145, 276.0558], 'cc': [283.4759, 319.9881], 'fy_rev': 1119.9827671196672, 'fy_cogs': 1176.2752134725968},
+    {'name': '生益', 'pr': [56.1137, 70.6853, 79.3366, 78.1758], 'cr': [81.4146, 108.8416], 'pc': [42.3092, 51.7048, 57.0077, 58.0248], 'cc': [58.536, 73.3262], 'fy_rev': 426.5964761605375, 'fy_cogs': 293.20453754015364},
+    {'name': '茅台', 'pr': [506.0096, 387.884, 390.6435, 403.8439], 'cr': [539.0925, 367.9401, 402.6748], 'pc': [40.6143, 37.1606, 34.0648, 37.0831], 'cc': [55.2073, 39.5303, 41.7196], 'fy_rev': 1721.4645569360355, 'fy_cogs': 181.70281486949625},
+    {'name': 'AAPL', 'pr': [124300.0, 95359.0, 94036.0, 102466.0], 'pc': [66025.0, 50492.0, 50318.0, 54125.0], 'cr': [143756.0, 111184.0, 109417.0], 'cc': [74525.0, 56403.0, 54647.0], 'fy_rev': 483371.343110346, 'fy_cogs': 245779.67452872597},
+]
+
+
+def test_一次性项目阈值是五个百分点():
+    assert C.ONE_OFF_PP == 0.05
+
+
+def test_去年同季有一次性项目时成本按本年已公布毛利率外推():
+    q, why = C.quarterly_estimate(NV["pr"], NV["pc"], NV["cr"], NV["cc"])
+    assert why == "" and q["cogs_mode"] == "ytd_gm"
+    assert [o["q"] for o in q["one_off"]] == [1]
+    assert q["one_off"][0]["gm"] == pytest.approx(0.605238, abs=1e-6)
+    assert q["one_off"][0]["rest_gm"] == pytest.approx(0.737712, abs=1e-6)
+    assert q["one_off"][0]["cur_gm"] == pytest.approx(0.749335, abs=1e-6)
+    assert q["gm_ytd"] == pytest.approx(0.749561, abs=1e-6)
+    assert 1 - q["fy_cogs"] / q["fy_rev"] == pytest.approx(0.749561, abs=1e-6)
+    assert q["fy_rev"] == pytest.approx(422901.27, abs=0.01)       # 营收外推不变
+
+
+@pytest.mark.parametrize("case", HIST_CASES, ids=[c["name"] for c in HIST_CASES])
+def test_历史五家不触发且结果逐位不变(case):
+    q, _ = C.quarterly_estimate(case["pr"], case["pc"], case["cr"], case["cc"])
+    assert q["cogs_mode"] == "yoy" and q["one_off"] == []
+    assert (q["fy_rev"], q["fy_cogs"]) == (case["fy_rev"], case["fy_cogs"])
+
+
+def test_强季节性_本年同季同样偏离时不触发():
+    pr, pc = [100, 100, 100, 100], [40, 60, 60, 60]                 # 去年 Q1 60%，其余 40%
+    q, _ = C.quarterly_estimate(pr, pc, [110], [45])                # 本年 Q1 59%：同样偏离
+    assert q["cogs_mode"] == "yoy" and q["one_off"] == []
+
+
+@pytest.mark.parametrize("k", [1, 3])
+def test_k为1和3时识别照常(k):
+    pr, pc = [100, 100, 100, 100], [50, 30, 30, 30]                 # 去年 Q1 50%，其余 70%
+    q, _ = C.quarterly_estimate(pr, pc, [120] * k, [36] * k)        # 本年各季 70%
+    assert q["cogs_mode"] == "ytd_gm" and [o["q"] for o in q["one_off"]] == [1]
+    assert 1 - q["fy_cogs"] / q["fy_rev"] == pytest.approx(0.70)
+
+
+def test_只检查参与同比的季度_去年未公布季度的偏离不触发():
+    pr, pc = [100, 100, 100, 100], [30, 30, 30, 50]                 # 去年 Q4 50%，其余 70%
+    q, _ = C.quarterly_estimate(pr, pc, [120, 120], [36, 36])
+    assert q["cogs_mode"] == "yoy"

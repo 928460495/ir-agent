@@ -146,7 +146,7 @@ def test_分解首年拆解在半个百分点内不记问题():
 def test_方法论预研提示词写明首年锚定规则与方法():
     from ir_agent import methodology
     p = methodology.build_prompt("电子-元件-印制电路板", "600183")
-    for k in ("首年锚定", "已公布季度用实际", "年初至今同比", "三档相同", "拆解"):
+    for k in ("首年锚定", "已公布季度用实际", "年初至今同比", "三档相同", "锚定说明", "一次性项目"):
         assert k in p, k
 
 
@@ -157,7 +157,7 @@ def _judg():
 def test_判断项提示词给出本公司锚定结果():
     _, ds = _two_year_set()
     p = assume.build_prompt(_judg(), ["2026E", "2027E"], "ctx", decomps=ds, anchor=_anchor_600183())
-    assert "50.05%" in p and "31.27%" in p and "解释锚定值" in p and "Q1–Q2" in p
+    assert "50.05%" in p and "31.27%" in p and "锚定说明" in p and "Q1–Q2" in p
     p2 = assume.build_prompt(_judg(), ["2026E", "2027E"], "ctx", decomps=None, anchor=_anchor_600183())
     assert "不用填" in p2
     p0 = assume.build_prompt(_judg(), ["2026E", "2027E"], "ctx", decomps=ds, anchor=None)
@@ -322,3 +322,138 @@ def test_M5_腾讯返回空数据时降级新浪():
                 return _R({"code": 1, "msg": "param error", "data": {}})
             return _R([{"day": "2026-10-21", "close": "118.990"}])
     assert quotes.close_asof("sh600183", date(2026, 10, 21), session=_S()) == (date(2026, 10, 21), D("118.990"))
+
+
+# ---- #2c（2026-12-02）：锚定毛利率越出已公布与可比季度范围时标疑点；规则说明随外推方式变化 ----
+NV_Q = dict(q_prev_rev=[44062, 46743, 57006, 68127], q_prev_cogs=[17394, 12890, 15157, 17034],
+            q_cur_rev=[81615, 96221], q_cur_cogs=[20458, 24079])
+OLD_NV = dict(k=2, fy_rev=422901.27, fy_cogs=91878.52, cogs_mode="yoy", one_off=[], **NV_Q)   # 旧规则：78.27%
+NEW_NV = dict(k=2, fy_rev=422901.27, fy_cogs=422901.27 * (1 - 0.749561), cogs_mode="ytd_gm", gm_ytd=0.749561,
+              one_off=[dict(q=1, gm=0.605238, rest_gm=0.737712, cur_gm=0.749335)], **NV_Q)
+DESAY = dict(k=2, fy_rev=331.2794476735531, fy_cogs=272.3178470640971, cogs_mode="yoy", one_off=[],
+             q_prev_rev=[67.9196, 78.5226, 76.9233, 102.2063], q_prev_cogs=[53.9822, 62.6923, 62.6864, 84.1289],
+             q_cur_rev=[64.9518, 84.0577], q_cur_cogs=[52.8731, 67.7105])
+
+
+def test_锚定毛利率越界时给疑点():
+    s = dcf.anchor_range_doubt(OLD_NV)
+    assert "78.27%" in s and "73.41%" in s and "75.00%" in s, s
+    assert "Q1–Q2" in s and "Q3–Q4" in s
+
+
+def test_新规则下NV不越界_德赛西威季节性下滑不误报():
+    assert dcf.anchor_range_doubt(NEW_NV) == ""
+    assert dcf.anchor_range_doubt(DESAY) == ""
+
+
+def test_缺季度数据或无锚定时不给疑点():
+    assert dcf.anchor_range_doubt(None) == ""
+    assert dcf.anchor_range_doubt({"k": 2, "fy_rev": 1.0, "fy_cogs": 0.5}) == ""
+
+
+def test_规则说明随外推方式变化():
+    t = assume.anchor_rule_text(NEW_NV)
+    assert "按本年已公布季度毛利率" in t and "74.96%" in t and "一次性项目" in t and "60.52%" in t
+    assert "年初至今同比" in assume.anchor_rule_text(OLD_NV)
+    assert "8-K" in assume.anchor_rule_text({**OLD_NV, "k": 3, "cur_src": ["10-Q", "10-Q", "8-K"]})
+
+
+def _nv_cal(it):
+    return {"interim": {"label": "前 2 个季度", **it}, "periods": {"annual": ["FY2026"], "proj": []},
+            "rev": {"FY2026": 215938.0}}
+
+
+def test_anchor_from_cal带上外推方式与季度数():
+    a = assume.anchor_from_cal(_nv_cal(NEW_NV))
+    assert a["cogs_mode"] == "ytd_gm" and a["one_off"][0]["q"] == 1
+    assert a["q_cur_rev"] == NV_Q["q_cur_rev"] and a["q_prev_cogs"] == NV_Q["q_prev_cogs"]
+
+
+def test_越界疑点与外推方式进横幅():
+    from ir_agent import full
+    b = full._anchor_banner(_nv_cal(OLD_NV), ["FY2027"])
+    assert "超出已公布与可比季度的范围" in b
+    b2 = full._anchor_banner(_nv_cal(NEW_NV), ["FY2027"])
+    assert "按本年已公布季度毛利率" in b2 and "超出" not in b2
+
+
+def test_越界疑点与外推方式进审核者事实():
+    from types import SimpleNamespace
+    from ir_agent import assume_review
+    a = SimpleNamespace(margin_bases={}, code="NVDA")
+    text = "\n".join(assume_review._anchor_lines(a, assume.anchor_from_cal(_nv_cal(OLD_NV))))
+    assert "超出已公布与可比季度的范围" in text
+    text2 = "\n".join(assume_review._anchor_lines(a, assume.anchor_from_cal(_nv_cal(NEW_NV))))
+    assert "按本年已公布季度毛利率" in text2
+
+
+def test_锚定规则与疑点由同一函数给研报():
+    rule, doubt = dcf.anchor_report_bits(_nv_cal(OLD_NV))
+    assert "年初至今同比" in rule and "超出已公布与可比季度的范围" in doubt
+    rule2, doubt2 = dcf.anchor_report_bits(_nv_cal(NEW_NV))
+    assert "按本年已公布季度毛利率" in rule2 and doubt2 == ""
+    assert dcf.anchor_report_bits({"interim": None}) == ("", "")
+
+
+def test_越界疑点与外推方式进研报附录():
+    from types import SimpleNamespace
+    from ir_agent import full
+    a = SimpleNamespace(rows=[], margin_bases={}, anchor_y1=(D("0.95"), D("0.75")), code="NVDA", decomps=None,
+                        margin_rebased=lambda: False)
+    rule, doubt = dcf.anchor_report_bits(_nv_cal(OLD_NV))
+    line, md = full._assumption_caveats(a, anchor_doubt=doubt, anchor_rule=rule)
+    assert "超出已公布与可比季度的范围" in md and "年初至今同比" in line
+    assert "78.27%" not in line                       # 进提示词的那句不带数字
+
+
+
+# ---- #3（2026-12-02）：首年因子按真实判断填，对不上锚定值时写锚定说明，不凑数 ----
+def test_分解模式锚定提示要求不凑数并写锚定说明():
+    p = assume._anchor_prompt(_anchor_600183(), decomposed=True)
+    assert "不要扭曲因子去凑" in p and "锚定说明:" in p and "真实判断" in p
+    assert "能解释锚定值" not in p
+
+
+@pytest.mark.parametrize("colon", [":", "："])
+def test_解析锚定说明行(colon):
+    got = assume.anchor_explain_of(f"假设: x\n锚定说明{colon} 去年 Q1 有存货减值，锚定偏高\n其他")
+    assert got == "去年 Q1 有存货减值，锚定偏高"
+
+
+def test_首年合成对不上时问题文字带上填写者说明():
+    a, _ = _explaining_set(1.0)
+    a.anchor_y1 = assume.anchor_y1_of(_anchor_600183())
+    a.anchor_explain = "去年 Q1 有存货减值，锚定偏高"
+    out = assume._anchor_split_problems(a, D("0.2647"))
+    assert out and "填写者说明：去年 Q1 有存货减值" in out[0]
+
+
+def test_没写说明时问题文字写明没有说明():
+    a, _ = _explaining_set(1.0)
+    a.anchor_y1 = assume.anchor_y1_of(_anchor_600183())
+    out = assume._anchor_split_problems(a, D("0.2647"))
+    assert out and "填写者没有说明差在哪" in out[0]
+
+
+def test_锚定说明随清单落盘读回_旧JSON缺键按空串():
+    a, _ = _two_year_set()
+    a.anchor_explain = "说明甲"
+    d = assume.to_json(a)
+    assert d["anchor_explain"] == "说明甲"
+    back, _ = assume.from_json(d)
+    assert back.anchor_explain == "说明甲"
+    d.pop("anchor_explain")
+    assert assume.from_json(d)[0].anchor_explain == ""
+
+
+def test_parse读出锚定说明且该行不干扰因子解析():
+    _, ds = _two_year_set()
+    rows = {"产能": ("1%", "5%", "9%"), "单价": ("0%", "1%", "2%"), "价差": ("0", "0.5", "1"),
+            "稼动率摊薄": ("-0.2", "0.2", "0.5")}
+    body = "\n".join(f"假设: {k} | 第{y}年 | {lo} | {mid} | {hi} | 理由 「依据原文」"
+                     for y in (1, 2) for k, (lo, mid, hi) in rows.items())
+    plain = assume.parse(body, 2, decomps=ds)
+    a = assume.parse(body + "\n锚定说明：去年 Q1 有存货减值，锚定偏高", 2, decomps=ds)
+    assert a.anchor_explain == "去年 Q1 有存货减值，锚定偏高"
+    assert [(r.factor_key, r.year, r.base) for r in a.rows] == [(r.factor_key, r.year, r.base) for r in plain.rows]
+    assert a.read_notes == plain.read_notes
