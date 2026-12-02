@@ -397,3 +397,13 @@ def test_旧工作簿没有方式行时按同比验算不报错(cal, tmp_path):
     it = V.read_inputs(str(p))["it"]
     assert it["cogs_mode"] == 0
     assert it["fy_cogs"] == pytest.approx(cal["interim"]["fy_cogs"], rel=1e-6)
+
+
+def test_方式行被清空时验算报出而不崩溃(cal_nv, tmp_path):
+    p = _build(cal_nv, tmp_path)
+    wb = load_workbook(p)
+    a = wb["1_假设"]
+    a.cell(_rowmap(a)[MODE_LBL], 2).value = None
+    wb.save(p)
+    fails, _ = V.verify(str(p), quiet=True)
+    assert any("营业成本外推方式" in str(f) for f in fails), fails

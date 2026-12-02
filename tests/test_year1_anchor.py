@@ -457,3 +457,25 @@ def test_parse读出锚定说明且该行不干扰因子解析():
     assert a.anchor_explain == "去年 Q1 有存货减值，锚定偏高"
     assert [(r.factor_key, r.year, r.base) for r in a.rows] == [(r.factor_key, r.year, r.base) for r in plain.rows]
     assert a.read_notes == plain.read_notes
+
+
+# ---- 终审修复（2026-12-02）----
+def _plain_a():
+    from types import SimpleNamespace
+    return SimpleNamespace(rows=[], margin_bases={}, anchor_y1=(D("0.95"), D("0.75")), code="NVDA",
+                           decomps=None, margin_rebased=lambda: False)
+
+
+def test_越界疑点那句进研报撰写提示词():
+    from ir_agent import full
+    rule, doubt = dcf.anchor_report_bits(_nv_cal(OLD_NV))
+    line, _ = full._assumption_caveats(_plain_a(), anchor_doubt=doubt, anchor_rule=rule)
+    assert "超出已公布与可比季度的范围" in line and "待核对" in line
+
+
+def test_批准值与锚定值一致时不留只有规则的警示附录():
+    from ir_agent import full
+    rule, doubt = dcf.anchor_report_bits(_nv_cal(NEW_NV))
+    assert rule and not doubt
+    _, md = full._assumption_caveats(_plain_a(), anchor_note="", anchor_rule=rule)
+    assert md == ""

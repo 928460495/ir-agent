@@ -2179,6 +2179,8 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
         says.append("部分驱动因子**没有任何数据支撑、取值是估计**（该因子"
                     "在公开渠道本就无口径数据），依据列里的东西只是方向性"
                     "参照，不是这个取值的证据")
+    if anchor_doubt:                         # 终审修复：须在组装提示词之前，否则只进附录、正文照常笃定
+        says.append("首年锚定毛利率**超出已公布与可比季度的范围**，估值一节须写明首年数字待核对")
     parts: list[str] = []
     if says:
         parts.append("**注意：以下关于判断项的保留必须写进估值一节**（具体"
@@ -2191,10 +2193,10 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
 
     body: list[str] = ["", "---", "", "## ⚠ 判断项依据核验", ""]
     if anchor_doubt:
-        says.append("首年锚定毛利率**超出已公布与可比季度的范围**，估值一节须写明首年数字待核对")
         body += [f"**锚定疑点：{anchor_doubt}。**", ""]
-    if anchor_rule:
-        body += [f"首年锚定规则（本次）：{anchor_rule}。", ""]
+        # 规则只在疑点旁单独给：有 anchor_note 时那句里已带规则；只有规则、别无可说时不留 ⚠ 附录
+        if anchor_rule and not anchor_note:
+            body += [f"首年锚定规则（本次）：{anchor_rule}。", ""]
     if anchor_note:
         body += [f"**{anchor_note}**", "",
                  "季度估算的明细（去年各季、本年已公布各季、年初至今同比）见工作簿"
