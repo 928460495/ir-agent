@@ -133,6 +133,9 @@ def should_continue(round_no: int, max_rounds: int, open_count: int) -> bool:
 _RULES = f"""本轮为内部研究评审。
 
 {PLACEHOLDER_RULES}
+**引文的效力**：正文中紧邻处点明来源（年报、公告、研报等）的「…」引文，已由代码逐字核对过
+资料原文，引文本身算有据。质疑者对附了这类引文的表述只能质疑推理（引文能否推出结论），
+不能判「无据断言」；未附引文的转述仍按无据断言处理。
 """
 
 _CHALLENGER = _RULES + """

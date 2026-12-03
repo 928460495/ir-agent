@@ -438,3 +438,24 @@ class TestOnlyFabricationBlocks:
         """空串不是「放行」而是「什么都没给」—— 它过不了解析，也不该算通过。"""
         from ir_agent.analyst import is_fabrication
         assert is_fabrication("输出为空。")
+
+
+class TestVerifiedQuotes:
+    """#10（方案 A）：展望 / 表态 / 指引须附点明来源的逐字引文；辩论认可代码已核对的引文。
+
+    NVDA-1202 成稿辩论把附了 8-K 原文的展望判成「无据断言」—— 辩论看不到语料，只能凭
+    「可用事实」清单判。代码（`attribution.audit`）已逐字核对过点明来源的引文，告诉它这一点即可，
+    不必把语料喂进来。"""
+
+    def test_撰写者两种模式都带展望引文规则(self):
+        from ir_agent.analyst import QUOTE_OUTLOOK_RULE, FactCatalog, build_prompt
+        cat = FactCatalog(entries=[])
+        for brief in (True, False):
+            assert QUOTE_OUTLOOK_RULE in build_prompt(cat, code="600183", period="2025FY", brief=brief)
+        assert "逐字原文" in QUOTE_OUTLOOK_RULE and "展望" in QUOTE_OUTLOOK_RULE
+
+    def test_三方都知道点明来源的引文已核对(self):
+        from ir_agent import debate
+        for prompt in (debate._CHALLENGER, debate._RESPONDER, debate._JUDGE):
+            assert "已由代码逐字核对" in prompt
+            assert "不能判「无据断言」" in prompt and "未附引文的转述" in prompt
