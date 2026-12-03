@@ -1213,7 +1213,8 @@ def _build_evidence(r, code: str):
                     corpus=r.corpus, peers=_peer_names(code))
 
 
-def _debate_and_revise(cat, body: str, client, period: str):
+def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
+                       material_notes: list[str] | None = None):
     """辩论 → 回写。返回 (正文, 成立挑战数, 辩论记录, 失败说明)。
 
     **两个阶段共用这一份。** 第一阶段辩论简报、第二阶段辩论完整研报，而
@@ -1223,7 +1224,7 @@ def _debate_and_revise(cat, body: str, client, period: str):
     """
     print("多空辩论…", file=sys.stderr)
     try:
-        d = run_debate(cat, draft=body, client=client, period=period)
+        d = run_debate(cat, draft=body, client=client, period=period, materials=materials)
     except (DebateRefused, ClaudeCliError) as e:
         # **辩论失败不该毙掉整篇报告。** 挑战者要算账才能质疑（投资现金流
         # 与资本开支的差额、占比），而账本里没有「差额」这条事实 —— 禁止
@@ -1245,11 +1246,14 @@ def _debate_and_revise(cat, body: str, client, period: str):
             f"多空辩论未完成（{str(e)[:160]}）—— "
             "正文**未经证伪环节**，其结论未被交叉质疑过，阅读时请留意")
 
+    # 材料包降级 / 未生成的说明与放宽审计同一通道，进辩论记录（spec 2026-12-03 a-4）
+    if material_notes:
+        d.notes.extend(material_notes)
     note = ""
     if d.upheld_count:
         print(f"回写 {d.upheld_count} 项成立的挑战…", file=sys.stderr)
         try:
-            body, _ = revise_from_verdicts(cat, body, d.challenges, client)
+            body, _ = revise_from_verdicts(cat, body, d.challenges, client, materials=materials)
         except (RevisionFailed, ClaudeCliError) as e:
             # **回写失败不该毙掉整篇报告。** 正文已通过全部闸门、辩论也已
             # 留痕，只是某条挑战没能落实到文字上。丢掉全部产出，读者既拿
@@ -3481,12 +3485,20 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
 def _write_full_report(code, r, brief, model, dcf_res, bundle, out=None, caveat="",
                        relval_summary=""):
     """在简报之上补出完整研报 —— 第 8 节要拿估值结果与前面各节对账。"""
+    from ir_agent import materials
     from ir_agent.analyst import FactCatalog, write_body
 
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
                                   extra_periods=_catalog_periods(r))
     cat.evidence = _build_evidence(r, code)
     client = make_client(model=model)
+    # 前序材料包（spec 2026-12-03）：撰写版不含阶段① 摘要（已走 bundle），辩论 / 回写版含。
+    # 材料是增益，读不出来不能毙掉研报 —— 退回只给简报的旧行为并如实说明。
+    try:
+        wpack, _ = materials.build_pack(out, r.ledger, r.as_of, for_writer=True)
+        dpack, dnotes = materials.build_pack(out, r.ledger, r.as_of, for_writer=False)
+    except Exception as e:                                  # noqa: BLE001
+        wpack, dpack, dnotes = "", "", [f"前序材料包未生成（{e.__class__.__name__}）"]
     try:
         print("撰写完整研报（含估值一节）…", file=sys.stderr)
         full, _ = write_body(cat, client, code=code, period=r.period,
@@ -3494,7 +3506,7 @@ def _write_full_report(code, r, brief, model, dcf_res, bundle, out=None, caveat=
                                                 + ("\n\n" + relval_summary
                                                    if relval_summary else "")
                                                 + ("\n\n" + caveat if caveat else "")),
-                             context=f"**已完成的分析简报**\n\n{brief}",
+                             context=wpack or f"**已完成的分析简报**\n\n{brief}",
                              **{k: v or None for k, v in bundle.items()})
         # **估值结论同样要过证伪环节。** 辩论此前只跑在第一阶段的简报上，
         # 而第二阶段把 DCF 结果写进第 8 节就直接产出 —— 整条链上最需要被
@@ -3504,7 +3516,7 @@ def _write_full_report(code, r, brief, model, dcf_res, bundle, out=None, caveat=
         # 它们都在模型内部查一致性。质疑者是唯一被要求「找出站不住的地方」
         # 的角色，荒谬的量级恰恰是最容易被看出来的那种站不住。
         full, _upheld, debate_md, dnote = _debate_and_revise(
-            cat, full, client, r.period)
+            cat, full, client, r.period, materials=dpack, material_notes=dnotes)
         return full, client.total_cost_usd, "", debate_md, dnote
     except (AnalystRefused, ClaudeCliError) as e:
         dumped = _dump_refused(out, getattr(e, "raw", ""), WRITE_FAILED_REPORT) if out else ""

@@ -69,7 +69,7 @@ def test_相对估值摘要进了估值结果(monkeypatch):
     monkeypatch.setattr(full, "_catalog_periods", lambda r: ())
     monkeypatch.setattr(full, "_build_evidence", lambda r, code: None)
     monkeypatch.setattr(full, "make_client", lambda model=None: SimpleNamespace(total_cost_usd=0.0))
-    monkeypatch.setattr(full, "_debate_and_revise", lambda cat, body, client, period: (body, 0, "", ""))
+    monkeypatch.setattr(full, "_debate_and_revise", lambda cat, body, client, period, **kw: (body, 0, "", ""))
     r = SimpleNamespace(ledger=FactLedger(), period="2025FY", as_of=AS_OF)
     dcf_res = SimpleNamespace(summary=lambda: "DCF_SUMMARY")
     full._write_full_report("600183", r, "简报", None, dcf_res, {}, caveat="CAVEAT",

@@ -92,9 +92,11 @@ class DebateResult:
 
     def summary(self) -> str:
         if not self.challenges:
-            return "多空辩论：质疑者未提出可核验的挑战。"
-        lines = [f"多空辩论：{len(self.challenges)} 项挑战，"
-                 f"{self.upheld_count} 项成立（{self.rounds} 轮）"]
+            # 没有挑战也要列说明（材料包降级、放宽审计）—— 放行不等于不说
+            lines = ["多空辩论：质疑者未提出可核验的挑战。"]
+        else:
+            lines = [f"多空辩论：{len(self.challenges)} 项挑战，"
+                     f"{self.upheld_count} 项成立（{self.rounds} 轮）"]
         for c in self.challenges:
             mark = "✗ 成立" if c.upheld else "· 不成立" if c.verdict else "· 未裁决"
             lines.append(f"  {mark}　[{c.kind.value}] {' '.join(c.passage.split())}")
