@@ -1366,10 +1366,19 @@ def _conclusion_flags(bases: list[Basis], fd: FactorData | None) -> str:
     for b in bases:
         if b.kind is not BasisKind.EXTERNAL:
             continue
-        flags = getattr(_match_finding(fd, b.quote), "flags", None)
+        hit = _match_finding(fd, b.quote)
+        flags = getattr(hit, "flags", None)
         if flags is not None and (s := flags()) and s not in out:
             out.append(s)
+        # #8：引的是「待采集 + 只靠检索词命中」的原文线索 —— 可能是巧合命中（NVDA「存储涨幅」
+        # 命中的是采购承诺那句），门③ 那一行带 ⚠ 交人判断
+        if (hit is None and getattr(fd, "clue_doubt", False) and _match_excerpt(fd, b.quote)
+                and _CLUE_FLAG not in out):
+            out.append(_CLUE_FLAG)
     return "；".join(out)
+
+
+_CLUE_FLAG = "引的是审核判『待采集』、只靠检索词命中的原文线索，可能是巧合命中"
 
 
 def _match_excerpt(fd: FactorData | None, quote: str) -> bool:

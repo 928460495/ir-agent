@@ -189,3 +189,28 @@ def test_门2删光结论_没有线索_落无数据(monkeypatch):
     fd = G.from_json(raw, [BY_TERM])[0]["f_a"]
     assert fd.status == G.MISSING and fd.note == "门② 删除了全部联网结论 —— 取值为估计"
     assert (fd.clue_status, fd.clue_note, fd.clue_doubt) == ("", "", False)
+
+
+# ── #8：引的是巧合命中的线索时，门③ 依据带 ⚠ ───────────────────────
+
+_CLUE_FLAG = "引的是审核判『待采集』、只靠检索词命中的原文线索，可能是巧合命中"
+
+
+def _clue_bases():
+    from ir_agent.basis import Basis
+    return [Basis.external(url="https://sec/x", quote="procurement of memory supply", retrieved=AS_OF)]
+
+
+@pytest.mark.parametrize("status", [G.EXTERNAL, G.ANNOUNCE])
+def test_引巧合线索_带警示(status):
+    from ir_agent import assume
+    fd = G.FactorData(factor=BY_TERM, status=status, source_url="https://sec/x",
+                      source_excerpt="…multi-year procurement of memory supply…", clue_doubt=True)
+    assert _CLUE_FLAG in assume._conclusion_flags(_clue_bases(), fd)
+
+
+def test_线索不存疑_不带警示():
+    from ir_agent import assume
+    fd = G.FactorData(factor=BY_TERM, status=G.ANNOUNCE, source_url="https://sec/x",
+                      source_excerpt="…multi-year procurement of memory supply…")
+    assert assume._conclusion_flags(_clue_bases(), fd) == ""
