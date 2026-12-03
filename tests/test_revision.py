@@ -226,3 +226,19 @@ class TestRevisionMustNotGutTheReport:
         out, changed = revise_from_verdicts(catalog(), self.DRAFT,
                                            self._ch(), self._client(added))
         assert changed and "反面证据" in out
+
+
+class TestRevisionMaterials:
+    _client = TestReviseFromVerdicts._client
+    GOOD = TestReviseFromVerdicts.GOOD
+
+    def test_revision_materials_prefix(self):
+        from ir_agent import revision
+        c = self._client(self.GOOD)
+        revise_from_verdicts(catalog(), "净利润降幅小于营收降幅。",
+                             [ch("净利润降幅小于营收降幅")], c, materials="MAT-Y")
+        assert c.seen[0].startswith("MAT-Y")
+        c2 = self._client(self.GOOD)
+        revise_from_verdicts(catalog(), "净利润降幅小于营收降幅。",
+                             [ch("净利润降幅小于营收降幅")], c2)
+        assert c2.seen[0].startswith(revision._RULES)

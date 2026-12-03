@@ -98,6 +98,7 @@ def revise_from_verdicts(
     challenges: list[Challenge],
     client: Client,
     max_attempts: int = 3,
+    materials: str = "",
 ) -> tuple[str, bool]:
     """按已成立的挑战重写正文。返回 (正文, 是否发生修订)。"""
     upheld = [c for c in challenges if c.upheld]
@@ -107,7 +108,7 @@ def revise_from_verdicts(
     listed = "\n".join(
         f"[{i}] 类型：{c.kind.value}\n    原文：{c.passage}\n    裁决理由：{c.rationale or c.objection}"
         for i, c in enumerate(upheld, 1))
-    base = (f"{_RULES}\n**可用事实**\n{catalog.render_for_prompt()}\n"
+    base = ((materials + "\n\n" if materials else "") + f"{_RULES}\n**可用事实**\n{catalog.render_for_prompt()}\n"
             f"\n**原正文**\n{draft}\n\n**已成立的挑战（必须逐条落实）**\n{listed}\n")
 
     prompt, last_open, last_bad, last_lost = base, [], [], []

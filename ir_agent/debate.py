@@ -133,9 +133,11 @@ def should_continue(round_no: int, max_rounds: int, open_count: int) -> bool:
 _RULES = f"""本轮为内部研究评审。
 
 {PLACEHOLDER_RULES}
-**引文的效力**：正文中紧邻处点明来源（年报、公告、研报等）的「…」引文，已由代码逐字核对过
-资料原文，引文本身算有据。质疑者对附了这类引文的表述只能质疑推理（引文能否推出结论），
-不能判「无据断言」；未附引文的转述仍按无据断言处理。
+**有据的范围**：正文表述能在「可用事实」或「前序阶段材料」（门审核过的各阶段结论）里
+找到对应、意思一致的，算有据 —— 转述不必逐字。正文中紧邻处点明来源（年报、公告、研报等）的
+「…」引文已由代码逐字核对过资料原文，同样算有据。对这些表述，质疑者只能质疑**转述走样**
+（夸大、把「可能」写成「确定」、偷换时间或范围、把材料里标了 ⚠ / 待核的项写成确定）或推理
+本身；可用事实和前序阶段材料里都找不到的，才判「无据断言」。
 """
 
 _CHALLENGER = _RULES + """
@@ -143,7 +145,7 @@ _CHALLENGER = _RULES + """
 
 只提**可核验**的挑战，每条必须指向正文的具体原句。优先找这三类：
   · 逻辑错误 —— 结论与所引数据的方向或大小关系矛盾
-  · 无据断言 —— 用了「可用事实」里没有的信息（历史增速、行业排名、市占率等）
+  · 无据断言 —— 用了「可用事实」和前序阶段材料里都没有的信息（历史增速、行业排名、市占率等）
   · 反面证据被忽略 —— 清单里有对结论不利的数字而正文回避了
 
 若正文给出综合估值区间：检查上下端是否取自估值结果里已有方法的端点、
@@ -163,6 +165,7 @@ _RESPONDER = _RULES + """
 
 _JUDGE = _RULES + """
 你的角色是**研究总监**，就每条挑战作出裁决。只看证据，不和稀泥。
+裁决「无据断言」前先在前序阶段材料里找对应；找到了，就改判转述是否走样。
 
 严格按以下格式，每条一行：
 
@@ -267,6 +270,7 @@ def run_debate(
     max_rounds: int = 2,
     max_attempts: int = 3,
     scale: str = "",
+    materials: str = "",
 ) -> DebateResult:
     facts = catalog.render_for_prompt()
     ctx = f"\n**可用事实**\n{facts}\n\n**待评审正文**\n{draft}\n"
@@ -283,9 +287,11 @@ def run_debate(
         challenger += ("  · 假设不当 —— 估值假设的取值与依据不匹配，"
                        "或与正文结论自相矛盾\n")
 
+    # 前序材料放在最前：三方共用同一前缀（便于命中提示词缓存）；为空时提示词与旧版逐字相同
+    head = materials + "\n\n" if materials else ""
     result = DebateResult()
     allowed = result.notes          # 三方共用一份，summary 去重后输出
-    raw = _ask(client, challenger + ctx, catalog, max_attempts, allowed)
+    raw = _ask(client, head + challenger + ctx, catalog, max_attempts, allowed)
     result.transcript.append(("质疑者", raw))
     result.challenges = parse_challenges(raw)
     result.rounds = 1
@@ -296,11 +302,11 @@ def run_debate(
         f"[挑战 {c.index}] 类型：{c.kind.value}\n原文：{c.passage}\n质疑：{c.objection}"
         for c in result.challenges)
 
-    resp = _ask(client, _RESPONDER + ctx + f"\n**挑战**\n{listed}\n",
+    resp = _ask(client, head + _RESPONDER + ctx + f"\n**挑战**\n{listed}\n",
                 catalog, max_attempts, allowed)
     result.transcript.append(("分析师", resp))
 
-    verdicts = _ask(client, _JUDGE + ctx + f"\n**挑战**\n{listed}\n"
+    verdicts = _ask(client, head + _JUDGE + ctx + f"\n**挑战**\n{listed}\n"
                     f"\n**分析师回应**\n{resp}\n", catalog, max_attempts,
                     allowed)
     result.transcript.append(("研究总监", verdicts))

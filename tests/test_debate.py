@@ -464,4 +464,29 @@ class TestVerifiedQuotes:
         from ir_agent import debate
         for prompt in (debate._CHALLENGER, debate._RESPONDER, debate._JUDGE):
             assert "已由代码逐字核对" in prompt
-            assert "不能判「无据断言」" in prompt and "未附引文的转述" in prompt
+            assert "才判「无据断言」" in prompt and "转述不必逐字" in prompt   # 2026-12-03 放宽
+
+
+class TestDebateMaterials:
+    """前序材料包（spec 2026-12-03-debate-materials）：三方都看得到、放在最前、转述意思一致即有据。"""
+
+    _catalog = TestRunDebate._catalog
+    _client = TestRunDebate._client
+
+    def test_debate_materials_prefix_all_roles(self):
+        c = self._client(RAW, "分析师回应。", TestRunDebate.VERDICT)
+        run_debate(self._catalog(), draft="某正文。", client=c, max_rounds=1, materials="MAT-X")
+        assert len(c.seen) == 3 and all(p.startswith("MAT-X") for p in c.seen)
+
+    def test_debate_no_materials_unchanged(self):
+        from ir_agent import debate
+        c = self._client("正文未见明显问题。")
+        run_debate(self._catalog(), draft="某正文。", client=c, max_rounds=1)
+        assert c.seen[0].startswith(debate._CHALLENGER)
+
+    def test_rules_accept_paraphrase(self):
+        from ir_agent import debate
+        assert "前序阶段材料" in debate._RULES and "走样" in debate._RULES and "转述" in debate._RULES
+        line = next(l for l in debate._CHALLENGER.splitlines() if "无据断言 ——" in l)
+        assert "前序阶段材料里都没有" in line
+        assert "前序阶段材料" in debate._JUDGE.replace(debate._RULES, "")
