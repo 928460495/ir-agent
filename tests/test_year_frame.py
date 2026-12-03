@@ -90,3 +90,28 @@ def test_阶段二校准失败不中断_只给定义句(monkeypatch):
 def test_阶段二与阶段三都把年份口径交给提示词():
     src = inspect.getsource(full)
     assert src.count("year_frame=") >= 4         # 方法论、辩论②（两处路径）、阶段③
+
+
+# ── 平衡点年份由代码定（spec 2026-12-03-debate-materials (b)）────────────────
+def test_balance_year():
+    assert assume.balance_year(True) == 2 and assume.balance_year(False) == 1
+
+
+def test_balance_year_note_anchored():
+    s = assume.balance_year_note(_cal_nv())
+    assert "平衡点年份" in s and "第 2 年（FY2028）" in s and "锚定" in s
+
+
+def test_balance_year_note_not_anchored():
+    assert "第 1 年（FY2027）" in assume.balance_year_note(_cal_nv(interim=False))
+    s = assume.balance_year_note(None)
+    assert "第 1 年" in s and "（" not in s
+
+
+def test_stance_b_brief_has_balance_year():
+    """只给辩论②：方法论预研不填平衡点，加了反而让它以为分解式只管某一年。"""
+    src = inspect.getsource(full)
+    line = next(l for l in src.splitlines() if "brief=stance.factor_brief(meth" in l)
+    assert "balance_year_note(" in line
+    meth_call = src[src.index("_research_methodology(code, r, out"):]
+    assert "balance_year_note(" not in meth_call[:meth_call.index(")")]

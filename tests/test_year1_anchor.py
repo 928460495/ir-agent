@@ -479,3 +479,12 @@ def test_批准值与锚定值一致时不留只有规则的警示附录():
     assert rule and not doubt
     _, md = full._assumption_caveats(_plain_a(), anchor_note="", anchor_rule=rule)
     assert md == ""
+
+
+def test_deviation_two_scalar_anchored_compares_year2():
+    """两标量 + 锚定：平衡点对应第 2 年；第 1 年锚定行照旧跳过，第 2 年照常比。"""
+    a = _scalar()
+    _check_scalar_set(a)
+    bal = [type("B", (), {"subject": "营收增速", "mid": D("0.20")})()]
+    out = assume.check_deviation(a, bal)
+    assert len(out) == 1 and out[0].startswith("第 2 年"), out

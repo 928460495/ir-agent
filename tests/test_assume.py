@@ -2664,3 +2664,27 @@ def test_没有季度估算的中期块不锚定(interim):
     cal["interim"] = interim
     assert assume.anchor_from_cal(cal) is None
 
+
+
+class TestDeviationBalanceYear:
+    """平衡点只对应一年（锚定 → 第 2 年，否则第 1 年）；逐年比会把自然变化全报成偏离（NVDA-1203：30 行）。"""
+
+    def _rows(self, years, anchored):
+        a = assume.parse(_full(years=years), years)
+        for r in a.rows:
+            if r.driver == "growth":
+                r.base, r.factor_key = D("0.30"), "营收增速"
+        a.anchor_y1 = (D("0.10"), D("0.20")) if anchored else None
+        return a
+
+    def _bal(self):
+        from ir_agent.stance import parse_balance
+        return parse_balance("平衡｜营收增速｜0.05｜0.12｜0.20｜理由")
+
+    def test_deviation_only_balance_year_anchored(self):
+        out = assume.check_deviation(self._rows(3, True), self._bal())
+        assert len(out) == 1 and out[0].startswith("第 2 年") and "（平衡点对应第 2 年）" in out[0]
+
+    def test_deviation_only_year1_when_not_anchored(self):
+        out = assume.check_deviation(self._rows(3, False), self._bal())
+        assert len(out) == 1 and out[0].startswith("第 1 年") and "（平衡点对应第 1 年）" in out[0]

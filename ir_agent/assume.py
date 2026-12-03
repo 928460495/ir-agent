@@ -1102,6 +1102,24 @@ def _plain_label(lbl: str) -> str:
     return re.sub(r"[AE]$", "", str(lbl or ""))
 
 
+def balance_year(anchored: bool) -> int:
+    """辩论② 平衡点对应的年份：第 1 年由代码锚定时是第 2 年，否则第 1 年。
+
+    NVDA-1203：此前代码没规定，裁决者自己选了第 2 年，而偏离检查拿它逐年比第 1–5 年，
+    30 行提示几乎全是噪声。辩论② 的提示与 `check_deviation` 都按这一条。"""
+    return 2 if anchored else 1
+
+
+def balance_year_note(cal: dict | None) -> str:
+    """只给辩论② 的裁决者：平衡值填哪一年。与 `year_frame_note` 同一份 `cal`。"""
+    anchored = bool(cal) and anchor_from_cal(cal) is not None
+    n = balance_year(anchored)
+    proj = ((cal or {}).get("periods") or {}).get("proj") or []
+    label = f"（{_plain_label(proj[n - 1])}）" if len(proj) >= n else ""
+    tail = " —— 第 1 年由代码按季度锚定，不由辩论决定。" if anchored else "。"
+    return f"**平衡点年份**：平衡值一律填第 {n} 年{label}的全年值{tail}"
+
+
 def year_frame_note(cal: dict | None, *, us: bool) -> str:
     """第 0 年、第 1 年是什么（#4，2026-12-02）：方法论撰写与审核、辩论②、阶段③ 共用一段。
 
@@ -1725,7 +1743,11 @@ def check_deviation(a: AssumptionSet, balances: list,
     for name in clash:
         mids.pop(name)
     out: list[str] = []
+    # 平衡点只对应一年（锚定 → 第 2 年）；其余年份的自然变化不是偏离（NVDA-1203）
+    by = balance_year(a.anchor_y1 is not None)
     for r in sorted(a.rows, key=lambda x: (x.factor_key, x.year)):
+        if r.year != by:
+            continue
         if a.anchor_y1 is not None and not r.factor_key and r.year == 1:
             continue                     # 代码写入的锚定行：是数据，填写者改不了（终审 M1）
         name = _row_label(r, a._m() or a.decomps or [])
@@ -1736,7 +1758,7 @@ def check_deviation(a: AssumptionSet, balances: list,
             continue
         out.append(
             f"第 {r.year} 年「{name}」的中性档 {r.base} 偏离多空平衡点 "
-            f"{mid}（容差 {tol}）—— 理由栏是否说明了为什么偏离、平衡点本身的"
+            f"{mid}（容差 {tol}）（平衡点对应第 {by} 年）—— 理由栏是否说明了为什么偏离、平衡点本身的"
             "单位是否可信，由审核者判断")
     return out
 

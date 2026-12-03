@@ -119,7 +119,7 @@ def test_流程里辩论二传了分解式与单位():
 
     from ir_agent import full
     src = inspect.getsource(full.run_brief)
-    assert "factor_brief(meth, year_frame=frame)" in src and "units=" in src
+    assert "factor_brief(meth, year_frame=frame" in src and "units=" in src
 
 
 # ── 终审（2026-11-26）I1–I5 与小项 ─────────────────────────────
