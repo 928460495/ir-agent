@@ -228,7 +228,8 @@ def _has_number(page: str, n: str) -> bool:
 
 def number_marks(claim: str, articles: list[Article]) -> list[NumberMark]:
     """结论里每个数字，在它引用的（打开了的）文章里有没有出处。"""
-    nums = list(dict.fromkeys(_NUM.findall(unicodedata.normalize("NFKC", claim))))
+    # 结论与原页同样去千分位：否则「1,099」被拆成 1 和 099，099 报找不到（NVDA-1203b）
+    nums = list(dict.fromkeys(_NUM.findall(_page_form(claim))))
     pages = [(a.no, _page_form(a.text)) for a in articles if a.opened]
     return [NumberMark(n, tuple(no for no, pg in pages if _has_number(pg, n)))
             for n in nums]

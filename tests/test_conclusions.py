@@ -96,6 +96,17 @@ class TestNumberMarks:
         got = {m.number: m.found_in for m in number_marks("100%、1234亿元", a)}
         assert got == {"100": ("1",), "1234": ("1",)}
 
+    def test_结论侧千分位不拆开(self):
+        """NVDA-1203b：结论写「1,099」被拆成 1 和 099，099 报「找不到」—— 两侧须同样去千分位。"""
+        a = [_opened("1", "营收1,234亿元，同比增长10%")]
+        got = {m.number: m.found_in for m in number_marks("营收 1,234 亿元，增长 10%", a)}
+        assert got == {"1234": ("1",), "10": ("1",)}
+
+    def test_逗号分隔的列举不当千分位(self):
+        a = [_opened("1", "第1、2季度")]
+        got = [m.number for m in number_marks("1,2季度", a)]
+        assert got == ["1", "2"]
+
     def test_打不开的文章不参与比对(self):
         a = Article(no="1", url="u", publisher="p", published=AS_OF,
                     opened=False, text="78%")
