@@ -114,3 +114,34 @@ def test_流程里传了待采集因子():
 
     from ir_agent import full
     assert "pending=" in inspect.getsource(full._collect_factors) and "_pending_factors(out, meth)" in inspect.getsource(full.run_brief)
+
+
+def test_联网结论带上基期末_落盘往返(monkeypatch):
+    """#5：base_end 由调用方给，写在每条结论上，存进 factors.json。"""
+    _web(monkeypatch)
+    data = G.collect(None, [BY_LABEL], FactLedger(), Corpus(as_of=AS_OF), "x", AS_OF,
+                     base_end=date(2025, 12, 31))
+    assert data["f_b"].findings[0].base_end == date(2025, 12, 31)
+    back, _ = G.from_json(json.loads(json.dumps(G.to_json(data))), [BY_LABEL])
+    assert back["f_b"].findings[0].base_end == date(2025, 12, 31)
+
+
+def test_旧文件没有基期末字段_读回为空(monkeypatch):
+    _web(monkeypatch)
+    raw = json.loads(json.dumps(G.to_json(G.collect(None, [BY_LABEL], FactLedger(), Corpus(as_of=AS_OF), "x", AS_OF))))
+    for c in raw["factors"]["f_b"]["conclusions"]:
+        c.pop("base_end", None)
+    back, _ = G.from_json(raw, [BY_LABEL])
+    assert back["f_b"].findings[0].base_end is None
+
+
+def test_基期末_取日历期末(monkeypatch):
+    from types import SimpleNamespace
+
+    from ir_agent import full
+    monkeypatch.setattr(full, "_latest_annual_period", lambda ledger, as_of: "2025FY")
+    assert full._base_end(SimpleNamespace(code="600584", ledger=None), AS_OF) == date(2025, 12, 31)
+    monkeypatch.setattr(full, "_latest_annual_period", lambda ledger, as_of: None)
+    assert full._base_end(SimpleNamespace(code="600584", ledger=None), AS_OF) is None
+    import inspect
+    assert "base_end=_base_end(r, as_of)" in inspect.getsource(full._collect_factors)

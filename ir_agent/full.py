@@ -954,6 +954,19 @@ def _latest_annual_period(ledger, as_of: date) -> str | None:
     return periods[-1] if periods else None
 
 
+
+def _base_end(r, as_of: date) -> date | None:
+    """基期（最近完整年度）的期末日，供联网结论标「资料早于基期」（#5）。取不到给 None（不标）。"""
+    from ir_agent.periods import UnknownPeriod, period_end_date
+
+    p = _latest_annual_period(r.ledger, as_of)
+    if p is None:
+        return None
+    try:
+        return period_end_date(p)
+    except UnknownPeriod:
+        return None
+
 def _industry_profile(peers, agg, cache, r, as_of: date) -> tuple[str, str]:
     """由已缓存的同业事实组装行业画像。"""
     from ir_agent import industry_profile as ip
@@ -1669,7 +1682,8 @@ def _collect_factors(r, as_of: date, client, md: dict, decomps,
         factor_data = gaps.collect(
             client, decomps, r.ledger, r.corpus or Corpus(as_of=as_of),
             industry, as_of, sections=getattr(r, "sections", None),
-            annual_url=getattr(r, "annual_url", ""), pending=pending)
+            annual_url=getattr(r, "annual_url", ""), pending=pending,
+            base_end=_base_end(r, as_of))
         md["因子数据"] = gaps.summary(factor_data)
     except Exception as e:                                  # noqa: BLE001
         skipped.append(f"因子数据采集（{e.__class__.__name__}: {e}）")

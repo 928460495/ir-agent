@@ -106,6 +106,9 @@ class Conclusion:
     articles: list[Article]
     dropped: list[str] = field(default_factory=list)
     marks: list[NumberMark] = field(default_factory=list)
+    # 基期（最近完整年度）的期末日。由 `full._base_end` 算好经 `gaps.collect` 写入：美股取 SEC
+    # 实际期末（英伟达 FY2026 止于 2026-01-25，按日历 12-31 算会把几乎所有文章误标），A 股取日历期末。
+    base_end: date | None = None
 
     # ── 与 `web.Finding` 同名的三个只读属性 ──────────────────────
     # `assume._match_finding`（读 claim/url）与 `gaps.summary`（读
@@ -141,6 +144,10 @@ class Conclusion:
                        f"（{'、'.join(miss)}）")
         if (shut := self.unopened()):
             out.append(f"依据引用的文章 {'、'.join(shut)} 代码无法打开")
+        # #5：全部文章都早于基期末 —— 讲的是基期之前的情形，未必能说明预测期
+        if self.base_end is not None and self.articles and all(
+                a.published < self.base_end for a in self.articles):
+            out.append(f"依据文章全部早于基期末 {self.base_end.isoformat()}（资料早于基期）")
         return "；".join(out)
 
 

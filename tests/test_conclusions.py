@@ -179,3 +179,23 @@ class TestSearch:
         assert "稼动率" in seen[0] and "2026-10-13" in seen[0]
         assert "WebFetch" in seen[0], "要求打开文章再下结论"
         assert got.items[0].missing_numbers() == ["3"]
+
+
+class TestBaseEnd:
+    """#5：依据文章全部早于基期末 → ⚠「资料早于基期」。"""
+
+    def _c(self, *days, base_end=None):
+        arts = [Article(no=str(i), url=f"https://x/{i}", publisher="某媒体", published=d,
+                        final_url=f"https://x/{i}", opened=True, text="t") for i, d in enumerate(days, 1)]
+        return Conclusion("k", "结论", arts, base_end=base_end)
+
+    def test_全部早于基期末_标注(self):
+        c = self._c(date(2025, 6, 1), date(2026, 1, 1), base_end=date(2026, 1, 25))
+        assert "依据文章全部早于基期末 2026-01-25（资料早于基期）" in c.flags()
+
+    def test_有一篇晚于基期末_不标(self):
+        c = self._c(date(2025, 6, 1), date(2026, 3, 1), base_end=date(2026, 1, 25))
+        assert "资料早于基期" not in c.flags()
+
+    def test_基期末未知_不标(self):
+        assert "资料早于基期" not in self._c(date(2020, 1, 1)).flags()
