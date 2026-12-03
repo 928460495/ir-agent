@@ -458,7 +458,13 @@ class TestVerifiedQuotes:
         """终审 I3：出处闸门（attribution.audit）会驳回找不到的引文；规则若无条件要求「必须引」，
         资料里没有原文时提示词与闸门互相矛盾，重试循环无解。"""
         from ir_agent.analyst import QUOTE_OUTLOOK_RULE
-        assert "资料里有原文" in QUOTE_OUTLOOK_RULE and "未见原文" in QUOTE_OUTLOOK_RULE
+        assert "有原文可引时" in QUOTE_OUTLOOK_RULE and "材料里没有的就不写" in QUOTE_OUTLOOK_RULE
+
+    def test_展望规则接受意思一致的转述(self):
+        """2026-12-03 用户定：意思正确的转述也接受 —— 撰写模型手里没有原文，硬要逐字引文只会删内容。"""
+        from ir_agent.analyst import QUOTE_OUTLOOK_RULE as R
+        assert "意思" in R and "不能夸大" in R and "凭记忆" in R
+        assert "不要只转述" not in R and "按无据断言处理" not in R
 
     def test_三方都知道点明来源的引文已核对(self):
         from ir_agent import debate
