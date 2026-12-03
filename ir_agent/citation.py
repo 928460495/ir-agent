@@ -250,6 +250,33 @@ def audit_prose(fields: dict[str, str]) -> list[str]:
     return bad
 
 
+_CLAUSE = re.compile(r"[。；;|]")
+_SHARE = re.compile(r"占比|比重")
+
+
+def share_doubts(fields: dict[str, str], ledger: FactLedger, as_of: date) -> list[str]:
+    """说「占比 / 比重」却只挂了一个金额占位符的分句（#6，NVDA 宏观定性「中国收入占比」只挂了中国区
+    收入金额）。**只标注**：交审核者判。分句以 。；| 切开；分句里的占位符全部是金额事实（带币种）且
+    不足两个才报 —— 给了分子分母、或给的是比例，都不报。解析不了的占位符按非金额算（不猜）。"""
+    out: list[str] = []
+    for name, text in fields.items():
+        for clause in _CLAUSE.split(text or ""):
+            if not _SHARE.search(clause):
+                continue
+            refs = [m for m in REF_RE.finditer(clause)]
+            if not refs or len(refs) >= 2:
+                continue
+            m = refs[0]
+            try:
+                fact = ledger.get(m.group(2), m.group(3), as_of=as_of)
+            except Exception:                                # noqa: BLE001
+                continue
+            if getattr(fact, "currency", None):
+                out.append(f"{name}：说占比却只给了一个金额（{m.group(0)}）"
+                           "—— 占比应给比例，或同时给分子、分母")
+    return out
+
+
 # 渲染值末尾可能带的单位词。用于检测「占位符后又补了一遍单位」。
 _UNIT_TAILS = ("分位", "亿元", "万元", "个百分点", "天", "家", "元", "倍", "x", "%")
 

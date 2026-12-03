@@ -99,7 +99,7 @@ class Tier(str, Enum):
 
 
 TIER_LABEL = {
-    Tier.OFFICIAL: "官方/协会",
+    Tier.OFFICIAL: "官方/协会/一手研究机构",
     Tier.SELLSIDE: "卖方研究",
     Tier.MEDIA: "财经媒体",
     Tier.COMPANY: "公司披露",

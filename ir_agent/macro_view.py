@@ -255,13 +255,15 @@ def facts(view: MacroView, ledger: FactLedger, as_of: date, corpus=None) -> list
             out.append(f"传导「{c.driver}」没有对应的跟踪指标（方法论要求每条传导至少一个）")
     if len(view.tracks) > MACRO_TRACK_MAX:
         out.append(f"跟踪指标 {len(view.tracks)} 个，超过上限 {MACRO_TRACK_MAX}（只检索前 {MACRO_TRACK_MAX} 个）")
-    from ir_agent.citation import audit_prose
+    from ir_agent.citation import audit_prose, share_doubts
 
-    bad = audit_prose({**{f"传导「{c.driver[:12]}」": c.driver + c.path + c.sensitivity
-                          for c in view.channels},
-                       **{f"跟踪「{t.indicator[:12]}」": t.indicator + t.falsifier for t in view.tracks}})
+    prose = {**{f"传导「{c.driver[:12]}」": c.driver + "|" + c.path + "|" + c.sensitivity
+                for c in view.channels},
+             **{f"跟踪「{t.indicator[:12]}」": t.indicator + "|" + t.falsifier for t in view.tracks}}
+    bad = audit_prose(prose)
     if bad:
         out.append("描述里有账本外的数字：" + "、".join(bad))
+    out += share_doubts(prose, ledger, as_of)
     holder = [view] + view.channels
     attribute(holder, "", corpus)
     flat = [b for x in holder for b in x.bases]

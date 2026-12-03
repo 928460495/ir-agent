@@ -246,6 +246,9 @@ def facts(view: ChainView, ledger: FactLedger, evidence: str, as_of: date,
     bad = audit_prose(prose)
     if bad:
         out.append("描述里有账本外的数字：" + "、".join(bad))
+    from ir_agent.citation import share_doubts
+
+    out += share_doubts(prose, ledger, as_of)
     items = list(view.links) + ([view.size] if view.size else [])
     attribute(items, evidence, corpus)
     flat = [b for x in items for b in x.bases]

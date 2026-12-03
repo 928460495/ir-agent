@@ -252,3 +252,22 @@ def test_全部用转述_不报未提供依据():
     assert v.stance is not None and len(v.channels) == 2
     facts = MV.facts(v, FactLedger(), date(2026, 10, 17), _Corpus)
     assert not [x for x in facts if x.startswith("依据核验不过")], facts
+
+
+def test_占比只挂一个金额_进事实():
+    """#6：宏观定性稿里「境外收入占比（只挂金额占位符）」交审核者看。"""
+    led = FactLedger()
+    led.put(Fact(key="seg_rev.geo.China", value=D("17000000000"), unit="美元", currency="USD",
+                 period="2026FY", as_of=date(2026, 3, 1), source_id="t", method=Method.REPORTED))
+    v = MV.parse(_out(channels=[
+        f"传导: 出口许可放宽 | 对华出货恢复→中国收入占比 [[seg_rev.geo.China@2026FY]] 回升 | 利好 | 「{Q}」",
+        f"传导: 流动性宽松 | 折现率下行→估值中枢抬升 | 利好 | 「{Q}」"]))
+    assert any("说占比却只给了一个金额" in x for x in MV.facts(v, led, AS_OF, corpus=_corpus()))
+
+
+def test_战略与产业链也查占比():
+    import inspect
+
+    from ir_agent import strategy, value_chain
+    assert "share_doubts(" in inspect.getsource(strategy.facts)
+    assert "share_doubts(" in inspect.getsource(value_chain.facts)

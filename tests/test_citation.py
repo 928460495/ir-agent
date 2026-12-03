@@ -458,3 +458,41 @@ def test_指数类单位只显示数值():
     f = Fact(key="macro.pmi_manufacturing", value=Decimal("49.3"), unit="index", period="2026-10",
              as_of=date(2026, 11, 15), source_id="em_macro", method=Method.REPORTED)
     assert format_value(f) == "49.30"
+
+
+# ── #6：说「占比」却只挂一个金额占位符 → 疑点（只标注） ─────────────
+
+def _share_led():
+    led = FactLedger()
+    for key, val, unit, cur in (("seg_rev.geo.China", "17000000000", "美元", "USD"),
+                                ("revenue", "130000000000", "美元", "USD"),
+                                ("share.china", "0.13", "ratio", None)):
+        led.put(Fact(key=key, value=Decimal(val), unit=unit, currency=cur, period="2026FY",
+                     as_of=date(2026, 3, 1), source_id="t", method=Method.REPORTED))
+    return led
+
+
+class TestShareDoubts:
+    AS = date(2026, 11, 1)
+
+    def test_占比只挂一个金额_报疑点(self):
+        from ir_agent.citation import share_doubts
+        got = share_doubts({"传导「外需」": "公司来自中国的收入占比（[[seg_rev.geo.China@2026FY]]）有上行空间"},
+                           _share_led(), self.AS)
+        assert len(got) == 1 and "说占比却只给了一个金额" in got[0] and "传导「外需」" in got[0]
+
+    @pytest.mark.parametrize("text", [
+        "中国收入占比 [[seg_rev.geo.China@2026FY]] / [[revenue@2026FY]]",      # 分子分母都给了
+        "中国收入占比 [[share.china@2026FY]]",                                   # 给的是比例
+        "中国收入 [[seg_rev.geo.China@2026FY]]；占比仍在上升",                   # 占比在另一分句
+        "中国收入占比 | [[seg_rev.geo.China@2026FY]]",                           # 竖线切开的另一段
+        "中国收入占比较小",                                                     # 没有占位符
+    ])
+    def test_不报(self, text):
+        from ir_agent.citation import share_doubts
+        assert share_doubts({"x": text}, _share_led(), self.AS) == []
+
+    def test_撰写规则都写了占比的写法(self):
+        from ir_agent import qual_review as Q
+        from ir_agent.analyst import PLACEHOLDER_RULES
+        assert "占比" in PLACEHOLDER_RULES and "占比" in Q.BASIS_RULES

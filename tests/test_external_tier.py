@@ -214,3 +214,10 @@ def test_结构哨兵_openweb模块任何函数都不得访问TierCOMPANY属性(
             f"{fn.__qualname__} 的字节码里出现了 COMPANY —— "
             "COMPANY 只能由巨潮适配器赋予，openweb.py 里任何函数都不该"
             "访问 Tier.COMPANY")
+
+
+# ── #6（2026-12-03）：官方标签改名（SIA/WSTS 域名与全称只在美股仓） ─────────
+
+def test_官方标签含一手研究机构():
+    from ir_agent.sources.external import TIER_LABEL
+    assert TIER_LABEL[Tier.OFFICIAL] == "官方/协会/一手研究机构"

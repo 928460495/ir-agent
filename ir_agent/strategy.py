@@ -505,13 +505,15 @@ def facts(view: StrategyView, ledger: FactLedger, evidence: str, as_of: date,
     lack = [t for t in view.expected_events if t not in done]
     if lack:
         out.append("以下重大公告没有回应：" + "、".join(lack))
-    from ir_agent.citation import audit_prose
+    from ir_agent.citation import audit_prose, share_doubts
 
-    bad = audit_prose({**{f"不确定性「{u.what[:12]}」": u.what + u.direction
-                          for u in view.uncertainties},
-                       **{f"公告「{e.title[:16]}」": e.note for e in view.events}})
+    prose = {**{f"不确定性「{u.what[:12]}」": u.what + "|" + u.direction
+                for u in view.uncertainties},
+             **{f"公告「{e.title[:16]}」": e.note for e in view.events}}
+    bad = audit_prose(prose)
     if bad:
         out.append("描述里有账本外的数字：" + "、".join(bad))
+    out += share_doubts(prose, ledger, as_of)
     items = (*view.moats, *view.forces, *view.uncertainties)
     attribute(items, evidence, corpus)
     flat = [b for x in items for b in x.bases]
