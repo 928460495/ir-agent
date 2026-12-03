@@ -145,3 +145,47 @@ def test_基期末_取日历期末(monkeypatch):
     assert full._base_end(SimpleNamespace(code="600584", ledger=None), AS_OF) is None
     import inspect
     assert "base_end=_base_end(r, as_of)" in inspect.getsource(full._collect_factors)
+
+
+# ── #7：门② 删光联网结论时退回原文线索 ─────────────────────────────
+
+def test_待采集联网成功_记下原线索(monkeypatch):
+    _web(monkeypatch)
+    fd = _collect([BY_TERM], ["f_a"])["f_a"]
+    assert fd.status == G.EXTERNAL and fd.clue_status == G.ANNOUNCE and fd.clue_doubt is True
+    assert "procurement of memory supply" in fd.clue_note and "另有检索词命中" not in fd.clue_note
+
+
+def test_待采集联网失败_保留命中并标疑(monkeypatch):
+    _web(monkeypatch, items=0)
+    fd = _collect([BY_TERM], ["f_a"])["f_a"]
+    assert fd.status == G.ANNOUNCE and fd.clue_doubt is True and fd.clue_status == ""
+
+
+def test_非待采集_不标疑(monkeypatch):
+    _web(monkeypatch)
+    assert _collect([BY_TERM])["f_a"].clue_doubt is False
+
+
+def _deleted(monkeypatch):
+    _web(monkeypatch)
+    raw = json.loads(json.dumps(G.to_json(_collect([BY_TERM], ["f_a"]))))
+    raw["factors"]["f_a"]["conclusions"] = []
+    return raw
+
+
+def test_门2删光结论_退回原文线索(monkeypatch):
+    raw = _deleted(monkeypatch)
+    fd = G.from_json(raw, [BY_TERM])[0]["f_a"]
+    assert fd.status == G.ANNOUNCE and fd.clue_doubt is True
+    assert fd.note.endswith("（门② 删除了全部联网结论，退回原文线索）") and "procurement" in fd.note
+    assert fd.source_excerpt and fd.source_url == "https://sec/x"
+
+
+def test_门2删光结论_没有线索_落无数据(monkeypatch):
+    raw = _deleted(monkeypatch)
+    for k in ("clue_status", "clue_note", "clue_doubt"):
+        raw["factors"]["f_a"].pop(k, None)
+    fd = G.from_json(raw, [BY_TERM])[0]["f_a"]
+    assert fd.status == G.MISSING and fd.note == "门② 删除了全部联网结论 —— 取值为估计"
+    assert (fd.clue_status, fd.clue_note, fd.clue_doubt) == ("", "", False)

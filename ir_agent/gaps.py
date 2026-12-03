@@ -202,6 +202,12 @@ class FactorData:
     # `_match_excerpt` 上面那段真实事故（下游拿正则啃 note，被年报里的
     # 引号截断）。要改 note 的措辞时不必担心这条聚合会跟着坏。
     host_check_degraded: bool = False
+    # 「待采集 + 只靠检索词命中」的原文线索（#7/#8）。联网成功时记下原命中的状态与说明，门②
+    # 删光联网结论后据此退回线索，而不是落「无数据」；`clue_doubt` = 这段线索可能是巧合命中，
+    # 门③ 引它时带 ⚠（`assume._conclusion_flags`）。
+    clue_status: str = ""
+    clue_note: str = ""
+    clue_doubt: bool = False
 
 
 def identify(d: Decomposition, ledger: FactLedger, as_of: date) -> list[Factor]:
@@ -481,8 +487,10 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
         got = _from_web(client, f, corpus, industry, as_of, base_end)
         if got.status != EXTERNAL:
             fd.note += f"（审核判「待采集」，已联网：{got.note}）"
+            fd.clue_doubt = True
             out[f.key] = fd
             return
+        got.clue_status, got.clue_note, got.clue_doubt = fd.status, fd.note, True
         got.note += f"；另有检索词命中的线索：{fd.note}"
         got.source_url, got.source_retrieved, got.source_excerpt = fd.source_url, fd.source_retrieved, fd.source_excerpt
         out[f.key] = got
@@ -576,6 +584,8 @@ def to_json(data: dict[str, FactorData]) -> dict:
                                      if fd.source_retrieved else None),
                 "source_excerpt": fd.source_excerpt,
                 "host_check_degraded": fd.host_check_degraded,
+                "clue_status": fd.clue_status, "clue_note": fd.clue_note,
+                "clue_doubt": fd.clue_doubt,
                 "conclusions": [{"claim": c.claim, "dropped": list(c.dropped),
                                  "base_end": c.base_end.isoformat() if c.base_end else None,
                                  "articles": [_article_json(a) for a in c.articles]}
@@ -623,15 +633,22 @@ def from_json(raw: dict, decomps: list[Decomposition]
             c.marks = number_marks(c.claim, c.articles)
             concl.append(c)
         status, note = x.get("status", MISSING), x.get("note", "")
+        clue_status = x.get("clue_status", "") or ""
         if status == EXTERNAL and not concl:
-            status, note = MISSING, "门② 删除了全部联网结论 —— 取值为估计"
+            if clue_status:              # #7：退回检索词命中的原文线索，source_* 原样保留
+                status = clue_status
+                note = (x.get("clue_note", "") or "") + "（门② 删除了全部联网结论，退回原文线索）"
+            else:
+                status, note = MISSING, "门② 删除了全部联网结论 —— 取值为估计"
         sr = x.get("source_retrieved")
         out[key] = FactorData(
             factor=f, status=status, note=note, findings=concl,
             source_url=x.get("source_url", ""),
             source_retrieved=date.fromisoformat(sr) if sr else None,
             source_excerpt=x.get("source_excerpt", ""),
-            host_check_degraded=bool(x.get("host_check_degraded")))
+            host_check_degraded=bool(x.get("host_check_degraded")),
+            clue_status=clue_status, clue_note=x.get("clue_note", "") or "",
+            clue_doubt=bool(x.get("clue_doubt")))
     for key, f in factors.items():
         if key not in out:
             notes.append(f"因子「{f.label}」没有采集结果 —— 按「未采集」处理")
