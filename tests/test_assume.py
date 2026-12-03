@@ -2510,6 +2510,22 @@ class TestDeviation:
                             "平衡｜营收增速（同比）｜0.05｜0.30｜0.40｜理由")
         assert check_deviation(self._rows("0.18"), bal) == []
 
+    def test_平衡点对应的因子没有行_不错配到相近的行(self):
+        """终审 I2：只拿「有行的因子」做候选，「GPU出货量增速」的行缺了时，前缀会把它配到
+        「GPU出货量」那一行，报出不存在的偏离。候选要取分解式里的全部因子。"""
+        from ir_agent.assume import check_deviation
+        from ir_agent.drivers import Decomposition, Factor, Op
+        from ir_agent.stance import parse_balance
+        a = self._rows("0.18")
+        a.decomps = [Decomposition(target="revenue", op=Op.MULTIPLY, factors=[
+            Factor("f_vol", "GPU出货量", "变化率"), Factor("f_g", "GPU出货量增速", "变化率")])]
+        for r in a.rows:
+            if r.driver == "growth":
+                r.factor_key = "f_vol"
+        a.rows = [r for r in a.rows if r.factor_key == "f_vol"]
+        bal = parse_balance("平衡｜GPU出货量增速｜0.05｜0.12｜0.20｜理由")
+        assert check_deviation(a, bal) == []
+
     def test_没有平衡点时这条检查不生效(self):
         """辩论失败并由人工补写为空时，不能凭空要求说明。"""
         from ir_agent.assume import check_deviation

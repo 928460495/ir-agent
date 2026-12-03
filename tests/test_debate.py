@@ -454,6 +454,12 @@ class TestVerifiedQuotes:
             assert QUOTE_OUTLOOK_RULE in build_prompt(cat, code="600183", period="2025FY", brief=brief)
         assert "逐字原文" in QUOTE_OUTLOOK_RULE and "展望" in QUOTE_OUTLOOK_RULE
 
+    def test_展望引文规则留了没有原文时的出路(self):
+        """终审 I3：出处闸门（attribution.audit）会驳回找不到的引文；规则若无条件要求「必须引」，
+        资料里没有原文时提示词与闸门互相矛盾，重试循环无解。"""
+        from ir_agent.analyst import QUOTE_OUTLOOK_RULE
+        assert "资料里有原文" in QUOTE_OUTLOOK_RULE and "未见原文" in QUOTE_OUTLOOK_RULE
+
     def test_三方都知道点明来源的引文已核对(self):
         from ir_agent import debate
         for prompt in (debate._CHALLENGER, debate._RESPONDER, debate._JUDGE):

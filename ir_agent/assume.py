@@ -1707,7 +1707,10 @@ def check_deviation(a: AssumptionSet, balances: list,
     nums = [b for b in balances if getattr(b, "mid", None) is not None]
     if not nums:
         return []
-    names = {_row_label(r, a._m() or a.decomps or []) for r in a.rows}
+    # 候选取分解式里的**全部**因子（再加各行自己的名字），不能只取有行的：某因子的行缺了时，
+    # 它的平衡点会被前缀配到相近的另一行（「GPU出货量增速」→「GPU出货量」），报出不存在的偏离
+    names = ({f.label for f in flat_factors(a._m() or a.decomps or [])}
+             | {_row_label(r, a._m() or a.decomps or []) for r in a.rows})
     # #9：平衡点名 → 行名按缩写容错（与平衡点单位核对同一套 `_unit_for`）；对不上的丢弃；
     # 两个平衡点落到同一行就不比 —— 不猜哪个才是
     mids: dict[str, Decimal] = {}
