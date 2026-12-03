@@ -1702,10 +1702,25 @@ def check_deviation(a: AssumptionSet, balances: list,
     已经做了这件事：分解模式下把 factor_key 解析成因子标签，两标量模式下
     返回中文驱动名。
     """
-    mids = {b.subject: b.mid for b in balances
-            if getattr(b, "mid", None) is not None}
-    if not mids:
+    from ir_agent.stance import _unit_for
+
+    nums = [b for b in balances if getattr(b, "mid", None) is not None]
+    if not nums:
         return []
+    names = {_row_label(r, a._m() or a.decomps or []) for r in a.rows}
+    # #9：平衡点名 → 行名按缩写容错（与平衡点单位核对同一套 `_unit_for`）；对不上的丢弃；
+    # 两个平衡点落到同一行就不比 —— 不猜哪个才是
+    mids: dict[str, Decimal] = {}
+    clash: set[str] = set()
+    for b in nums:
+        name = _unit_for(b.subject, {n: n for n in names})
+        if name is None:
+            continue
+        if name in mids:
+            clash.add(name)
+        mids[name] = b.mid
+    for name in clash:
+        mids.pop(name)
     out: list[str] = []
     for r in sorted(a.rows, key=lambda x: (x.factor_key, x.year)):
         if a.anchor_y1 is not None and not r.factor_key and r.year == 1:

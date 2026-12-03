@@ -2495,6 +2495,21 @@ class TestDeviation:
         assert check_deviation(self._rows("0.18", deviation="因为我想这么填"),
                                self._bal()) == []
 
+    def test_平衡点名带补充说明_容错对上(self):
+        """#9：裁决者常把因子名写成「营收增速（同比）」；精确匹配对不上，偏离检查就静默不生效。"""
+        from ir_agent.assume import check_deviation
+        from ir_agent.stance import parse_balance
+        bal = parse_balance("平衡｜营收增速（同比）｜0.05｜0.12｜0.20｜理由")
+        probs = check_deviation(self._rows("0.18"), bal)
+        assert len(probs) == 1 and "营收增速" in probs[0] and "0.12" in probs[0]
+
+    def test_两个平衡点对到同一行_不比(self):
+        from ir_agent.assume import check_deviation
+        from ir_agent.stance import parse_balance
+        bal = parse_balance("平衡｜营收增速｜0.05｜0.12｜0.20｜理由\n"
+                            "平衡｜营收增速（同比）｜0.05｜0.30｜0.40｜理由")
+        assert check_deviation(self._rows("0.18"), bal) == []
+
     def test_没有平衡点时这条检查不生效(self):
         """辩论失败并由人工补写为空时，不能凭空要求说明。"""
         from ir_agent.assume import check_deviation
