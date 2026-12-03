@@ -1634,12 +1634,10 @@ def _read_drivers(out: Path):
 
 
 def _pending_factors(out: Path, meth) -> frozenset[str]:
-    """方法论审核判「待采集」的因子键。读不到审核记录给空集（按原来的阶梯采集）。"""
-    from ir_agent.methodology_review import ReviewResult
-
-    try:
-        rv = ReviewResult.from_json(json.loads((out / DRIVERS_REVIEW_JSON).read_text(encoding="utf-8")))
-    except (OSError, ValueError, KeyError, TypeError):
+    """方法论审核判「待采集」的因子键。读不到审核记录、或审核指纹与当前 drivers.md 不符
+    （人在审核之后改过分解式），给空集（按原来的阶梯采集）—— 过期审核不该触发联网（#12）。"""
+    rv, _ = _method_review(out, meth)
+    if rv is None:
         return frozenset()
     want = [v.subject for v in rv.verdicts if v.kind == "因子" and v.level == "待采集"]
     return frozenset(f.key for f in meth.factors()

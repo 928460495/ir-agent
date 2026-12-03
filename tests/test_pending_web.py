@@ -82,20 +82,31 @@ def test_落盘往返保留线索(monkeypatch):
     assert back["f_a"].status == G.EXTERNAL and back["f_a"].source_excerpt == data["f_a"].source_excerpt
 
 
-def test_从审核记录认出待采集的因子(tmp_path):
+def _rv():
+    from ir_agent.methodology_review import ReviewResult, Verdict
+    return ReviewResult(verdicts=[Verdict("因子", f"存储涨幅（{BY_TERM.label}）", "待采集", "x", "", ""),
+                                  Verdict("因子", "边缘（边缘计算）", "通过", "", "", ""),
+                                  Verdict("常量", "存储成本率", "待采集", "x", "", "")])
+
+
+def test_从审核记录认出待采集的因子(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from ir_agent import full
-    from ir_agent.methodology_review import ReviewResult, Verdict
-    rv = ReviewResult(verdicts=[Verdict("因子", f"存储涨幅（{BY_TERM.label}）", "待采集", "x", "", ""),
-                                Verdict("因子", "边缘（边缘计算）", "通过", "", "", ""),
-                                Verdict("常量", "存储成本率", "待采集", "x", "", "")])
-    (tmp_path / "drivers_review.json").write_text(json.dumps(rv.to_json()), encoding="utf-8")
     m = SimpleNamespace(factors=lambda: [BY_TERM, BY_LABEL])
+    monkeypatch.setattr(full, "_method_review", lambda out, meth: (_rv(), False))
     assert full._pending_factors(tmp_path, m) == frozenset({"f_a"})
-    (tmp_path / "drivers_review.json").write_text("{坏", encoding="utf-8")
+
+
+def test_审核指纹不符或读不到_不按过期审核联网(tmp_path, monkeypatch):
+    """#12：drivers.md 在审核之后被人改过（指纹不符），旧审核里的「待采集」不再触发联网。"""
+    from types import SimpleNamespace
+
+    from ir_agent import full
+    m = SimpleNamespace(factors=lambda: [BY_TERM, BY_LABEL])
+    (tmp_path / "drivers_review.json").write_text(json.dumps(_rv().to_json()), encoding="utf-8")
+    monkeypatch.setattr(full, "_method_review", lambda out, meth: (None, True))
     assert full._pending_factors(tmp_path, m) == frozenset()
-    assert full._pending_factors(tmp_path / "无", m) == frozenset()
 
 
 def test_流程里传了待采集因子():
