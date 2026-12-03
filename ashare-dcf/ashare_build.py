@@ -234,7 +234,10 @@ def build(cal: dict, path: str) -> dict:
         k = int(IT["k"]); lastc = "BCDE"[k - 1]
         yr = IT["period"][:4]
         qs = "Q1" + (f"–Q{k}" if k > 1 else "")
-        r=sec(r,f"三、首个预测年按季度估算（{yr}年{qs}已公布，用实际；其余季度按年初至今同比外推）")
+        # 标题与方式行同口径（NVDA-1202：方式 = 1 时仍写「按年初至今同比外推」，与下方方式行对不上）
+        _how=("其余季度营收按年初至今同比外推、营业成本按本年已公布季度毛利率外推（去年同季有一次性项目）"
+              if IT.get("cogs_mode")=="ytd_gm" else "其余季度按年初至今同比外推")
+        r=sec(r,f"三、首个预测年按季度估算（{yr}年{qs}已公布，用实际；{_how}）")
         def _row(lbl, note=None, color="808080"):
             ws.cell(r,1,lbl).font=Font(size=10); ws.cell(r,1).border=BX
             if note: ws.cell(r,6,note).font=Font(size=9,color=color)

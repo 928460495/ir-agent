@@ -407,3 +407,15 @@ def test_方式行被清空时验算报出而不崩溃(cal_nv, tmp_path):
     wb.save(p)
     fails, _ = V.verify(str(p), quiet=True)
     assert any("营业成本外推方式" in str(f) for f in fails), fails
+
+
+def _sec3_title(ws):
+    return next(str(c.value) for c in ws["A"] if c.value and str(c.value).startswith("三、"))
+
+
+def test_第三节标题随外推方式变化(cal, cal_nv, tmp_path):
+    """NVDA-1202 实跑：方式 = 1 时标题仍写「其余季度按年初至今同比外推」，与方式行对不上。"""
+    t1 = _sec3_title(load_workbook(_build(cal_nv, tmp_path, "nv.xlsx"))["1_假设"])
+    assert "营业成本按本年已公布季度毛利率外推" in t1 and "一次性项目" in t1
+    t0 = _sec3_title(load_workbook(_build(cal, tmp_path, "c.xlsx"))["1_假设"])
+    assert "其余季度按年初至今同比外推" in t0 and "已公布季度毛利率" not in t0
