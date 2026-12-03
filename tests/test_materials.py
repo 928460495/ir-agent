@@ -118,3 +118,13 @@ def test_budget_never_drops_brief_or_pr(tmp_path):
     assert "营收 = a × b" in text and "审核审核" not in text
     assert "⚠ 疑点行" in text and "普通行" not in text
     assert len(notes) == 3
+
+
+def test_header_says_review_suggestions_are_not_conclusions():
+    """终审 I2：材料里混有审核者的「建议 / 提醒 / 待采集」—— 人未必采纳，不能当作有据。"""
+    assert "审核意见，不是结论" in materials.HEAD
+
+
+def test_debate_rules_exclude_review_suggestions():
+    from ir_agent import debate
+    assert "审核者的「建议」当成结论" in debate._RULES

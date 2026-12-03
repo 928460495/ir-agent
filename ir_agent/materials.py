@@ -23,7 +23,8 @@ from ir_agent.labels import fact_label
 from ir_agent.readable import _lookup
 
 MATERIALS_BUDGET = 160_000          # 字符，只算材料包；NVDA-1203 实测 8.9 万字（撰写用 6.7 万）
-HEAD = "**前序阶段材料**（门审核过的各阶段结论；正文转述须与之意思一致）"
+HEAD = ("**前序阶段材料**（门审核过的各阶段结论；正文转述须与之意思一致。其中审核者写的"
+        "「建议 / 提醒 / 待采集」是审核意见，不是结论，不能当作有据）")
 MISSING = "（本轮未生成）"
 NEUTRAL = "（前序阶段数值，未入本阶段账本）"
 

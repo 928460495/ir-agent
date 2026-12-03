@@ -334,3 +334,13 @@ def test_作答解析与各轮记录可换类别与称呼():
     assert [v.kind for v in got] == ["五力", "补充"]
     md = AR.rounds_markdown([AR.Round(1, "原文")], title="战略分析审核", author="撰写者")
     assert md.startswith("# 战略分析审核：各轮记录") and "### 撰写者原文" in md
+
+
+def test_reviewer_balance_header_names_year():
+    """终审 I1（2026-12-03）：审核者也要知道平衡点对应哪一年 —— 与 check_deviation 同一条规则。"""
+    a = assume.parse(_draft(), 2, decomps=MODEL)
+    assume.check(a, 2, ledger=_ledger(), body=BODY, as_of=AS_OF, decomps=MODEL, base_margin=D("0.2647"))
+    bal = [Balance("提价传导", D("0.02"), D("0.035"), D("0.05"), "辩论②")]
+    assert "【辩论② 多空平衡点】（对应第 1 年；中性档只在这一年与平衡点对照）" in AR.facts_for_judge(a, balances=bal)
+    a.anchor_y1 = (D("0.1"), D("0.2"))
+    assert "【辩论② 多空平衡点】（对应第 2 年；" in AR.facts_for_judge(a, balances=bal)

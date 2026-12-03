@@ -1110,12 +1110,18 @@ def balance_year(anchored: bool) -> int:
     return 2 if anchored else 1
 
 
-def balance_year_note(cal: dict | None) -> str:
-    """只给辩论② 的裁决者：平衡值填哪一年。与 `year_frame_note` 同一份 `cal`。"""
+def balance_year_note(cal: dict | None, *, role: str = "judge") -> str:
+    """平衡点对应哪一年，与 `year_frame_note` 同一份 `cal`。
+
+    `role="judge"`：辩论② 三方（裁决者据此填平衡值）；`role="fill"`：阶段③ 填写者与审核者
+    （据此知道中性档只在这一年与平衡点对照 —— 终审 I1）。"""
     anchored = bool(cal) and anchor_from_cal(cal) is not None
     n = balance_year(anchored)
     proj = ((cal or {}).get("periods") or {}).get("proj") or []
     label = f"（{_plain_label(proj[n - 1])}）" if len(proj) >= n else ""
+    if role == "fill":
+        return (f"**平衡点年份**：辩论② 的平衡点是第 {n} 年{label}的全年值 —— 只与该年的中性档对照，"
+                "其余年份按各自的判断填写，不要把平衡点抄到每一年。")
     tail = " —— 第 1 年由代码按季度锚定，不由辩论决定。" if anchored else "。"
     return f"**平衡点年份**：平衡值一律填第 {n} 年{label}的全年值{tail}"
 

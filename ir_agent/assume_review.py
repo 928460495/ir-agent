@@ -225,7 +225,8 @@ def facts_for_judge(a, *, balances=(), ledger=None, as_of=None, anchor=None,
         lines += ["", f"【算术后果】{a.implied.describe()}"]
     bal = [b for b in balances or () if getattr(b, "mid", None) is not None]
     if bal:
-        lines += ["", "【辩论② 多空平衡点】"]
+        by = assume.balance_year(a.anchor_y1 is not None)     # 与 check_deviation 同一条规则
+        lines += ["", f"【辩论② 多空平衡点】（对应第 {by} 年；中性档只在这一年与平衡点对照）"]
         lines += [f"- {b.subject}：悲观 {b.bear} / 平衡 {b.mid} / 乐观 {b.bull}"
                   f"（{b.note}）" for b in bal]
         if m is not None:

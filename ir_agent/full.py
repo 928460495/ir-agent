@@ -3078,7 +3078,8 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                           # 预研阶段审核者的提醒/待采集（子项目二决定 7）。
                           method_review=list(method_review or []),
                           # 第 0 年 / 第 1 年口径（#4），与阶段② 同一段
-                          year_frame=assume.year_frame_note(cal, us=False))
+                          # 终审 I1：填写者与审核者也要知道平衡点对应哪一年
+                          year_frame=assume.year_frame_note(cal, us=False) + "\n" + assume.balance_year_note(cal, role="fill"))
     except assume_review.ReviewStop as e:
         return _stop_for_assume_review(out, arts, e, code=code)
     except ClaudeCliError as e:

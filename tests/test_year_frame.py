@@ -115,3 +115,15 @@ def test_stance_b_brief_has_balance_year():
     assert "balance_year_note(" in line
     meth_call = src[src.index("_research_methodology(code, r, out"):]
     assert "balance_year_note(" not in meth_call[:meth_call.index(")")]
+
+
+def test_fill_balance_year_note():
+    """终审 I1：阶段③ 填写者看到的是「对照哪一年」，不是「填哪一年」。"""
+    s = assume.balance_year_note(_cal_nv(), role="fill")
+    assert "第 2 年（FY2028）" in s and "只与该年的中性档对照" in s and "平衡值一律填" not in s
+
+
+def test_stage3_year_frame_has_balance_year():
+    src = inspect.getsource(full)
+    line = next(l for l in src.splitlines() if "year_frame=assume.year_frame_note(cal, us=False)" in l)
+    assert 'balance_year_note(cal, role="fill")' in line
