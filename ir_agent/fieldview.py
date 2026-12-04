@@ -18,7 +18,7 @@ TITLES = {"macro_view": "宏观定性", "strategy": "战略分析", "value_chain
 REVIEW_HEAD = "审核意见"
 LONG, CHUNK = 220, 160            # 超过 LONG 字的段按句拆成每段约 CHUNK 字
 
-_REVIEW_KIND = {"取向": "政策取向", "规模": "行业规模"}
+_REVIEW_KIND = {"取向": "政策取向", "规模": "行业规模", "行业": "行业周期"}
 
 
 @dataclass
@@ -35,6 +35,7 @@ _NINE = _Spec(("渠道", "事件", "传导路径", "落点", "影响", "强度",
 _OLD4 = _Spec(("事件", "传导路径", "影响", "依据"), (0,), (2,))
 _SPECS: dict[str, _Spec] = {
     "政策取向": _Spec(("取向", "理由"), (), (0,), fmt="政策取向"),
+    "行业周期": _Spec(("阶段", "与总量周期", "依据"), (), (0, 1), fmt="行业周期"),
     "传导": _OLD4,
     "跟踪": _Spec(("指标", "对应传导", "证伪读数"), (0,)),
     "排除": _Spec(("渠道", "理由"), (0,), fmt="排除：{name}"),
@@ -46,7 +47,7 @@ _SPECS: dict[str, _Spec] = {
     "议价": _Spec(("位置", "强弱"), (0,), (1,), fmt="对{name}议价"),
     "行业规模": _Spec(("口径", "数值", "单位", "期间", "依据"), (), (1, 2, 3), fmt="行业规模"),
 }
-_FIELDS = {"macro_view": ("政策取向", "传导", "跟踪", "排除"),
+_FIELDS = {"macro_view": ("政策取向", "行业周期", "传导", "跟踪", "排除"),
            "strategy": ("护城河", "五力", "不确定性", "公告"),
            "value_chain": ("环节", "议价", "行业规模")}
 _GROUP = {"传导": "传导路径", "跟踪": "跟踪指标", "排除": "排除的渠道", "不确定性": "关键不确定性",
@@ -177,7 +178,7 @@ def _attach(secs: list[_Section], review) -> list:
         m = re.match(r"第\s*(\d+)\s*条\s*", v.subject)
         key = _norm(re.sub(r"^对(?=上游|下游)", "", v.subject[m.end():] if m else v.subject))
         hit = None
-        if kind in ("政策取向", "行业规模"):
+        if kind in ("政策取向", "行业周期", "行业规模"):
             hit = pool[0] if pool else None
         elif kind == "环节":
             hit = next((s for s in reversed(pool) if s.cells and s.cells[0].startswith(v.subject)), None)

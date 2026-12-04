@@ -57,7 +57,7 @@ def test_审核清单含行业周期():
 
 
 def test_提示词含行业周期必填说明():
-    assert "行业周期: <复苏|扩张|放缓|收缩> | <与总量周期的关系：同步|领先|滞后|背离> | <依据>" in MV.PROMPT
+    assert "行业周期: <复苏|扩张|放缓|收缩> | <同步|领先|滞后|背离> | <依据>" in MV.PROMPT
     assert "依据不足" in MV.PROMPT
     assert MV.PROMPT.index("政策取向: <") < MV.PROMPT.index("行业周期: <") < MV.PROMPT.index("二、传导路径")
     assert "行业周期的领先指标" in MV.PROMPT
@@ -167,3 +167,28 @@ def test_撰写规则以行业周期一行为准():
         for brief in (True, False):
             assert INDUSTRY_CYCLE_RULE in build_prompt(FactCatalog(entries=[]), code=code,
                                                        period="2025FY", brief=brief)
+
+
+# ── 最终审查修复（2026-12-04）──────────────────────────────────
+
+def test_关系一格带标签也读进来():
+    """终审 I1：模板曾写「<与总量周期的关系：同步|…>」，模型照抄标签整行被丢。"""
+    for cell in ("与总量周期的关系：领先", "与总量周期：背离", "关系: 同步"):
+        v = MV.parse(f"行业周期: 阶段：扩张 | {cell} | 依据甲")
+        assert v.industry_cycle and v.industry_cycle.phase == "扩张", cell
+        assert v.industry_cycle.relation in MV.RELATIONS
+
+
+def test_模板第二格只列四个取值():
+    assert "行业周期: <复苏|扩张|放缓|收缩> | <同步|领先|滞后|背离> | <依据>" in MV.PROMPT
+
+
+def test_阅读版把行业周期排成小节_审核意见挂上():
+    """终审 I2：阅读版不认这一行，审核意见落进「其他审核意见」。"""
+    from ir_agent.fieldview import layout
+    from ir_agent.methodology_review import ReviewResult, Verdict
+    out = layout("macro_view", "政策取向: 宽松 | 甲\n行业周期: 放缓 | 滞后 | 依据乙",
+                 ReviewResult(verdicts=[Verdict("行业", "行业周期", "提醒", "理由丙", "", "")]))
+    assert "行业周期: 放缓 | 滞后" not in out and "其他审核意见" not in out
+    assert out.index("### 行业周期") < out.index("理由丙")
+    assert "| 行业周期 | — | 放缓 滞后 |" in out and "**依据**：依据乙" in out

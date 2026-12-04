@@ -68,6 +68,7 @@ _CHANNEL = keyed("传导")
 _TRACK = keyed("跟踪")
 _EXCLUDE = keyed("排除")
 _CYCLE = keyed("行业周期")
+_LABEL = re.compile(r"^[^:：|]{1,12}[:：]\s*")
 _QUOTE = re.compile(r"[「\"'“](.+?)[」\"'”]", re.DOTALL)
 _REF = re.compile(r"\[\[[^\]]+\]\]")
 
@@ -220,7 +221,8 @@ def _parse_cycle(p: list[str], view: MacroView) -> None:
     if len(p) < 3 or not p[2]:
         view.read_notes.append(f"行业周期一行字段不足（需 3 段：阶段 | 与总量周期的关系 | 依据），没读进来：{' | '.join(p)}")
         return
-    phase, rel = pick(p[0], list(PHASES)), pick(p[1], list(RELATIONS))
+    # 模型常把格子的说明照抄进来（「与总量周期的关系：领先」「阶段：扩张」）—— 冒号前的标签去掉再取值
+    phase, rel = (pick(_LABEL.sub("", c), allowed) for c, allowed in ((p[0], PHASES), (p[1], RELATIONS)))
     if phase is None:
         view.read_notes.append(f"行业周期「{p[0]}」不是 {'/'.join(PHASES)} 之一，没读进来")
     elif rel is None:
@@ -346,7 +348,8 @@ PROMPT = """基于下面的宏观资料与行业敏感度，给出政策取向�
 **行业周期**（一条，必填）
 本行业自身的景气位置，与总量周期分开判断 —— 行业周期可能领先、滞后或背离总量周期
 （如半导体的库存周期、汽车的换车周期）。
-格式：`行业周期: <复苏|扩张|放缓|收缩> | <与总量周期的关系：同步|领先|滞后|背离> | <依据>`
+格式：`行业周期: <复苏|扩张|放缓|收缩> | <同步|领先|滞后|背离> | <依据>`
+- 第二格是本行业周期与总量周期的关系，只写四个词之一。
 - 依据只能引用：下面「行业资料」里的行业官方统计占位符、同业聚合的行业增速占位符、已入库资料里的
   领先指标（订单、出货、库存、产能利用率、价格）。
 - 方向要与行业官方统计给出的方向一致；不一致（比如产出回落但新订单回升）要写明你更信哪个、为什么。
