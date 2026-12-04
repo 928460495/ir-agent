@@ -59,11 +59,15 @@ CHANNELS = ("利率", "信贷", "资产价格与财富", "汇率", "预期与信
             "大宗商品与成本", "外需与贸易")
 LAGS = ("即期", "短期", "中长期")
 NOVELTY = ("新增", "延续")
+# 行业周期（spec 2026-12-04-industry-cycle-design §4.4）：与总量周期分开判断的一行
+PHASES = ("复苏", "扩张", "放缓", "收缩")
+RELATIONS = ("同步", "领先", "滞后", "背离")
 
 _STANCE = keyed("政策取向")
 _CHANNEL = keyed("传导")
 _TRACK = keyed("跟踪")
 _EXCLUDE = keyed("排除")
+_CYCLE = keyed("行业周期")
 _QUOTE = re.compile(r"[「\"'“](.+?)[」\"'”]", re.DOTALL)
 _REF = re.compile(r"\[\[[^\]]+\]\]")
 
@@ -93,10 +97,19 @@ class Track:
     falsifier: str           # 出现什么读数说明链条不成立
 
 
+@dataclass(frozen=True)
+class IndustryCycle:
+    """本行业自身的景气位置。依据原样保留（含占位符或「依据不足」），由审核者判是否引用了行业资料。"""
+    phase: str               # 复苏 / 扩张 / 放缓 / 收缩
+    relation: str            # 与总量周期：同步 / 领先 / 滞后 / 背离
+    basis: str
+
+
 @dataclass
 class MacroView:
     stance: Stance | None = None
     stance_bases: list[Basis] = field(default_factory=list)
+    industry_cycle: IndustryCycle | None = None
     channels: list[Channel] = field(default_factory=list)
     tracks: list[Track] = field(default_factory=list)
     excluded: list[tuple[str, str]] = field(default_factory=list)
@@ -115,6 +128,9 @@ class MacroView:
         lines = ["宏观定性"]
         if self.stance:
             lines.append(f"  政策取向：{self.stance.value}")
+        if self.industry_cycle:
+            ic = self.industry_cycle
+            lines.append(f"  行业周期：{ic.phase}（与总量周期{ic.relation}）；依据：{ic.basis}")
         lines.append("  传导路径（政策 → 路径 → 对本行业）")
         for c in self.channels:
             if c.channel:
@@ -162,6 +178,9 @@ def parse(text: str, corpus=None) -> MacroView:
             view.stance_bases = bases
             if prob:
                 view.read_notes.append(f"政策取向的依据：{prob}")
+    m = _CYCLE.search(text)
+    if m:
+        _parse_cycle(_cells(m.group(1)), view)
     for m in _CHANNEL.finditer(text):
         p = _cells(m.group(1))
         if len(p) >= 9:
@@ -195,6 +214,19 @@ def parse(text: str, corpus=None) -> MacroView:
         if len(p) >= 2 and p[0]:
             view.excluded.append((p[0], p[1]))
     return view
+
+
+def _parse_cycle(p: list[str], view: MacroView) -> None:
+    if len(p) < 3 or not p[2]:
+        view.read_notes.append(f"行业周期一行字段不足（需 3 段：阶段 | 与总量周期的关系 | 依据），没读进来：{' | '.join(p)}")
+        return
+    phase, rel = pick(p[0], list(PHASES)), pick(p[1], list(RELATIONS))
+    if phase is None:
+        view.read_notes.append(f"行业周期「{p[0]}」不是 {'/'.join(PHASES)} 之一，没读进来")
+    elif rel is None:
+        view.read_notes.append(f"行业周期与总量周期的关系「{p[1]}」不是 {'/'.join(RELATIONS)} 之一，没读进来")
+    else:
+        view.industry_cycle = IndustryCycle(phase, rel, " | ".join(p[2:]))
 
 
 def _parse_nine(p: list[str], view: MacroView, corpus) -> None:
@@ -244,6 +276,8 @@ def facts(view: MacroView, ledger: FactLedger, as_of: date, corpus=None) -> list
     out: list[str] = []
     if view.stance is None:
         out.append("没有给出政策取向（「中性」也是判断，方法论要求显式说出）")
+    if view.industry_cycle is None:
+        out.append("没有给出行业周期（方法论要求必填；没有行业资料也要写「依据不足」）")
     if len(view.channels) < MIN_CHANNELS:
         out.append(f"传导路径只读到 {len(view.channels)} 条（方法论要求至少 "
                    f"{MIN_CHANNELS} 条：写不出链条的政策判断等于没写）")
@@ -259,7 +293,8 @@ def facts(view: MacroView, ledger: FactLedger, as_of: date, corpus=None) -> list
 
     prose = {**{f"传导「{c.driver[:12]}」": c.driver + "|" + c.path + "|" + c.sensitivity
                 for c in view.channels},
-             **{f"跟踪「{t.indicator[:12]}」": t.indicator + "|" + t.falsifier for t in view.tracks}}
+             **{f"跟踪「{t.indicator[:12]}」": t.indicator + "|" + t.falsifier for t in view.tracks},
+             **({"行业周期": view.industry_cycle.basis} if view.industry_cycle else {})}
     bad = audit_prose(prose)
     if bad:
         out.append("描述里有账本外的数字：" + "、".join(bad))
@@ -275,13 +310,13 @@ def facts(view: MacroView, ledger: FactLedger, as_of: date, corpus=None) -> list
     return out
 
 
-KINDS = ("取向", "传导", "遗漏")
+KINDS = ("取向", "行业", "传导", "遗漏")
 
 
 def checklist(view: MacroView) -> list[tuple[str, str]]:
-    """按方法论生成（用户决定 5）：取向一条、每条传导一条（一条没读进来时列「传导路径
+    """按方法论生成（用户决定 5）：取向一条、行业周期一条、每条传导一条（一条没读进来时列「传导路径
     （未给出）」）、遗漏一条。"""
-    items = [("取向", "政策取向")]
+    items = [("取向", "政策取向"), ("行业", "行业周期")]
     items += [("传导", f"第{i}条 {c.driver}") for i, c in enumerate(view.channels, 1)] \
         or [("传导", "传导路径（未给出）")]
     return items + [("遗漏", "宏观因素")]
@@ -290,6 +325,9 @@ def checklist(view: MacroView) -> list[tuple[str, str]]:
 RULES = Q.make_rules("宏观定性", """\
 - 取向：宽松/中性/收紧与证据是否一致；与账本里的利率、信用数据（如期限利差形态，代码
   给了交叉核对结果）是否矛盾。没给出政策取向也在这条判。
+- 行业：行业周期一行的依据是否引用了行业资料（行业官方统计占位符、同业聚合的行业增速、已入库的
+  领先指标资料），而不是凭印象；阶段与行业官方统计给出的方向是否一致，不一致时是否说明了更信哪个、
+  为什么；没有行业资料时是否如实写了「依据不足」。没给出行业周期也在这条判。
 - 传导：链条每一环是否成立、是否真的传到本行业；利好/中性/利空与链条方向是否一致；
   依据能否支撑。读到的传导少于两条时，在「传导路径（未给出）」或任一条里指出。
   另核：渠道与链条是否相符；落点变量是否真是链条终点；敏感度理由是否引用了敏感度段的占位符、
@@ -304,6 +342,17 @@ PROMPT = """基于下面的宏观资料与行业敏感度，给出政策取向�
 指货币与信用条件的总体取向（利率、流动性、信贷投放）。财政政策、产业政策写进下面的传导，
 不在这里合并成一个词。
 格式：`政策取向: <宽松|中性|收紧> | <依据>`
+
+**行业周期**（一条，必填）
+本行业自身的景气位置，与总量周期分开判断 —— 行业周期可能领先、滞后或背离总量周期
+（如半导体的库存周期、汽车的换车周期）。
+格式：`行业周期: <复苏|扩张|放缓|收缩> | <与总量周期的关系：同步|领先|滞后|背离> | <依据>`
+- 依据只能引用：下面「行业资料」里的行业官方统计占位符、同业聚合的行业增速占位符、已入库资料里的
+  领先指标（订单、出货、库存、产能利用率、价格）。
+- 方向要与行业官方统计给出的方向一致；不一致（比如产出回落但新订单回升）要写明你更信哪个、为什么。
+- 没有代码接入的行业官方统计时（A 股全部、美股少数行业），写明这一点，依据用同业聚合增速与已入库的
+  领先指标资料（A 股优先统计局月度发布里本行业的增加值、产品产量）；都没有就写「依据不足」，
+  不要凭印象补。
 
 **二、传导路径**（至少两条，且至少涉及两个不同渠道）
 「货币政策转向宽松」写在任何一篇研报里都成立，对判断本标的没有帮助。有帮助的是那条链：
@@ -340,7 +389,7 @@ PROMPT = """基于下面的宏观资料与行业敏感度，给出政策取向�
 能**提前**看到这条链是否在兑现的领先指标（如新订单、开工、审批、预售、社会融资规模），以及出现什么
 读数就说明链条不成立。审核通过后会按指标名去取最新读数，所以指标名要写成统计口径里的正式名称。
 **账本里已有的序列（上面给了占位符的利率、货币供应、PMI、物价等）每次运行都会刷新，不要列为跟踪指标**
-—— 跟踪只写账本之外、能提前反映这条链的指标。
+—— 跟踪只写账本之外、能提前反映这条链的指标。行业周期的领先指标若不在账本里，也可以列为跟踪指标。
 格式：`跟踪: <指标名> | <对应哪条传导（事件名照抄）> | <证伪读数>`
 
 示例（只示意格式与写法，分属不同行业；不要照抄）：
@@ -394,6 +443,17 @@ def sensitivity_block(ledger: FactLedger, period: str, as_of: date) -> str:
     return "\n".join(lines)
 
 
+def industry_block(industry_pr: str, *, us: bool) -> str:
+    """「行业资料」段：行业官方统计（美股有登记时）与同业聚合的行业增速（spec §4.3）。"""
+    lines = ["行业资料（占位符，引用时照抄；行业周期一行的依据从这里取）"]
+    if not us:
+        lines.append("  A 股无代码接入的行业官方统计 —— 依据用同业聚合增速与已入库的领先指标资料"
+                     "（优先统计局月度发布里本行业的增加值、产品产量）")
+    body = industry_pr.strip()
+    lines.append("  " + body.replace("\n", "\n  ") if body else "  同业聚合与行业官方统计：本次未取到")
+    return "\n".join(lines)
+
+
 def for_prompt(corpus, macro_prompt: str = "") -> str:
     lines = ["宏观定性分析的资料"]
     if macro_prompt:
@@ -438,10 +498,12 @@ def for_prompt(corpus, macro_prompt: str = "") -> str:
 
 def assess(client, corpus, ledger: FactLedger, as_of: date,
            macro_prompt: str = "", *, judge, catalog: str = "",
-           max_rounds: int = Q.MAX_ROUNDS, sensitivity: str = ""):
+           max_rounds: int = Q.MAX_ROUNDS, sensitivity: str = "", industry: str = ""):
     """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核不过抛
     `qual_review.ReviewStop`，模型接口错误原样抛出。"""
     evidence = for_prompt(corpus, macro_prompt)
+    if industry:
+        evidence = industry + "\n\n" + evidence           # 审核者看到与撰写者相同的行业资料
     if sensitivity:
         evidence = sensitivity + "\n\n" + evidence        # 审核者看到与撰写者相同的敏感度段
     prompt = PROMPT.format(evidence=evidence, basis_rules=Q.BASIS_RULES,

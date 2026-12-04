@@ -42,7 +42,8 @@ def _out(stance="宽松", channels=None):
         f"传导: 政策利率下调 | 居民收入预期改善→宴请场景恢复 | 利好 | 「{Q}」",
         f"传导: 流动性宽松 | 折现率下行→估值中枢抬升 | 利好 | 「{Q}」"]
     head = [f"政策取向: {stance} | 「{Q}」"] if stance else []
-    return "\n".join([*head, *channels])
+    # 行业周期必填（spec 2026-12-04-industry-cycle-design §4.4）
+    return "\n".join([*head, "行业周期: 扩张 | 同步 | 依据不足：无行业资料", *channels])
 
 
 class _Client:
@@ -227,7 +228,7 @@ def test_三轮审核不过则停下():
 def test_审核清单按方法论生成():
     """用户决定 5：取向一条、每条传导一条、遗漏一条；一条传导都没读进来时也列。"""
     assert MV.checklist(MV.parse(_out())) == [
-        ("取向", "政策取向"), ("传导", "第1条 政策利率下调"), ("传导", "第2条 流动性宽松"),
+        ("取向", "政策取向"), ("行业", "行业周期"), ("传导", "第1条 政策利率下调"), ("传导", "第2条 流动性宽松"),
         ("遗漏", "宏观因素")]
     assert ("传导", "传导路径（未给出）") in MV.checklist(MV.parse(f"政策取向: 宽松 | 「{Q}」"))
 
