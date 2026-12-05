@@ -1,0 +1,1127 @@
+{
+ "_note": "交易所行业信息披露指引里的「经营数据」类条款（spec 2026-12-05 6.2）。指标名是条文的简述，以 url 原文为准；上交所第五号（汽车制造）原文为自动编号，条款写成所在节与条目内容。深交所 2025 年修订版同时适用主板与创业板。sw_map：申万「一级-二级」优先、「一级」兜底；一个行业可对应两所各一份，按代码所在交易所取。",
+ "guides": [
+  {
+   "id": "SSE-1",
+   "exchange": "SSE",
+   "title": "第一号——房地产",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "新增土地储备的区域分布、面积与规划计容建筑面积",
+     "freq": "年报",
+     "clause": "第三条"
+    },
+    {
+     "name": "在建、新开工、竣工项目的建筑面积",
+     "freq": "年报",
+     "clause": "第四条"
+    },
+    {
+     "name": "可供出售面积、已售面积、结转面积与结转收入、期末待结转面积",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "自持物业建筑面积与租金收入",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "期末融资总额与平均融资成本",
+     "freq": "年报",
+     "clause": "第九条"
+    },
+    {
+     "name": "下一年度计划新开工面积与竣工面积",
+     "freq": "年报",
+     "clause": "第十条"
+    },
+    {
+     "name": "新增土地储备、开工与竣工面积、签约面积与签约金额",
+     "freq": "月度或季度",
+     "clause": "第十四条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-2",
+   "exchange": "SSE",
+   "title": "第二号——煤炭",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "主要煤种的产量、销量、销售收入、成本与毛利",
+     "freq": "年报",
+     "clause": "第三条"
+    },
+    {
+     "name": "按业务板块的销售量、售价、营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第四条"
+    },
+    {
+     "name": "各矿区资源量与可采储量",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "下一年度煤炭产量与销量计划",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "煤炭产量、销量、销售收入、成本与毛利",
+     "freq": "季度",
+     "clause": "第十九条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-3",
+   "exchange": "SSE",
+   "title": "第三号——电力",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "按电源种类的营收与成本构成",
+     "freq": "年报",
+     "clause": "第四条"
+    },
+    {
+     "name": "分地区、分电源种类的装机容量与新投产、在建装机",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "发电量、上网电量或售电量",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "上网电价或售电电价均价及同比",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "发电效率（利用小时、厂用电率、供电煤耗）",
+     "freq": "年报",
+     "clause": "第八条"
+    },
+    {
+     "name": "市场化交易电量及占比",
+     "freq": "年报",
+     "clause": "第九条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-4",
+   "exchange": "SSE",
+   "title": "第四号——零售",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "各经营模式的经营面积与销售额",
+     "freq": "年报",
+     "clause": "第三条"
+    },
+    {
+     "name": "按业态与地区的门店数量、面积及新增关闭",
+     "freq": "年报",
+     "clause": "第四条"
+    },
+    {
+     "name": "店效：平均销售增长率、单位面积销售额、每平方米租金",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "按业态、地区、商品类别、渠道的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第八条"
+    },
+    {
+     "name": "线上线下销售额及占比、自建平台交易额（GMV）",
+     "freq": "年报",
+     "clause": "第十条"
+    },
+    {
+     "name": "会员数量与会员销售占比",
+     "freq": "年报",
+     "clause": "第十一条"
+    },
+    {
+     "name": "门店新增、关闭与拟开门店",
+     "freq": "季度",
+     "clause": "第十九条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-5",
+   "exchange": "SSE",
+   "title": "第五号——汽车制造",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "按车型类别、境内外的整车产销量",
+     "freq": "年报",
+     "clause": "第一节整车业务条"
+    },
+    {
+     "name": "按车型类别的整车收入、成本与毛利",
+     "freq": "年报",
+     "clause": "第一节整车业务条"
+    },
+    {
+     "name": "代理销售模式下的授权销售门店数",
+     "freq": "年报",
+     "clause": "第一节整车业务条"
+    },
+    {
+     "name": "按零部件类别的产销量、收入、成本与毛利",
+     "freq": "年报",
+     "clause": "第一节零部件业务条"
+    },
+    {
+     "name": "产能与产能利用率",
+     "freq": "年报",
+     "clause": "第一节产能条"
+    },
+    {
+     "name": "按车型类别的整车月度产销数据",
+     "freq": "月度",
+     "clause": "第二节月度产销条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-6",
+   "exchange": "SSE",
+   "title": "第六号——医药制造",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "主要药品集采中标价格区间与采购量",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "按治疗领域的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "主要在研项目及所处研发（注册）阶段",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "研发投入总额、占营收比例与资本化比例",
+     "freq": "年报",
+     "clause": "第八条"
+    },
+    {
+     "name": "按客户类型、销售渠道的营收",
+     "freq": "年报",
+     "clause": "第九条"
+    },
+    {
+     "name": "销售费用及占营收比例",
+     "freq": "年报",
+     "clause": "第十条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-7",
+   "exchange": "SSE",
+   "title": "第七号——钢铁",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "分地区、分产品的产量、销量与平均售价",
+     "freq": "年报",
+     "clause": "第三条"
+    },
+    {
+     "name": "铁矿石、焦炭等主要原燃料的自供与外购情况",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "许可产能、实际产能与在建产能",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "下一年度生铁、粗钢、钢材产销计划",
+     "freq": "年报",
+     "clause": "第八条"
+    },
+    {
+     "name": "分品种钢材产量与销量",
+     "freq": "季度",
+     "clause": "第二十二条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-8",
+   "exchange": "SSE",
+   "title": "第八号——建筑",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "期末在手订单总额（含已签约未开工与在建未完工部分）",
+     "freq": "年报",
+     "clause": "第四条"
+    },
+    {
+     "name": "竣工验收项目数量与金额（按细分行业、境内外）",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "在建项目数量与金额（按细分行业、境内外）",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "近 3 年按细分行业的营收结构",
+     "freq": "年报",
+     "clause": "第八条"
+    },
+    {
+     "name": "近 3 年工程项目成本构成",
+     "freq": "年报",
+     "clause": "第九条"
+    },
+    {
+     "name": "新签项目数量、金额及同比",
+     "freq": "季度",
+     "clause": "第十九条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-9",
+   "exchange": "SSE",
+   "title": "第九号——光伏",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "硅片非硅成本、电池转换效率等关键技术指标",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "各产品产量、产能利用率与在建产能",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "各产品产销率、境内外销售收入与毛利率",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "持有电站数与总装机容量变动",
+     "freq": "年报",
+     "clause": "第九条"
+    },
+    {
+     "name": "电站发电量、上网电量、上网电价与电费收入",
+     "freq": "年报",
+     "clause": "第十条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-10",
+   "exchange": "SSE",
+   "title": "第十号——服装",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "产能与产能利用率（以加工制造为主的公司）",
+     "freq": "年报",
+     "clause": "第四条"
+    },
+    {
+     "name": "按门店类型的门店数量、增减与直营店店效",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "按品牌、门店类型、线上线下的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "存货余额与存货周转天数",
+     "freq": "年报",
+     "clause": "第八条"
+    },
+    {
+     "name": "门店变动与按品牌、门店类型、渠道的营收",
+     "freq": "季度",
+     "clause": "第十二条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-11",
+   "exchange": "SSE",
+   "title": "第十一号——新闻出版",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "按业务类别的营收",
+     "freq": "年报",
+     "clause": "第三条"
+    },
+    {
+     "name": "教材教辅发行量、发行码洋、营收与毛利率",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "一般图书动销品种数与销售码洋",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "一般图书销售量、码洋、收入、毛利率与退货",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "主要报刊发行量与广告收入",
+     "freq": "年报",
+     "clause": "第九条"
+    },
+    {
+     "name": "游戏业务付费用户数等运营数据",
+     "freq": "年报",
+     "clause": "第十三条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-12",
+   "exchange": "SSE",
+   "title": "第十二号——酒制造",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "设计产能、实际产能与在建产能",
+     "freq": "年报",
+     "clause": "第三条"
+    },
+    {
+     "name": "成品酒与半成品酒（含基础酒）期末库存量",
+     "freq": "年报",
+     "clause": "第四条"
+    },
+    {
+     "name": "各档次产品的产量、销量、产销率与销售收入",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "按销售渠道与地区的销售收入、销售量；经销商数量与增减",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "按产品档次、渠道、地区的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第九条"
+    },
+    {
+     "name": "按档次、渠道、地区的营收与经销商变动",
+     "freq": "季度",
+     "clause": "第十六条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-13",
+   "exchange": "SSE",
+   "title": "第十三号——化工",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "主要原材料与能源的采购量、耗用量与价格波动",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "各厂区设计产能、产能利用率与在建产能",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "各销售渠道的收入与占比",
+     "freq": "年报",
+     "clause": "第八条"
+    },
+    {
+     "name": "主要产品产量、销量、收入；产品与原料价格同比环比",
+     "freq": "季度",
+     "clause": "第十五条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-14",
+   "exchange": "SSE",
+   "title": "第十四号——食品制造",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "设计产能、实际产能与在建产能",
+     "freq": "年报",
+     "clause": "第四条"
+    },
+    {
+     "name": "按销售模式的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "线上渠道的营收与毛利率",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "按产品类别、渠道、地区的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第八条"
+    },
+    {
+     "name": "按产品类别、渠道、地区的营收",
+     "freq": "季度",
+     "clause": "第十四条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-15",
+   "exchange": "SSE",
+   "title": "第十五号——家具制造",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "按品牌与销售渠道的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "自产、外包、外购各类的产量或采购量与销量",
+     "freq": "年报",
+     "clause": "第六条"
+    },
+    {
+     "name": "实际产量、设计产能与产能利用率",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "门店数量与增减",
+     "freq": "年报",
+     "clause": "第九条"
+    },
+    {
+     "name": "大宗业务订单签订金额及同比",
+     "freq": "年报",
+     "clause": "第十条"
+    },
+    {
+     "name": "按产品与渠道的营收与毛利率；门店变动",
+     "freq": "季度",
+     "clause": "第十五条"
+    }
+   ]
+  },
+  {
+   "id": "SSE-16",
+   "exchange": "SSE",
+   "title": "第十六号——有色金属",
+   "version": "2022-01-07",
+   "url": "https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/mainipo/c/c_20250619_10782390.shtml",
+   "metrics": [
+    {
+     "name": "自有矿山资源量、储量、品位与年产量",
+     "freq": "年报",
+     "clause": "第四条"
+    },
+    {
+     "name": "自有矿与外购矿占比、电价与能源价格对成本的影响",
+     "freq": "年报",
+     "clause": "第五条"
+    },
+    {
+     "name": "设计产能、实际产能与在建产能",
+     "freq": "年报",
+     "clause": "第七条"
+    },
+    {
+     "name": "分品种产品产量、销量及同比",
+     "freq": "季度",
+     "clause": "第二十四条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-2.1",
+   "exchange": "SZSE",
+   "title": "第二章第一节——种业、种植业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "审定品种数量、制种产量及变化",
+     "freq": "年报",
+     "clause": "第2.1.3条"
+    },
+    {
+     "name": "业务年度总销售与期末库存",
+     "freq": "业务年度末",
+     "clause": "第2.1.6条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-2.2",
+   "exchange": "SZSE",
+   "title": "第二章第二节——畜禽、水产养殖相关业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "月度产品销售数量（或生产数量）、销售收入及同比环比",
+     "freq": "月度",
+     "clause": "第2.2.4条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-3",
+   "exchange": "SZSE",
+   "title": "第三章——固体矿产资源业",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "分品种矿产品的产销量、营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第3.3条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-4.1",
+   "exchange": "SZSE",
+   "title": "第四章第一节——食品及酒制造相关业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "按销售模式或渠道的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第4.1.3条"
+    },
+    {
+     "name": "直营、加盟等门店期末数量（有门店终端的）",
+     "freq": "年报",
+     "clause": "第4.1.3条"
+    },
+    {
+     "name": "主要产品（营收占比 10% 以上）售价变动超过 30% 的原因",
+     "freq": "年报",
+     "clause": "第4.1.3条"
+    },
+    {
+     "name": "按主要产品类型的库存商品余额与跌价准备",
+     "freq": "年报",
+     "clause": "第4.1.4条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-4.2",
+   "exchange": "SZSE",
+   "title": "第四章第二节——纺织服装相关业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "总产能、产能利用率与境内外产能占比",
+     "freq": "年报",
+     "clause": "第4.2.3条"
+    },
+    {
+     "name": "线上、直营、加盟、分销各渠道的销售收入",
+     "freq": "年报",
+     "clause": "第4.2.3条"
+    },
+    {
+     "name": "加盟商、分销商总数（其收入占比超过 30% 时）",
+     "freq": "年报",
+     "clause": "第4.2.3条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-4.3",
+   "exchange": "SZSE",
+   "title": "第四章第三节——化工行业相关业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "主要产品分类、用途与价格影响因素",
+     "freq": "年报",
+     "clause": "第4.3.3条"
+    },
+    {
+     "name": "主要原材料采购额占比与价格变动",
+     "freq": "年报",
+     "clause": "第4.3.3条"
+    },
+    {
+     "name": "主要产品设计产能、产能利用率与在建产能",
+     "freq": "年报",
+     "clause": "第4.3.3条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-4.5",
+   "exchange": "SZSE",
+   "title": "第四章第五节——非金属建材相关业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "按区域或细分产品的生产量、销售量与库存量",
+     "freq": "年报",
+     "clause": "第4.5.3条"
+    },
+    {
+     "name": "周期性产品的产能、产能利用率与在建产能",
+     "freq": "年报",
+     "clause": "第4.5.3条"
+    },
+    {
+     "name": "按区域或细分产品的月度产量、销量或收入",
+     "freq": "月度，鼓励披露",
+     "clause": "第4.5.6条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-4.6",
+   "exchange": "SZSE",
+   "title": "第四章第六节——工程机械相关业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "主要产品设计产能、产能利用率与在建产能",
+     "freq": "年报，鼓励披露",
+     "clause": "第4.6.6条"
+    },
+    {
+     "name": "按揭、融资租赁等模式的销售金额（占营收 10% 以上时）",
+     "freq": "年报",
+     "clause": "第4.6.7条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-4.7",
+   "exchange": "SZSE",
+   "title": "第四章第七节——汽车制造相关业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "按车型类别的整车产销量",
+     "freq": "年报",
+     "clause": "第4.7.3条"
+    },
+    {
+     "name": "产能状况",
+     "freq": "年报",
+     "clause": "第4.7.3条"
+    },
+    {
+     "name": "新能源整车及零部件的产销与收入",
+     "freq": "年报",
+     "clause": "第4.7.4条"
+    },
+    {
+     "name": "按车型类别的整车月度产销数据",
+     "freq": "月度",
+     "clause": "第4.7.6条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-4.8",
+   "exchange": "SZSE",
+   "title": "第四章第八节——珠宝相关业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "新增直营门店情况",
+     "freq": "月度",
+     "clause": "第4.8.5条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-5",
+   "exchange": "SZSE",
+   "title": "第五章——电力供应业",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "总装机容量、新投产与核准在建装机（分电源种类、区域）",
+     "freq": "年报",
+     "clause": "第5.5条"
+    },
+    {
+     "name": "发电量、上网电量或售电量、平均上网电价",
+     "freq": "年报",
+     "clause": "第5.5条"
+    },
+    {
+     "name": "收入构成、成本构成与毛利率",
+     "freq": "年报",
+     "clause": "第5.5条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-6.1",
+   "exchange": "SZSE",
+   "title": "第六章第一节——土木工程建筑业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "已完工未结算项目的累计成本与毛利",
+     "freq": "年报",
+     "clause": "第6.1.2条"
+    },
+    {
+     "name": "新签订单、累计已签约未完工订单、已中标未签约订单的数量与金额",
+     "freq": "季度",
+     "clause": "第6.1.4条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-6.2",
+   "exchange": "SZSE",
+   "title": "第六章第二节——装修装饰业务",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "按业务类型的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第6.2.2条"
+    },
+    {
+     "name": "境外项目数量、金额与区域分布",
+     "freq": "年报",
+     "clause": "第6.2.2条"
+    },
+    {
+     "name": "按业务类型的新签订单与在手订单",
+     "freq": "季度，鼓励披露",
+     "clause": "第6.2.4条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-7",
+   "exchange": "SZSE",
+   "title": "第七章——零售业",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "按地区与业态的门店分布；直营收入与加盟收入",
+     "freq": "年报",
+     "clause": "第7.3条"
+    },
+    {
+     "name": "门店新增与关闭数量、合同面积",
+     "freq": "年报",
+     "clause": "第7.3条"
+    },
+    {
+     "name": "直营门店坪效与平均销售增长率",
+     "freq": "年报",
+     "clause": "第7.3条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-8",
+   "exchange": "SZSE",
+   "title": "第八章——快递服务业",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "按业务类型的营收、成本与毛利率",
+     "freq": "年报",
+     "clause": "第8.3条"
+    },
+    {
+     "name": "网点、转运中心等网络节点数量与分布",
+     "freq": "年报",
+     "clause": "第8.3条"
+    },
+    {
+     "name": "快递发件量与单票收入",
+     "freq": "年报",
+     "clause": "第8.5条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-9",
+   "exchange": "SZSE",
+   "title": "第九章——软件与信息技术服务业",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "按客户所处行业分项的营收（占营收或营业利润 10% 以上的行业）",
+     "freq": "年报",
+     "clause": "第9.3条"
+    }
+   ]
+  },
+  {
+   "id": "SZSE-10",
+   "exchange": "SZSE",
+   "title": "第十章——房地产业",
+   "version": "2025年修订",
+   "url": "http://docs.static.szse.cn/www/lawrules/rule/stock/supervision/currency/W020250327591995819694.pdf",
+   "metrics": [
+    {
+     "name": "新增主要土地储备的面积与规划",
+     "freq": "年报",
+     "clause": "第10.2条"
+    },
+    {
+     "name": "主要项目开发进度",
+     "freq": "年报",
+     "clause": "第10.2条"
+    },
+    {
+     "name": "主要项目销售与结转情况",
+     "freq": "年报",
+     "clause": "第10.2条"
+    },
+    {
+     "name": "投资性房地产的建筑面积与租金收入",
+     "freq": "年报",
+     "clause": "第10.3条"
+    },
+    {
+     "name": "月度销售面积、销售金额与新增土地储备",
+     "freq": "月度，鼓励披露",
+     "clause": "第10.11条"
+    }
+   ]
+  }
+ ],
+ "sw_map": {
+  "食品饮料-白酒Ⅱ": [
+   "SSE-12",
+   "SZSE-4.1"
+  ],
+  "食品饮料-非白酒": [
+   "SSE-12",
+   "SZSE-4.1"
+  ],
+  "食品饮料-饮料": [
+   "SSE-12",
+   "SZSE-4.1"
+  ],
+  "食品饮料-饮料乳品": [
+   "SSE-12",
+   "SZSE-4.1"
+  ],
+  "食品饮料": [
+   "SSE-14",
+   "SZSE-4.1"
+  ],
+  "纺织服饰": [
+   "SSE-10",
+   "SZSE-4.2"
+  ],
+  "纺织服装": [
+   "SSE-10",
+   "SZSE-4.2"
+  ],
+  "基础化工": [
+   "SSE-13",
+   "SZSE-4.3"
+  ],
+  "石油石化-炼化及贸易": [
+   "SSE-13",
+   "SZSE-4.3"
+  ],
+  "建筑材料": [
+   "SZSE-4.5"
+  ],
+  "建材": [
+   "SZSE-4.5"
+  ],
+  "机械设备-工程机械": [
+   "SZSE-4.6"
+  ],
+  "汽车": [
+   "SSE-5",
+   "SZSE-4.7"
+  ],
+  "交运设备-汽车": [
+   "SSE-5",
+   "SZSE-4.7"
+  ],
+  "轻工制造-珠宝首饰": [
+   "SZSE-4.8"
+  ],
+  "轻工制造-家具": [
+   "SSE-15"
+  ],
+  "公用事业-电力": [
+   "SSE-3",
+   "SZSE-5"
+  ],
+  "建筑装饰": [
+   "SSE-8",
+   "SZSE-6.1"
+  ],
+  "建筑": [
+   "SSE-8",
+   "SZSE-6.1"
+  ],
+  "建筑装饰-装修装饰Ⅱ": [
+   "SSE-8",
+   "SZSE-6.2"
+  ],
+  "建筑-装修装饰": [
+   "SSE-8",
+   "SZSE-6.2"
+  ],
+  "商贸零售-一般零售": [
+   "SSE-4",
+   "SZSE-7"
+  ],
+  "商贸零售-专业连锁Ⅱ": [
+   "SSE-4",
+   "SZSE-7"
+  ],
+  "商贸零售-零售": [
+   "SSE-4",
+   "SZSE-7"
+  ],
+  "商贸零售-互联网电商": [
+   "SSE-4",
+   "SZSE-7"
+  ],
+  "商贸零售-旅游零售Ⅱ": [
+   "SSE-4",
+   "SZSE-7"
+  ],
+  "交通运输-物流": [
+   "SZSE-8"
+  ],
+  "计算机-软件开发": [
+   "SZSE-9"
+  ],
+  "计算机-IT服务Ⅱ": [
+   "SZSE-9"
+  ],
+  "信息技术-计算机软件": [
+   "SZSE-9"
+  ],
+  "房地产": [
+   "SSE-1",
+   "SZSE-10"
+  ],
+  "煤炭": [
+   "SSE-2",
+   "SZSE-3"
+  ],
+  "化石能源-煤炭": [
+   "SSE-2",
+   "SZSE-3"
+  ],
+  "钢铁": [
+   "SSE-7"
+  ],
+  "钢铁-冶钢原料": [
+   "SSE-7",
+   "SZSE-3"
+  ],
+  "有色金属": [
+   "SSE-16",
+   "SZSE-3"
+  ],
+  "电力设备-光伏设备": [
+   "SSE-9"
+  ],
+  "医药生物": [
+   "SSE-6"
+  ],
+  "传媒-出版": [
+   "SSE-11"
+  ],
+  "农林牧渔-养殖业": [
+   "SZSE-2.2"
+  ],
+  "农林牧渔-畜牧业": [
+   "SZSE-2.2"
+  ],
+  "农林牧渔-渔业": [
+   "SZSE-2.2"
+  ],
+  "农林牧渔-种植业": [
+   "SZSE-2.1"
+  ],
+  "农林牧渔-农业": [
+   "SZSE-2.1"
+  ]
+ }
+}

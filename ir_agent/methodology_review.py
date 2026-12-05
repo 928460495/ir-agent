@@ -32,7 +32,9 @@ from decimal import Decimal
 from itertools import combinations
 
 LEVELS = ("通过", "提醒", "致命", "待采集")
-KINDS = ("模式", "因子", "正交", "公式", "常量", "账本", "覆盖")
+KINDS = ("模式", "因子", "正交", "公式", "常量", "账本", "覆盖", "覆盖·披露")
+# 提示词附了交易所行业披露指引段时才列（spec 2026-12-05 6.2）
+DISCLOSURE_ITEM = ("覆盖·披露", "因子是否优先使用了上面列明的经营数据；用了别的指标代替的，替代指标能否采到")
 # 提出者最多写几轮（代码检查不过、审核驳回都算一轮）。
 #
 # **比判断项、定性模块（各 3 轮）多给两轮。** 中国巨石 2026-10-18 连跑三次都停在
@@ -149,8 +151,8 @@ def fingerprint(dsl: str) -> str:
     return hashlib.sha256(dsl.strip().encode("utf-8")).hexdigest()[:16]
 
 
-def checklist(model, themes: list[str]) -> list[tuple[str, str]]:
-    """代码生成「必须作答的条目」（spec 二）。`themes` 为空时不列 [覆盖]。"""
+def checklist(model, themes: list[str], disclosure: bool = False) -> list[tuple[str, str]]:
+    """代码生成「必须作答的条目」（spec 二）。`themes` 为空时不列 [覆盖]；`disclosure` 为真时末尾加 [覆盖·披露]。"""
     items: list[tuple[str, str]] = [("模式", "模式")]
     items += [("因子", f"{f.short}（{f.label}）") for f in model.factors]
     seen: set[tuple[str, str]] = set()
@@ -167,6 +169,8 @@ def checklist(model, themes: list[str]) -> list[tuple[str, str]]:
     items += [("账本", f"{f.short} [[{k}]]") for f in model.factors
               for k in dict.fromkeys(_KEY_AS_WRITTEN.findall(f.source_hint or ""))]
     items += [("覆盖", th) for th in themes]
+    if disclosure:
+        items.append(DISCLOSURE_ITEM)
     return items
 
 
@@ -429,9 +433,10 @@ RULES = """你是研究总监，正在审核一份**驱动因子分解式**能�
 
 
 def review(judge, *, proposal: str, model, materials: str, extra: str,
-           themes=(), hay: str = "", ledger=None, as_of=None) -> ReviewResult:
+           themes=(), hay: str = "", ledger=None, as_of=None,
+           disclosure: bool = False) -> ReviewResult:
     """审核者作答一次（漏答补答最多 2 次，不消耗提出者轮数）。"""
-    expected = checklist(model, list(themes))
+    expected = checklist(model, list(themes), disclosure=disclosure)
     items = "\n".join(f"- [{k}] {s}" for k, s in expected)
     base = (f"{RULES}\n**必须逐条作答的条目**\n{items}\n\n"
             f"**提出者给的分解式（原文）**\n{proposal}\n\n"
@@ -470,7 +475,7 @@ def _feedback(n: int, res: ReviewResult) -> str:
 def propose_and_review(proposer, judge, *, industry: str, code: str,
                        prompt: str, materials: str, themes=(),
                        ledger=None, as_of=None, sections=None, corpus=None,
-                       max_rounds: int = MAX_ROUNDS):
+                       max_rounds: int = MAX_ROUNDS, disclosure: bool = False):
     """提出 → 代码查能不能算 → 审核 → 汇总。返回 (Methodology, ReviewResult, rounds)。
 
     代码检查不过、审核驳回都算一轮，合计最多 `max_rounds` 轮；审核者答不完整、
@@ -502,7 +507,7 @@ def propose_and_review(proposer, judge, *, industry: str, code: str,
         try:
             res = review(judge, proposal=methodology._to_dsl(m), model=m.model,
                          materials=materials, extra=extra, themes=themes,
-                         hay=hay, ledger=ledger, as_of=as_of)
+                         hay=hay, ledger=ledger, as_of=as_of, disclosure=disclosure)
         except ReviewIncomplete as e:
             rounds.append(Round(n, raw, incomplete=str(e),
                                 attempts=getattr(e, "attempts", [])))

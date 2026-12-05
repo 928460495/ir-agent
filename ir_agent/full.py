@@ -704,6 +704,96 @@ def _load_sections(r):
         return None, f"年报叙述章节（{e.__class__.__name__}: {e}）"
 
 
+_FACT_FIELDS = ("key", "unit", "period", "source_id", "currency", "confidence", "basis")
+
+
+def _segments_cache(r, code: str, as_of: date) -> Path:
+    return Path(r.store.root) / "_cache" / f"segments_{code}_{as_of.isoformat()}.json"
+
+
+def _segments_summary(facts) -> str:
+    from ir_agent.sources.segments import AXIS_CN
+
+    axes = sorted({f.key.split(".")[1] for f in facts if f.key.startswith("seg_rev.")},
+                  key=list(AXIS_CN).index)
+    vols = {f.key.split(".", 1)[1] for f in facts if f.key.startswith("vol_")}
+    return (f"分部与产销量：账本写入 {len(facts)} 条（分部维度：{'、'.join(AXIS_CN[a] for a in axes) or '无'}；"
+            f"产销量 {len(vols)} 项）")
+
+
+def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
+    """A 股分部收入 / 成本 / 毛利率与产销量进账本（spec 2026-12-05 6.1）。只对标的公司、只在 FY 运行。
+
+    东财主营构成为主、年报兜底并比对（`seg_facts.build`）。**第一次取到就落盘**（`_cache/segments_*`），
+    之后各阶段 `_analyse_facts` 读回放进账本、不再联网 —— 与 `industry.*` 一样每阶段重建。两源都取不到
+    不落盘（下一阶段还能再试），也不抛：只少了分部数据。说明进 `r.warnings`，前缀「分部收入：」。"""
+    from datetime import datetime
+
+    from ir_agent import seg_facts
+    from ir_agent.ledger import Fact, Method
+    from ir_agent.sources import annual_pdf, annual_segments, em_mainop
+
+    period = str(getattr(r, "period", "") or "")
+    if (not period.endswith("FY") or getattr(r, "store", None) is None
+            or getattr(r, "ledger", None) is None):
+        return "", "", ""
+    cache = _segments_cache(r, code, as_of)
+    if cache.exists():
+        d = json.loads(cache.read_text(encoding="utf-8"))
+        facts = [Fact(**{k: x.get(k) for k in _FACT_FIELDS}, value=Decimal(x["value"]),
+                      as_of=date.fromisoformat(x["as_of"]), method=Method(x["method"]),
+                      derived_from=tuple(x.get("derived_from") or ())) for x in d["facts"]]
+        notes = d.get("notes", [])
+    else:
+        year = int(period[:4])
+        try:
+            rev = r.ledger.get("revenue", f"{year}FY", as_of)
+        except Exception:                                   # noqa: BLE001
+            return "", "", "分部收入（账本没有本期营业收入，无从勾稽）"
+        try:
+            as_of_prev = r.ledger.get("revenue", f"{year - 1}FY", as_of).as_of
+        except Exception:                                   # noqa: BLE001
+            as_of_prev = None
+        notes: list[str] = []
+        em, em_sid = {}, None
+        try:
+            rows, em_sid = em_mainop.fetch(code, r.store)
+            em, em_notes = em_mainop.parse(rows, year)
+            notes += em_notes
+            if not em:
+                notes.append(f"东财主营构成没有 {year} 年报期数据，全部取自年报")
+        except Exception as e:                              # noqa: BLE001
+            notes.append(f"东财主营构成取数失败（{e.__class__.__name__}），全部取自年报")
+        pdf, vols, pdf_sid = {}, [], None
+        if getattr(r, "annual_url", ""):
+            try:
+                pages = annual_segments.pages_of(annual_pdf._download(r.annual_url, _annual_cache_dir()))
+                pdf, seg_txt = annual_segments.parse_segments(pages)
+                vols, vol_txt = annual_segments.parse_volumes(pages)
+                if seg_txt or vol_txt:
+                    pdf_sid = r.store.save(source="annual_segments",
+                                           payload={"segments": seg_txt, "volumes": vol_txt},
+                                           url=r.annual_url, fetched_at=datetime.now())
+            except Exception as e:                          # noqa: BLE001
+                notes.append(f"年报分部表读取失败（{e.__class__.__name__}）")
+        if not em and not pdf and not vols:
+            return "", "", "分部收入（东财主营构成与年报都取不到）"
+        facts, more = seg_facts.build(em, pdf, vols, revenue=rev.value, year=year, as_of=rev.as_of,
+                                      as_of_prev=as_of_prev, em_sid=em_sid, pdf_sid=pdf_sid)
+        notes += more
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"facts": [
+            {**{k: getattr(f, k) for k in _FACT_FIELDS}, "value": str(f.value), "as_of": f.as_of.isoformat(),
+             "method": f.method.value, "derived_from": list(f.derived_from)} for f in facts],
+            "notes": notes}, ensure_ascii=False, indent=1), encoding="utf-8")
+    for f in facts:
+        r.ledger.put(f)
+    if getattr(r, "warnings", None) is not None:
+        r.warnings.extend(f"分部收入：{n}" for n in notes)
+    text = _segments_summary(facts)
+    return text, text, ""
+
+
 def _load_macro_view(r, as_of: date, client, macro_pr: str, *, industry: str = "",
                      out: Path | None = None, sink: list | None = None, catalog: str = ""):
     """宏观定性: 政策取向、行业周期与传导路径。补的是读数之外的那一半。撰写者 + 审核者（子项目四）。
@@ -1383,6 +1473,7 @@ def _analyse_facts(code: str, r, as_of: date, snapshot_dir):
     take("折现率输入", lambda: _load_capm(code, r, as_of))
     take("商业周期", lambda: _load_cycle(r, as_of))
     take("行业", lambda: _load_industry(code, r, as_of))
+    take("分部", lambda: _load_segments(code, r, as_of))       # 分部收入与产销量（spec 2026-12-05 6.1）
     take("可比", lambda: _load_comps(code, r, as_of, snapshot_dir))
     take("外部资料", lambda: _load_external(code, r, as_of))
     return md, pr, skipped
@@ -1885,6 +1976,9 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         return None, "方法论预研（取不到申万行业分类）"
 
     themes = list(STANCE_THEMES) if stance_note.strip() else []
+    # 按申万行业附交易所行业披露指引段，审核清单随之加 [覆盖·披露]（spec 2026-12-05 6.2）
+    from ir_agent import disclosure_guides
+    guides = disclosure_guides.render_block(industry, code)
     prompt = methodology.build_prompt(
         industry, code,
         facts=_facts_digest(r),
@@ -1894,7 +1988,8 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
             if k in ("宏观定性", "战略", "产业链") and v),
         stance_note=stance_note,
         available_keys=_ledger_keys(r),
-        year_frame=year_frame)
+        year_frame=year_frame,
+        guides=guides)
     try:
         # 提出者联网（`client`）；审核者不联网（`judge`）。审核者看到的「与提出
         # 者相同的资料」就是提出者的提示词本身。
@@ -1902,7 +1997,7 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
             client, judge, industry=industry, code=code, prompt=prompt,
             materials=prompt, themes=themes, ledger=getattr(r, "ledger", None),
             as_of=getattr(r, "as_of", None), sections=getattr(r, "sections", None),
-            corpus=getattr(r, "corpus", None))
+            corpus=getattr(r, "corpus", None), disclosure=bool(guides))
     except MR.ReviewStop as e:
         (out / DRIVERS_ROUNDS_MD).write_text(MR.rounds_markdown(e.rounds),
                                              encoding="utf-8")

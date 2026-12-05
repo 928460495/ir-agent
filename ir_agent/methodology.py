@@ -384,7 +384,7 @@ PROMPT = """你正在为一份 A 股公司研究报告做**方法论预研**。
   · 医药：获批品种、终端用量、中标价
   · 建筑与地产：新签合同、在手订单、结算面积
   · 公用事业：装机容量、利用小时、核定电价或准许回报
-  · 金融：生息资产、净息差、管理资产规模、费率
+  · 金融：生息资产、净息差、管理资产规模、费率{guides}
 
 **第三步：拆毛利率** —— 按成本习性拆
 - **变动成本**（原材料、能源、外包加工、按量计费的服务）随量变化，看单位成本；**固定成本**（折旧、
@@ -537,11 +537,15 @@ def research(client, industry: str, code: str,
 def build_prompt(industry: str, code: str, *, facts: str = "",
                  corpus_note: str = "", qualitative: str = "",
                  stance_note: str = "",
-                 available_keys: tuple[str, ...] = (), year_frame: str = "") -> str:
+                 available_keys: tuple[str, ...] = (), year_frame: str = "",
+                 guides: str = "") -> str:
     """预研提示词。提出者用它；审核者看的「与提出者相同的资料」也是这一份
     （`methodology_review`，spec 2026-10-14 子项目二 二）。
 
     **新输入全部可选，不传就退回行业级预研**（两标量降级路径要走它）。
+
+    `guides`：A 股交易所行业披露指引段（`disclosure_guides.render_block`），插在第二步举例之后；
+    空串时提示词与不传逐字相同（spec 2026-12-05 6.2）。
     """
     blocks = []
     if year_frame:
@@ -558,6 +562,7 @@ def build_prompt(industry: str, code: str, *, facts: str = "",
     if available_keys:
         blocks.append("【账本里已有的 key】\n" + "、".join(available_keys))
     return _prompt_for(code).format(industry=industry, code=code, market="A 股",
+                                    guides=f"\n\n{guides.strip()}" if guides.strip() else "",
                                     context=("\n" + "\n\n".join(blocks) + "\n"
                                              if blocks else ""))
 
@@ -635,7 +640,7 @@ def _prompt_for(code: str) -> str:
     mk = _mk(code)
     vals = dict(_MARKET[mk], examples="\n\n".join(examples_for(code)))
     return PROMPT.format(market="{market}", industry="{industry}", code="{code}",
-                         context="{context}", **vals)
+                         context="{context}", guides="{guides}", **vals)
 
 
 _RAW_HEADING = "## 分解式原始定义（供人工编辑与重跑读回）"

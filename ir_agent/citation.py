@@ -17,7 +17,7 @@ from ir_agent.ledger import Fact, FactLedger
 #   [[key@period]]            分析师用 —— 来源由账本解析，短且跨运行稳定
 #   [[source#key@period]]     显式指定来源 —— 同一 key 有多个来源时的唯一手段
 REF_RE = re.compile(
-    r"\[\[(?:([A-Za-z0-9_\-]+)#)?([A-Za-z0-9_.]+)@([A-Za-z0-9_\-]+)\]\]")
+    r"\[\[(?:([A-Za-z0-9_\-]+)#)?([\w.]+)@([A-Za-z0-9_\-]+)\]\]")
 
 _YI = Decimal("100000000")
 _WAN = Decimal("10000")
