@@ -99,9 +99,16 @@ def _amt(tok: str, unit: Decimal) -> Decimal | None:
     return None if v is None else v * unit
 
 
+_FIRST_AMT = re.compile(r"^\s*-?[\d,]+\.\d+\s*$", re.M)
+
+
 def _after_header(s: str) -> str:
-    """表体：最后一个「增减」所在行之后（表头里可能还跟着单独一行「（%）」）。"""
-    i = s.rfind("增减")
+    """表体：表头最后一个「增减」所在行之后（表头里可能还跟着单独一行「（%）」）。
+
+    只在第一条金额行之前找 —— 子表切片一直延伸到表后说明，说明里写「同比增减」很常见，
+    在整段里找最后一个会把表体当成表头整段跳过（终审 2026-12-05）。"""
+    m = _FIRST_AMT.search(s)
+    i = s.rfind("增减", 0, m.start() if m else len(s))
     if i < 0:
         return s
     j = s.find("\n", i)

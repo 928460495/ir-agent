@@ -206,3 +206,12 @@ def test_产销量空行不串进下一产品():
     pig, pork = vols
     assert pig.inv is None and pig.sales == Decimal("7798.1")
     assert pork.inv == Decimal("78176.06") and pork.unit == "吨"
+
+
+def test_表后说明里出现增减_不丢销售模式维度():
+    # 终审：子表切片延伸到表后说明，说明里的「增减」曾被当成表头末行，整轴读空
+    pages = [p.replace("直销营业成本增长主要是直销销量增加及生产成本上涨。",
+                       "直销营业成本增长主要是直销销量增加及生产成本上涨，同比增减幅度较大。")
+             for p in _pages("annual_seg_600519.txt")]
+    segs, _ = parse_segments(pages)
+    assert [r.name for r in segs["channel"]] == ["批发代理", "直销"]

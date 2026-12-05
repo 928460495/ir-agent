@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
@@ -18,6 +19,8 @@ API = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 TIMEOUT = 20
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 _TYPE = {"1": "industry", "2": "product", "3": "geo"}
+# 东财自补的平衡行写作「其他(补充)」；只认结尾括号形式，「膳食营养补充剂」这类正常分部名不剔（终审 2026-12-05）
+_SUPPLEMENT = re.compile(r"[（(]\s*补充\s*[）)]\s*$")
 
 
 def _secucode(code: str) -> str:
@@ -66,7 +69,7 @@ def parse(rows: list[dict], year: int) -> tuple[dict[str, list[SegRow]], list[st
         if axis is None:
             unknown.add(str(r.get("MAINOP_TYPE")))
             continue
-        if "补充" in name:
+        if _SUPPLEMENT.search(name):
             dropped.append(name)
             continue
         rev = _dec(r.get("MAIN_BUSINESS_INCOME"))

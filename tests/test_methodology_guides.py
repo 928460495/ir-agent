@@ -110,3 +110,9 @@ def test_无映射时不带段也不开条目(monkeypatch):
     seen = _capture(monkeypatch, "600584", "电子-半导体-封测")
     assert "本行业交易所要求披露的经营数据" not in seen["prompt"]
     assert seen["disclosure"] is False
+
+
+def test_审核规则说明覆盖披露怎么判():
+    # 终审：提出者被告知「不是必须全用」，审核者不能因没用列明指标判致命
+    line = next(x for x in R.RULES.splitlines() if x.startswith("- 覆盖·披露："))
+    assert "不算问题" in line and "不判致命" in line

@@ -68,3 +68,13 @@ def test_参照另一所时不说依规必须披露():
     assert "依规必须披露" not in block
     assert "公司未必披露" in block
     assert block.rstrip().endswith(END)
+
+
+def test_现行申万名称命中正确指引():
+    # 终审：伊利（饮料乳品）不是酒制造；珠宝在现行申万「纺织服饰-饰品」；家具在「轻工制造-家居用品」
+    guides, _ = G.guides_for("食品饮料-饮料乳品-乳品", "600887")
+    assert [g["id"] for g in guides] == ["SSE-14"]
+    guides, note = G.guides_for("纺织服饰-饰品-钟表珠宝", "600612")
+    assert [g["id"] for g in guides] == ["SZSE-4.8"] and note == "参照深交所指引"
+    guides, _ = G.guides_for("轻工制造-家居用品-定制家居", "603833")
+    assert [g["id"] for g in guides] == ["SSE-15"]

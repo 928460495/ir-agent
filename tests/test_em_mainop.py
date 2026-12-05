@@ -76,3 +76,14 @@ def test_fetch_参数与快照(tmp_path, monkeypatch):
     assert store.load(sid).payload == payload
     em_mainop.fetch("002920", store)
     assert seen["params"]["filter"] == '(SECUCODE="002920.SZ")'
+
+
+def test_补充剂不是东财平衡行():
+    # 终审：只剔除「其他(补充)」这类括号形式，正常分部名里的「补充」二字不剔
+    rows = _rows()
+    extra = dict(next(r for r in rows if r["MAINOP_TYPE"] == "2" and r["ITEM_NAME"] == "茅台酒"))
+    extra["ITEM_NAME"] = "膳食营养补充剂"
+    by_axis, notes = em_mainop.parse(rows + [extra], 2025)
+    assert "膳食营养补充剂" in [r.name for r in by_axis["product"]]
+    assert not any("补充剂" in n for n in notes)
+    assert any("其他(补充)" in n for n in notes)
