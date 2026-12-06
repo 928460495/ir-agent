@@ -343,3 +343,35 @@ def test_start_draft不带start_fatal_行为不变_仍跳过撰写者():
     w = Writer(["不该被调用"])
     res = RL.run(w, Judge({}), stage(), start_draft="甲。出货 77 万台。")
     assert w.prompts == [] and res.draft == "甲。出货 77 万台。"
+
+
+# ---- 点名范围：任一级别条目点名的句子都可改 ----
+def run_two_rounds(fatal_sents, reminder_sents, patches, draft="第一句。第二句。第三句。第四句。"):
+    def line(level, sents, tag):
+        return (f"补充：{level}　{tag}　句：" + ",".join(f"S{n}" for n in sents)
+                + "　建议：改一下")
+    extra = [line("致命", fatal_sents, "数字编造")]
+    if reminder_sents:
+        extra.append(line("提醒", reminder_sents, "表述含糊"))
+    w = Writer([draft, "\n".join(patches)])
+    return run_stage(w, Judge({}, extra=extra), rounds=2)
+
+
+def test_提醒级点名的句子可以改_不判补丁格式():
+    res = run_two_rounds([1], [3], ["改 S1：改后的第一句。", "改 S3：改后的第三句。"])
+    assert res.rounds[1].rejected == []
+    assert not any(v.subject == "补丁格式" for v in res.rounds[1].code)
+    assert "改后的第三句" in res.draft
+
+
+def test_未点名的句子仍拒绝():
+    res = run_two_rounds([1], [3], ["改 S2：改后的第二句。"])
+    assert any("S2 未被点名" in x for x in res.rounds[1].rejected)
+    assert "改后的第二句" not in res.draft
+
+
+def test_只有提醒没有致命_不进入第二轮():
+    j = Judge({}, extra=["补充：提醒　表述含糊　句：S3　建议：改一下"])
+    w = Writer(["第一句。第二句。第三句。"])
+    res = run_stage(w, j, rounds=3)
+    assert len(res.rounds) == 1 and len(w.prompts) == 1

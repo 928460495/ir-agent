@@ -3,8 +3,9 @@
 循环规则（测试逐条覆盖）：
 1. 第 1 轮：撰写者出全稿（`start_draft` 给出时跳过撰写者，直接进入代码核对 → 审核）。
 2. 第 2、3 轮：给撰写者的提示词 = 第 1 轮提示词 + `numbered(当前稿)` + 上一轮反馈（审核致命项
-   与代码致命项都带句号，另有提醒与待采集）。撰写者输出补丁；`named` = 上一轮所有致命项句号
-   之并，`allow_append` = 任一致命项 `new`。
+   与代码致命项都带句号，另有提醒与待采集）。撰写者输出补丁；`named` = 上一轮所有非「通过」
+   条目（任一级别、审核者与代码）句号之并，`allow_append` = 任一非通过条目 `new`。整稿重写与
+   格式重试仍只看致命项（`prev_fatal`）。
 3. 被拒的补丁与解析失败的补丁行，以 `Verdict(kind="代码", subject="补丁格式", level="致命",
    origin="code")` 并入本轮代码致命项，不额外调用模型。
 4. `read` 抛 `Unreadable`：本轮记为一轮，代码致命项写「无法读数：<原因>」，**不调用审核者**；
@@ -172,10 +173,12 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
             named: set = set()
             append = False
             if (n > 1 or first_seed) and not full:
-                for v in prev_fatal:
-                    named |= set(v.sentences)
-                    append = append or v.new
-                if not named and not append:
+                for v in prev_verdicts:      # 点名范围：上一轮所有非「通过」条目（审核者 + 代码）
+                    if v.level != "通过":
+                        named |= set(v.sentences)
+                        append = append or v.new
+                fatal_named = any(v.sentences or v.new for v in prev_fatal)
+                if not fatal_named:          # 整稿重写/格式重试只看致命项
                     if prev_fatal and all(v.subject == FORMAT for v in prev_fatal):
                         named, append = set(prev_named), prev_append   # 只是格式不对：重来一次
                     else:
