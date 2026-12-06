@@ -6,22 +6,27 @@ spec `2026-10-17-qualitative-judge-design.md`）。
 （600176）第一次调用：五力引了研报，连挂三次，战略分析整节空着。用户决定：
 三个模块都改由审核者审核，**沿用各模块的方法论**，只改审核标准。
 
-**流程照搬判断项环节**（`assume_review`）：撰写者交稿 → 代码只读、只核对，结果作为
-事实交给审核者 → 审核者按清单逐条作答（四级结论、致命必附建议、可附「补充」）→
-有致命带建议退回重写，最多 3 轮；仍不通过 / 答不全 → `ReviewStop`。各模块的读数、
-事实、清单、规则由模块自己给，这里只管循环。
+**流程走统一审核循环**（`review_loop`，spec 5.3、5.6a）：撰写者交稿 → 代码读数、核对
+出处与数字（致命项并入审核）→ 审核者按清单逐条作答（四级结论、致命必附建议与句号）→
+有致命带建议退回，第 2、3 轮撰写者只按句出补丁；三轮仍有致命 → 升级（亲改 → 第二审核者
+→ 争议记录），**不再停下**；审核者答不全 → `ReviewStop`。各模块的读数、事实、清单、
+规则由模块自己给，这里只管构造 `Stage`。
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import re
 
 from ir_agent import assume_review as AR
 from ir_agent import methodology_review as MR
+from ir_agent import review_loop as RL
+from ir_agent import review_prompts as RP
+from ir_agent import sentences as S
 from ir_agent.basis import Basis, InvalidBasis
-from ir_agent.methodology_review import ReviewIncomplete, ReviewResult
+from ir_agent.methodology_review import ReviewIncomplete, ReviewResult, Verdict
 
 ReviewStop = AR.ReviewStop
 Round = AR.Round
@@ -33,18 +38,24 @@ _QUOTE = re.compile(r"[「\"'“](.+?)[」\"'”]", re.DOTALL)
 _TITLE = re.compile(r"《([^》]{2,})》")
 _PARAPHRASE = re.compile(r"转述|综合")
 
-# 撰写者提示词里统一的依据写法（三个模块共用，用户决定 3）。
+# 撰写者提示词里统一的依据写法（三个模块共用，提示词稿 §1.3）。
 BASIS_RULES = """**依据的三种写法**（任选其一，写在每行最后一段）：
 - 账本占位符：`[[key@期间]]`（只能用资料里给出的）；
-- 原文引用：`「逐字原文」——出处`，年报、公告、研报、外部文档都可以；能逐字引就逐字引；
+- 原文引用：`「原文」——出处`，年报、公告、研报、外部文档都可以；能逐字就逐字，概括也可以，
+  但意思不能走样，数字必须照抄；
 - 转述/综合：`转述：综合 机构《文章标题》、机构《文章标题》`—— 写明采纳了哪几篇文章的
   观点，标题照资料里的写，由人复核。
 写「占比 / 比重」就给比例占位符，或同时给分子、分母两个占位符；不要只挂一个金额占位符。
-代码会核对引文能否在资料里找到、转述指明的文章是否在资料里，结果交给审核者看。"""
+代码会核对出处是否存在、数字能否在出处里找到，结果交给审核者看。
+区分事实与预测：机构的预测要写明是谁、何时的预测，不能写成既成事实。"""
 
-REVIEW_NOTE = """**你写的稿子由审核者逐项审核**（代码不做判定，只把读到的内容与依据核对
-结果交给审核者）。有致命项，会带着修改建议退回给你重写，最多 3 轮 —— 被退回时按
-建议改，并重新输出全部行。"""
+# 撰写提示词里的依据段 + 数字写法（三个模块的撰写提示词都用这一段）。
+WRITER_RULES = BASIS_RULES + "\n\n" + RP.NUMBER_RULES
+
+# 第 1 轮的审核说明：循环自己在第 2、3 轮附上完整的补丁说明（`RP.REVIEW_NOTE`），第 1 轮
+# 要的是全稿，所以只取它的前半（审核与句号的说明），不带「只输出改动」。
+REVIEW_NOTE = (RP.REVIEW_NOTE.split("**只改被点名的句子**")[0]
+               + "第 1 轮输出全稿；被退回后的第 2、3 轮，按退回时给的格式只输出补丁。\n")
 
 
 _LEVELS_TEXT = """**四级结论**（只能用这四个词）：
@@ -56,11 +67,11 @@ _LEVELS_TEXT = """**四级结论**（只能用这四个词）：
 
 def make_rules(subject: str, what_to_judge: str) -> str:
     """审核规则提示词：各模块只写「每类判什么」，其余三个模块共用（四级定义、依据、
-    账本外数字、作答格式、补充）。说明一律用「类别名：」，不写成 `- [类别]` —— 那会被
+    数字与算式、描述里的数字、作答格式、补充）。说明一律用「类别名：」，不写成 `- [类别]` —— 那会被
     当成要作答的条目（子项目二的教训）。"""
     return f"""你是研究总监，正在审核一份**{subject}**稿子能不能用。你不直接改写，而是逐项
 给结论、理由与修改建议 —— 有一项「致命」，撰写者就要按你的建议重写。代码不做判定：它
-只把读到的内容、依据核对结果、描述里的账本外数字作为事实交给你，要不要紧由你判断。
+只把读到的内容、出处与数字的核对结果作为事实交给你，要不要紧由你判断。
 
 {_LEVELS_TEXT}
 
@@ -70,26 +81,13 @@ def make_rules(subject: str, what_to_judge: str) -> str:
 **每类要判什么**（下面用「类别名：」说明，作答时才写成 [类别]）：
 {what_to_judge}
 
-**依据**：三种写法都合法 —— 账本占位符、原文引用（年报、公告、研报、外部文档）、写明
-采纳了哪几篇文章的转述。代码给了核对结果：引文找不到不等于捏造（可能是概括），转述指向
-的文章不在资料里要当心。来源分级（如财经媒体「仅作线索，不得作为依据」）由你判断。
+{RP.REVIEW_BASIS}
+{RP.REVIEW_NUMBERS}
+**描述里的数字**：描述会原样进入后续的辩论、简报与研报撰写，那里只允许占位符。描述里的
+数字即使出处对得上，也判提醒，建议改成占位符或不带数字的说法；出处找不到的，代码已判致命。
 
-**账本外数字**：描述会原样进入后两次调用（辩论、简报、研报撰写），那里的数字必须可
-溯源。代码列出了描述里的账本外数字 —— 撰写者指明了出处的判提醒（建议改成不带数字的
-说法或换成占位符）；没出处、又支撑了关键结论的判致命。
-
-**每条一行，格式严格如下**（结论、理由、建议之间用全角空格）：
-
-[类别] <条目>：<通过|提醒|致命|待采集>　<理由>　建议：<具体怎么改>
-
-**判为致命的条目必须写「建议：…」** —— 具体怎么改。提醒、待采集有建议也写上；通过
-不必写。条目名照上面清单原样抄，后面不要加别的内容。
-
-清单之外若发现问题，另起一行写：
-
-补充：<致命|提醒>　<问题>　建议：<怎么改>
-
-补充可以不写；补充判致命同样会退回重写。
+{RP.REVIEW_FORMAT}
+补充可以不写；补充判致命同样会退回修改。
 """
 
 
@@ -187,71 +185,121 @@ def dump(res: ReviewResult, *, passed: bool, corpus_fp: str = "") -> str:
                       ensure_ascii=False, indent=2)
 
 
-def review(judge, *, rules: str, kinds: tuple, expected: list, draft: str,
-           materials: str, facts: str, catalog: str = "", hay: str = "",
-           ledger=None, as_of=None) -> ReviewResult:
-    """审核者作答一次（漏答补答最多 2 次，不消耗撰写者轮数）。"""
-    items = "\n".join(f"- [{k}] {s}" for k, s in expected)
-    base = (f"{rules}\n**必须逐条作答的条目**\n{items}\n\n"
-            f"**撰写者交的稿子（原文）**\n{draft}\n\n"
-            f"**只给你的、代码核对出的事实**\n{facts}\n\n"
-            f"**账本事实目录**（可引用的占位符）\n{catalog or '（无）'}\n\n"
-            f"**撰写者看到的资料**\n{materials}\n")
-    prompt, last, attempts = base, "", []
-    for _ in range(JUDGE_TRIES):
-        raw = judge(prompt)
+def _fmt_refs(sentence: str, ledger, as_of) -> list[str]:
+    """本句占位符的渲染值（`citation.format_value`），取不到的跳过。"""
+    from ir_agent.citation import REF_RE, format_value
+    out = []
+    if ledger is None or as_of is None:
+        return out
+    for m in REF_RE.finditer(sentence):
         try:
-            verdicts = AR.parse(raw, expected, kinds=kinds)
-        except ReviewIncomplete as e:
-            last = str(e)
-            attempts.append((raw, last))
-            prompt = f"{base}\n---\n**上一次回答不完整**：{last}\n请补全后重新输出全部条目。\n"
+            out.append(format_value(ledger.get(m.group(2), m.group(3), as_of)))
+        except Exception:      # 账本里没有 / 未来函数：占位符本身的合法性不归这里管
             continue
-        attempts.append((raw, ""))
-        return ReviewResult(verdicts=MR.annotate_quotes(verdicts, hay=hay, ledger=ledger,
-                                                        as_of=as_of, draft=draft),
-                            attempts=attempts)
-    err = ReviewIncomplete(last)
-    err.attempts = attempts
-    raise err
+    return out
+
+
+def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of) -> list[Verdict]:
+    """逐句的代码致命项（spec 5.6、R3）：出处解析的问题 + 数字核对。
+
+    数字的来源 = 本句所引出处的原文 + 本句占位符的渲染值；**本句没有外部出处时来源为空**
+    （只挂占位符的句子里写字面数字，视为找不到）。每句每类最多一条，标题带句号，保证同轮
+    内唯一（升级时按标题追踪）。没有研究时点（`as_of` 为空）不核。"""
+    from ir_agent import numcheck, provenance
+    from ir_agent.citation import REF_RE
+
+    if as_of is None:
+        return []
+    out: list[Verdict] = []
+    for k, sent in enumerate(S.split(draft), 1):
+        r = provenance.resolve(sent.text, corpus, annual=annual, as_of=as_of)
+        if r.problems:
+            out.append(Verdict("代码", f"S{k} 出处", "致命", "；".join(r.problems),
+                               suggest="改引资料里确实存在、且不晚于研究时点的出处，或删去该引用",
+                               sentences=(k,), origin="code"))
+        if r.problems and not r.docs:
+            continue                   # 出处都没找到，数字没有可对的来源，别重复报
+        sources = ([getattr(d, "text", "") or "" for d in r.docs]
+                   + _fmt_refs(sent.text, ledger, as_of)) if r.docs else []
+        issues = numcheck.check(sent.text, sources, sentence_id=k)
+        if issues:
+            why = "；".join(f"{i.kind}：{i.detail}" for i in issues)
+            if r.docs:
+                hint = ""
+            elif provenance._BARE.search(sent.text):
+                hint = "（引文缺「——出处」，且逐字找不到：请补上「——出处」，或改成资料里的原话）"
+            elif REF_RE.search(sent.text):
+                hint = "（只挂占位符的句子不能写字面数字）"
+            else:
+                hint = "（本句没有外部出处）"
+            out.append(Verdict("代码", f"S{k} 数字核对", "致命", why + hint,
+                               suggest="数字照抄所引出处里的原数，或换成账本占位符 "
+                                       "[[key@期间]]，或删去这个数字；算式的操作数也要照抄",
+                               sentences=(k,), origin="code"))
+    return out
+
+
+def provenance_facts(draft: str, *, corpus, annual: str, as_of) -> list[str]:
+    """逐句告诉审核者引文是否逐字（spec 5.7）：逐字找到的标「逐字可核」，没找到的作为事实
+    交审核者判断转述是否忠实。没有外部出处的句子不列。"""
+    from ir_agent import provenance
+
+    if as_of is None:
+        return []
+    out = []
+    for k, sent in enumerate(S.split(draft), 1):
+        r = provenance.resolve(sent.text, corpus, annual=annual, as_of=as_of)
+        if not r.docs:
+            continue
+        title = "、".join(dict.fromkeys(getattr(d, "title", "") or "" for d in r.docs))
+        out.append(f"S{k} 引文逐字可核（{title}）" if r.verbatim
+                   else f"S{k} 引文非逐字（{title}）——请判断转述是否忠实")
+    return out
 
 
 def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
         checklist, kinds: tuple, rules: str, catalog: str = "", hay: str = "",
-        ledger=None, as_of=None, max_rounds: int = MAX_ROUNDS):
-    """撰写 → 代码读与核对（不驳回）→ 审核 → 汇总。返回 (view, ReviewResult, rounds)。
+        ledger=None, as_of=None, max_rounds: int = MAX_ROUNDS, corpus=None,
+        annual: str = "", judge2=None, start_draft: str | None = None):
+    """构造 `Stage`、走统一审核循环。返回 (view, ReviewResult, rounds, disputes)。
 
     `read(raw) -> view`（`view.read_notes` 是读数事实）；`facts(view) -> list[str]`；
-    `checklist(view) -> [(类别, 条目)]`。有致命即带建议退回重写，最多 `max_rounds` 轮；
-    仍不通过或审核者答不全 → `ReviewStop`（`last` 为最后一稿原文）。模型接口错误原样
-    抛出，由调用方按「接口问题」停下（用户决定 9）。
-    """
-    rounds: list = []
-    raw = ""
+    `checklist(view) -> [(类别, 条目)]`。致命项（审核者 + 代码）带建议与句号退回，第 2、3 轮
+    只出补丁；三轮仍有致命 → 升级并返回争议（不抛）；审核者答不全 → `ReviewStop`
+    （`last` 为最后一稿）。模型接口错误原样抛出。
+
+    返回的 `view` 另带：`.review`、`.rounds`（每轮一份拷贝，最后一轮的 `raw` 是定稿全文，
+    `full._qual_module` 用它落盘）、`.disputes`、`.loop`（完整 `LoopResult`）。"""
     if catalog:
         # 撰写者与审核者看同一份账本目录（中国巨石 2026-10-17 试跑：审核者以撰写者从没
         # 见过的 [[company.market_share]] 判致命，三轮都卡在这里）。
         prompt = (f"{prompt}\n\n**账本事实目录**（可引用的占位符 [[key@期间]]，与审核者"
                   f"看到的是同一份；用得上的就引用）\n{catalog}\n")
-    for n in range(1, max_rounds + 1):
-        raw = writer(prompt)
-        view = read(raw)
-        notes = list(getattr(view, "read_notes", []) or []) + list(facts(view))
-        ftxt = "\n".join(f"- {x}" for x in notes) or "（代码读数与核对没有发现问题）"
-        try:
-            res = review(judge, rules=rules, kinds=kinds, expected=checklist(view),
-                         draft=raw, materials=materials, facts=ftxt, catalog=catalog,
-                         hay=hay, ledger=ledger, as_of=as_of)
-        except ReviewIncomplete as e:
-            rounds.append(Round(n, raw, ftxt, incomplete=str(e),
-                                attempts=getattr(e, "attempts", [])))
-            raise ReviewStop(f"{name}审核未完成：审核者补答 {JUDGE_TRIES - 1} 次仍不全"
-                             f"（{str(e)[:120]}）", rounds, last=raw) from e
-        res.rounds = n
-        res.fingerprint = fingerprint(raw)
-        rounds.append(Round(n, raw, ftxt, review=res, attempts=res.attempts))
-        if not res.fatal():
-            return view, res, rounds
-        prompt = f"{prompt}\n\n---\n{MR._feedback(n, res)}\n"
-    raise ReviewStop(f"{name}审核 {max_rounds} 轮未通过（最后一轮致命 "
-                     f"{len(rounds[-1].review.fatal())} 条）", rounds, last=raw)
+    seen = {"draft": ""}
+
+    def _read(raw):
+        seen["draft"] = raw
+        # 补丁套用会给没有句末标点的行补「。」；模块的行格式（末段常是枚举值、占位符）
+        # 读数前去掉行尾的「。」。
+        return read(re.sub(r"。+[ \t]*$", "", raw, flags=re.M))
+
+    def _facts(view):
+        return list(facts(view)) + provenance_facts(
+            seen["draft"], corpus=corpus, annual=annual, as_of=as_of)
+
+    stage = RL.Stage(
+        name=name, prompt=prompt, read=_read, facts=_facts, checklist=checklist,
+        code_issues=lambda draft, view: code_issues_for(
+            draft, corpus=corpus, annual=annual, ledger=ledger, as_of=as_of),
+        rules=rules, kinds=kinds, materials=materials, catalog=catalog, hay=hay)
+    loop = RL.run(writer, judge, stage, max_rounds=max_rounds, judge2=judge2,
+                  ledger=ledger, as_of=as_of, start_draft=start_draft)
+    view, res = loop.view, loop.review
+    res.fingerprint = fingerprint(loop.draft)
+    rounds = list(loop.rounds)
+    # 供 full._qual_module：view.rounds[-1].raw 是定稿全文
+    view_rounds = (rounds[:-1] + [dataclasses.replace(rounds[-1], raw=loop.draft)]
+                   if rounds else [])
+    view.review, view.rounds = res, view_rounds
+    view.disputes, view.loop = list(loop.disputes), loop
+    return view, res, rounds, list(loop.disputes)

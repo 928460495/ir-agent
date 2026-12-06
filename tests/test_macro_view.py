@@ -210,19 +210,38 @@ def test_摘要安全无裸数字():
     assert audit_bare_numbers(v.summary()) == []
 
 
-def test_审核致命则带建议重写():
-    c = _Client(_out(), _out())
-    MV.assess(c, _corpus(), FactLedger(), AS_OF,
-              judge=Judge({("遗漏", "宏观因素"): "致命"}, {}))
-    assert len(c.prompts) == 2 and "上一轮审核驳回" in c.prompts[1]
-    assert "建议：" in c.prompts[1]
+def test_审核致命则带建议重写_第二轮只出补丁():
+    k = ("遗漏", "宏观因素")
+    patch = f"改 S3: 传导: 政策利率下调 | 居民收入预期改善→宴请场景恢复 | 中性 | 「{Q}」"
+    c = _Client(_out(), patch)
+    v, _ = MV.assess(c, _corpus(), FactLedger(), AS_OF,
+                     judge=Judge({k: "致命"}, {}, sentences={k: (3,)}))
+    assert len(c.prompts) == 2 and "上一轮审核结果" in c.prompts[1]
+    assert "建议：" in c.prompts[1] and "改 S12" in c.prompts[1]
+    assert "| 中性 |" in v.rounds[-1].raw and v.rounds[-1].raw.count("传导:") == 2
 
 
-def test_三轮审核不过则停下():
+def test_三轮仍致命_不抛_争议随结论带出():
+    k = ("取向", "政策取向")
+    patch = f"改 S1: 政策取向: 宽松 | 「{Q}」"
+    v, _ = MV.assess(_Client(_out(), patch, patch), _corpus(), FactLedger(), AS_OF,
+                     judge=Judge({"取向": "致命"}, sentences={"取向": (1,)}))
+    assert v.loop.escalated and [d.item for d in v.disputes] == [k[1]]
+    assert v.rounds[-1].raw == v.loop.draft
+
+
+def test_审核者答不全_抛ReviewStop():
     from ir_agent.qual_review import ReviewStop
-    with pytest.raises(ReviewStop, match="宏观定性审核 3 轮未通过"):
-        MV.assess(_Client(_out(), _out(), _out()), _corpus(), FactLedger(), AS_OF,
-                  judge=Judge({"取向": "致命"}))
+    with pytest.raises(ReviewStop, match="宏观定性审核未完成"):
+        MV.assess(_Client(_out()), _corpus(), FactLedger(), AS_OF,
+                  judge=Judge(skip={("取向", "政策取向")}))
+
+
+def test_撰写提示词按新规则写依据与数字():
+    c = _Client(_out())
+    MV.assess(c, _corpus(), FactLedger(), AS_OF, judge=Judge())
+    p = c.prompts[0]
+    assert "能逐字就逐字，概括也可以" in p and "数字的写法" in p
 
 
 def test_审核清单按方法论生成():

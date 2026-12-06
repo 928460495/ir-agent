@@ -335,14 +335,28 @@ def review_markdown(res: ReviewResult) -> list[str]:
     return lines
 
 
-def rounds_markdown(rounds: list[Round], *, title: str = "判断项审核",
+def rounds_markdown(rounds: list, *, title: str = "判断项审核",
                     author: str = "填写者") -> str:
-    """`assumptions_rounds.md`：每一轮的完整记录。"""
+    """`assumptions_rounds.md` 等：每一轮的完整记录。既渲染本模块的 `Round`，也渲染统一
+    审核循环的 `LoopRound`（有补丁、代码致命项、套补丁后的稿；没有 `facts` 字段）。"""
     lines = [f"# {title}：各轮记录", ""]
     for r in rounds:
         lines += [f"## 第 {r.n} 轮", "", f"### {author}原文", "", *MR._fenced(r.raw), ""]
-        if r.facts:
-            lines += ["### 代码事实（只是事实，不驳回）", "", r.facts, ""]
+        draft = getattr(r, "draft", None)
+        if draft is not None and draft != r.raw:
+            lines += ["### 本轮稿（套用补丁后）", "", *MR._fenced(draft), ""]
+        patches = getattr(r, "patches", None)
+        if patches:
+            lines += ["### 补丁", ""] + [f"- {p.op} {p.target}" for p in patches] + [""]
+        rejected = getattr(r, "rejected", None)
+        if rejected:
+            lines += ["### 被拒的补丁", ""] + [f"- {x}" for x in rejected] + [""]
+        facts = getattr(r, "facts", "")
+        if facts:
+            lines += ["### 代码事实（只是事实，不驳回）", "", facts, ""]
+        code = getattr(r, "code", None)
+        if code:
+            lines += ["### 代码核对出的致命项", ""] + [f"- {v.line()}" for v in code] + [""]
         if r.incomplete:
             lines += ["### 审核：未完成", "", r.incomplete, ""]
         if r.review:
@@ -352,7 +366,8 @@ def rounds_markdown(rounds: list[Round], *, title: str = "判断项审核",
                       f"通过 {c['通过']}）", ""]
             lines += [f"- {v.line()}" for v in r.review.verdicts]
             lines.append("")
-        for i, (raw, problem) in enumerate(r.attempts, 1):
+        for i, att in enumerate(r.attempts, 1):
+            raw, problem = att if isinstance(att, tuple) else (att, "")
             lines += [f"### 审核者原文（第 {i} 次作答）", "", *MR._fenced(raw), ""]
             if problem:
                 lines += [f"→ 不完整：{problem}", ""]

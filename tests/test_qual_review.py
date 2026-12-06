@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 
 import pytest
 
@@ -88,6 +89,7 @@ def _read(raw):
 
 
 def _run(writer, judge, **kw):
+    kw.setdefault("as_of", date(2026, 9, 7))
     return Q.run(writer, judge, name="战略分析", prompt="撰写提示词", materials="资料",
                  read=_read, facts=lambda v: ["描述里有账本外数字：91%"],
                  checklist=lambda v: [("五力", "现有竞争强度"), ("自洽", "三部分")],
@@ -106,36 +108,50 @@ class _Writer:
 
 class TestRun:
     def test_第一轮通过(self):
-        view, res, rounds = _run(_Writer("项: a"), Judge())
-        assert res.rounds == 1 and view.lines == ["项: a"] and res.fingerprint
+        view, res, rounds, disputes = _run(_Writer("项: a"), Judge())
+        assert res.rounds == 1 and view.lines == ["项: a"] and res.fingerprint is not None
+        assert disputes == [] and view.disputes == [] and view.loop.draft == "项: a"
 
-    def test_致命退回带建议_第二轮通过(self):
-        w = _Writer("项: a", "项: b")
-        view, res, rounds = _run(w, Judge({("五力", "现有竞争强度"): "致命"}, {}))
+    def test_致命退回带建议_第二轮只按句补丁_通过(self):
+        w = _Writer("项: a", "改 S1: 项: b")
+        view, res, rounds, _ = _run(w, Judge({("五力", "现有竞争强度"): "致命"}, {},
+                                             sentences={("五力", "现有竞争强度"): (1,)}))
         assert res.rounds == 2 and view.lines == ["项: b"]
         assert "建议：改五力现有竞争强度" in w.prompts[1]
+        assert "改 S12" in w.prompts[1], "第 2 轮起撰写者拿到补丁格式说明"
+
+    def test_视图保留_rounds_与_review_供full使用(self):
+        view, res, rounds, _ = _run(_Writer("项: a", "改 S1: 项: b"),
+                                    Judge({"五力": "致命"}, {}, sentences={"五力": (1,)}))
+        assert view.rounds[-1].raw == "项: b。", "full.py 用 view.rounds[-1].raw 落盘"
+        assert view.review is res and len(view.rounds) == 2 == len(rounds)
 
     def test_审核者看到读数事实_代码事实_账本目录(self):
         j = Judge()
         _run(_Writer("项: a\n坏行"), j)
         p = j.prompts[0]
         assert "一行没读进来：坏行" in p and "账本外数字：91%" in p and "账本目录" in p
-        assert "审核规则" in p and "资料" in p
+        assert "审核规则" in p and "资料" in p and "[S1]" in p
 
-    def test_三轮不过停下_带最后一稿(self):
-        with pytest.raises(Q.ReviewStop, match="战略分析审核 3 轮未通过.*致命 1 条") as e:
-            _run(_Writer("项: a", "项: b", "项: c"), Judge({"自洽": "致命"}))
-        assert e.value.last == "项: c" and len(e.value.rounds) == 3
+    def test_三轮仍致命_继续并返回争议_不抛ReviewStop(self):
+        j = Judge({"自洽": "致命"}, sentences={"自洽": (1,)})
+        view, res, rounds, disputes = _run(
+            _Writer("项: a", "改 S1: 项: b", "改 S1: 项: c"), j)
+        assert len(rounds) == 3 and view.loop.escalated
+        assert [d.item for d in disputes] == ["三部分"] and view.disputes == disputes
+        assert "项: c" in view.loop.draft and view.rounds[-1].raw == view.loop.draft
 
-    def test_审核者答不全停下(self):
-        with pytest.raises(Q.ReviewStop, match="战略分析审核未完成"):
+    def test_审核者答不全_仍抛ReviewStop(self):
+        with pytest.raises(Q.ReviewStop, match="战略分析审核未完成") as e:
             _run(_Writer("项: a"), Judge(skip={("自洽", "三部分")}))
+        assert e.value.last == "项: a" and e.value.rounds[-1].incomplete
 
     def test_撰写者与审核者看到同一份账本事实目录(self):
         """中国巨石 2026-10-17 试跑：审核者有完整账本目录、撰写者只有五力锚点，审核者以
         「明明有 [[company.market_share]] 却说无数据」判致命 —— 撰写者从没见过它。"""
-        w = _Writer("项: a", "项: b")
-        _run(w, Judge({("五力", "现有竞争强度"): "致命"}, {}))
+        w = _Writer("项: a", "改 S1: 项: b")
+        _run(w, Judge({("五力", "现有竞争强度"): "致命"}, {},
+                      sentences={("五力", "现有竞争强度"): (1,)}))
         assert all("账本目录" in p and "[[key@期间]]" in p for p in w.prompts)
 
     def test_补答不消耗撰写者轮数(self):
@@ -144,9 +160,19 @@ class TestRun:
                 self.skip = {("自洽", "三部分")} if not self.prompts else set()
                 return super().__call__(prompt)
         w, j = _Writer("项: a"), Once()
-        _, res, rounds = _run(w, j)
+        _, res, rounds, _ = _run(w, j)
         assert len(j.prompts) == 2 and len(w.prompts) == 1 and res.rounds == 1
         assert "上一次回答不完整" in j.prompts[1] and len(rounds) == 1
+
+    def test_代码致命并入_带出处_数字写错被退回(self):
+        """R3 端到端：只挂占位符的句子写了字面数字 → 代码致命，来源 code，带句号退回。"""
+        w = _Writer("项: 增长 15% [[g@2025FY]]", "改 S1: 项: 增长 [[g@2025FY]]")
+        view, res, rounds, _ = _run(w, Judge(), ledger=_ledger())
+        assert res.rounds == 2 and view.lines == ["项: 增长 [[g@2025FY]]"]
+        first = rounds[0].code
+        assert [(v.kind, v.level, v.origin, v.subject) for v in first] == [
+            ("代码", "致命", "code", "S1 数字核对")]
+        assert "S1" in w.prompts[1] and "数字核对" in w.prompts[1]
 
 
 def test_指纹不计空白_语料库指纹按文档集合():
@@ -162,8 +188,29 @@ def test_指纹不计空白_语料库指纹按文档集合():
 def test_规则共用段_四级定义_依据_账本外数字_格式():
     r = Q.make_rules("战略分析", "- 五力：……")
     for s in ("通过", "提醒", "致命", "待采集", "逻辑完全无法支撑结论", "转述",
-              "账本外数字", "建议：", "补充：", "- 五力：……"):
+              "描述里的数字", "建议：", "补充：", "- 五力：……",
+              "句：S3,S7", "代码不核单位", "逐字可核"):
         assert s in r, s
+    assert "隔离墙" not in r, "隔离墙属于子项目 B，不在共用审核规则里"
+
+
+def test_补丁补上的句号不进模块读数():
+    """补丁套用会给没有句末标点的句子补「。」；模块的行格式（末段是枚举值或占位符）读数前
+    要先去掉行尾的「。」。"""
+    seen = []
+    Q.run(_Writer("项: a", "改 S1: 项: b"), Judge({"五力": "致命"}, {}, sentences={"五力": (1,)}),
+          name="x", prompt="p", materials="m", read=lambda raw: seen.append(raw) or _read(raw),
+          facts=lambda v: [], checklist=lambda v: [("五力", "现有竞争强度")],
+          kinds=("五力",), rules="r", as_of=AS_OF)
+    assert seen == ["项: a", "项: b"]
+
+
+def test_审核规则含句号格式与数字段():
+    from ir_agent import review_prompts as RP
+    r = Q.make_rules("战略分析", "- 五力：……")
+    assert RP.REVIEW_FORMAT in r and RP.REVIEW_NUMBERS in r and RP.REVIEW_BASIS in r
+    assert "句：S3,S7" in r and "代码不核单位" in r
+    assert "**账本外数字**" not in r and "代码给了核对结果：引文找不到不等于捏造" not in r
 
 
 def test_审核遗留附在摘要末尾_只列提醒与待采集():
@@ -173,3 +220,168 @@ def test_审核遗留附在摘要末尾_只列提醒与待采集():
     tail = Q.review_tail(res)
     assert tail[0].startswith("  审核遗留") and "建议：补依据" in tail[1] and len(tail) == 2
     assert Q.review_tail(None) == []
+
+
+# ── 代码致命项（spec 5.6、R3）──────────────────────────────────────
+
+from decimal import Decimal  # noqa: E402
+
+from ir_agent.ledger import Fact, FactLedger, Method  # noqa: E402
+
+AS_OF = date(2026, 9, 7)
+
+
+def _ledger():
+    led = FactLedger()
+    led.put(Fact(key="g", value=Decimal("0.15"), unit="ratio", period="2025FY",
+                 as_of=date(2026, 1, 1), source_id="t", method=Method.COMPUTED))
+    return led
+
+
+class _D:
+    def __init__(self, title, text, doc_id="d", published=None, url=""):
+        self.title, self.text, self.doc_id = title, text, doc_id
+        self.published, self.url = published, url
+
+
+class _C:
+    def __init__(self, *docs):
+        self.docs = list(docs)
+
+    def find(self, quote):
+        return next((d for d in self.docs if quote in d.text), None)
+
+
+RPT = _D("东莞证券：玻纤行业深度报告", "2025年行业产能增长 12.5%，集中度提升。", "r1")
+CORP = _C(RPT)
+
+
+def _issues(draft, **kw):
+    kw.setdefault("corpus", CORP)
+    kw.setdefault("annual", "")
+    kw.setdefault("ledger", _ledger())
+    kw.setdefault("as_of", AS_OF)
+    return Q.code_issues_for(draft, **kw)
+
+
+def test_只挂占位符的句子里写字面数字_视为找不到():    # R3
+    out = _issues("护城河: 增长达到 15% | [[g@2025FY]]")
+    assert len(out) == 1
+    v = out[0]
+    assert (v.kind, v.level, v.origin, v.subject) == ("代码", "致命", "code", "S1 数字核对")
+    assert "15" in v.why and v.sentences == (1,) and v.suggest
+
+
+def test_只挂占位符的句子_没有字面数字_通过():
+    assert _issues("护城河: 增长较快 | [[g@2025FY]]") == []
+
+
+def test_外部出处找得到的数字通过_找不到的成为代码致命():
+    ok = "「产能增长 12.5%」——东莞证券《玻纤行业深度报告》"
+    assert _issues(ok) == []
+    bad = "「产能增长 13.5%」——东莞证券《玻纤行业深度报告》"
+    out = _issues(bad)
+    assert [(v.subject, v.level, v.origin) for v in out] == [("S1 数字核对", "致命", "code")]
+    assert "13.5" in out[0].why
+
+
+def test_外部出处加占位符渲染值_都算来源():
+    """有外部出处的句子：来源 = 出处原文 + 本句占位符的渲染值（15.00%）。"""
+    d = "「产能增长 12.5%」——东莞证券《玻纤行业深度报告》 对照 [[g@2025FY]] 的 15.00%"
+    assert _issues(d) == []
+
+
+def test_出处不存在成为代码致命_附最接近标题():
+    out = _issues("「某个不存在的说法」——东莞证券《玻纤行业深度研究报告》")
+    assert len(out) == 1 and out[0].subject == "S1 出处" and out[0].origin == "code"
+    assert out[0].level == "致命" and "出处不存在" in out[0].why
+    assert "最接近：东莞证券：玻纤行业深度报告" in out[0].why
+    assert out[0].sentences == (1,)
+
+
+def test_每句的代码致命项标题带句号_同轮内唯一():
+    out = _issues("a: 15% [[g@2025FY]]\nb: 20% [[g@2025FY]]")
+    assert [v.subject for v in out] == ["S1 数字核对", "S2 数字核对"]
+
+
+def test_出处晚于研究时点成为代码致命():
+    late = _D("东莞证券：玻纤行业深度报告", "增长", "r2", published=date(2026, 10, 1))
+    out = _issues("「增长」——东莞证券《玻纤行业深度报告》", corpus=_C(late))
+    assert out and "出处晚于研究时点" in out[0].why
+
+
+def test_没有研究时点则不核():
+    assert _issues("a: 15%", as_of=None) == []
+
+
+class TestProvenanceFacts:
+    def test_逐字可核与非逐字(self):
+        d = ("「产能增长 12.5%」——东莞证券《玻纤行业深度报告》\n"
+             "「产能大幅扩张」——东莞证券《玻纤行业深度报告》")
+        out = Q.provenance_facts(d, corpus=CORP, annual="", as_of=AS_OF)
+        assert out == ["S1 引文逐字可核（东莞证券：玻纤行业深度报告）",
+                       "S2 引文非逐字（东莞证券：玻纤行业深度报告）——请判断转述是否忠实"]
+
+    def test_没有出处的句子不列(self):
+        assert Q.provenance_facts("a: 无引文 [[g@2025FY]]", corpus=CORP, annual="",
+                                  as_of=AS_OF) == []
+
+    def test_审核者拿到逐字事实(self):
+        j = Judge()
+        Q.run(_Writer("「产能增长 12.5%」——东莞证券《玻纤行业深度报告》"), j,
+              name="x", prompt="p", materials="m", read=_read, facts=lambda v: [],
+              checklist=lambda v: [("自洽", "三部分")], kinds=("自洽",), rules="r",
+              corpus=CORP, as_of=AS_OF)
+        assert "S1 引文逐字可核（东莞证券：玻纤行业深度报告）" in j.prompts[0]
+
+
+def test_rounds_markdown渲染循环的轮记录():
+    from ir_agent import assume_review as AR
+    view, res, rounds, _ = _run(_Writer("项: a", "改 S1: 项: b"),
+                                Judge({"五力": "致命"}, {}, sentences={"五力": (1,)}))
+    md = AR.rounds_markdown(rounds, title="战略分析审核", author="撰写者")
+    assert "# 战略分析审核：各轮记录" in md and "## 第 2 轮" in md
+    assert "改 S1: 项: b" in md and "项: a" in md
+    assert "审核：驳回" in md and "审核：通过" in md
+    assert "建议：改五力现有竞争强度" in md
+    md2 = AR.rounds_markdown(view.rounds, title="t", author="撰写者")
+    assert "## 第 2 轮" in md2
+
+
+def test_ReviewStop带轮记录可渲染():
+    from ir_agent import assume_review as AR
+    with pytest.raises(Q.ReviewStop) as e:
+        _run(_Writer("项: a"), Judge(skip={("自洽", "三部分")}))
+    md = AR.rounds_markdown(e.value.rounds, title="战略分析审核", author="撰写者")
+    assert "审核：未完成" in md and "项: a" in md
+
+
+class TestCitationForms:
+    """转述、无出处的裸引文：能在资料里找到的数字，不得被判成找不到。"""
+    DOCS = _C(_D("甲证券：白酒行业深度", "2025年规模以上白酒企业营业收入7803亿元。", "p1"))
+
+    def test_转述行的数字在被引文章里_无致命(self):
+        d = "行业规模: 营业收入 | 7803 | 亿元 | 2025FY | 转述：综合 甲证券《白酒行业深度》"
+        assert _issues(d, corpus=self.DOCS) == []
+
+    def test_裸引文逐字在资料里_无致命(self):
+        assert _issues("行业规模: 7803 | 「营业收入7803亿元」", corpus=self.DOCS) == []
+
+    def test_转述标题不存在_出处不存在(self):
+        out = _issues("规模 | 转述：综合 甲证券《白酒行业深度研究》 7803", corpus=self.DOCS)
+        assert [v.subject for v in out] == ["S1 出处"] and "出处不存在" in out[0].why
+
+    def test_提示_没有任何引用(self):
+        out = _issues("增长 15%", corpus=self.DOCS)
+        assert "本句没有外部出处" in out[0].why
+        assert "引文缺" not in out[0].why and "只挂占位符" not in out[0].why
+
+    def test_提示_引文缺出处且逐字找不到(self):
+        out = _issues("规模 | 「营业收入9999亿元」", corpus=self.DOCS)
+        assert "引文缺「——出处」，且逐字找不到" in out[0].why
+        assert "本句没有外部出处" not in out[0].why
+
+    def test_提示_只挂占位符(self):
+        out = _issues("增长 15% [[g@2025FY]]", corpus=self.DOCS)
+        assert "只挂占位符的句子不能写字面数字" in out[0].why
+        assert "本句没有外部出处" not in out[0].why

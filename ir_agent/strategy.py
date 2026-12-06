@@ -13,7 +13,7 @@ Bear/Base/Bull 三情景才有定性依据，而不是把基准参数上下调�
 **定性判断不假装成事实。** 护城河类型、五力强度本质上是判断，账本里
 不可能有对应条目。它们的正当出口是项目已有的 Basis 机制:
 
-  · REPORT —— 引年报原文（必须逐字出现在抽取的章节里）
+  · REPORT —— 引年报原文（能逐字就逐字，概括也可以，数字照抄；代码只核出处存在、数字能找到）
   · FACT   —— 引账本事实（如集中度、毛利率分位）
 
 **其中三力可以部分量化**，用已有事实交叉印证模型的定性判断 ——
@@ -184,7 +184,7 @@ class StrategyView:
 
 class StrategyFailed(Exception):
     """战略分析无从进行（没有任何定性证据等）。**内容是否成立不再由代码驳回**
-    （子项目四，spec 2026-10-17）：交给审核者，审核不过抛 `qual_review.ReviewStop`。"""
+    （子项目四，spec 2026-10-17）：交给审核者（统一审核循环），审核者答不全抛 `qual_review.ReviewStop`。"""
 
 
 # ── 重大公告 ──────────────────────────────────────────────────
@@ -273,7 +273,7 @@ def anchors(ledger: FactLedger, period: str, as_of: date,
 
 
 def annual_text(sections) -> str:
-    """年报摘录的纯文本，用于 REPORT 引文的逐字核验。
+    """年报摘录的纯文本：「——年报」出处解析与数字核对的来源（逐字与否只作事实给审核者）。
 
     **必须与外部资料分开。** 若把研报正文也拼进这段，模型引研报的话会被
     判为「年报原文」通过核验 —— 引文是真的，出处是假的，比引文造假更难
@@ -289,7 +289,7 @@ def for_prompt(ledger: FactLedger, period: str, as_of: date,
     """给模型的战略分析口径: 年报摘录 + 外部资料 + 可用的量化锚点。
 
     定性证据有两个来源，且**都必须是代码实际取回的**: 年报摘录与外部
-    语料库。模型的引文必须逐字出自其中之一，否则核验通不过。摘录本身含
+    语料库。模型的引文出处必须是其中之一（出处不存在、晚于研究时点是代码致命项；逐字与否只作事实交审核者）。摘录本身含
     大量数字（原文），但它们不进正文引用，只作判断的素材，因此不受
     占位符契约约束。
 
@@ -555,23 +555,24 @@ RULES = Q.make_rules("战略分析", """\
 def assess(client, ledger: FactLedger, period: str, as_of: date,
            sections, spot: str | None = None, *, judge, catalog: str = "",
            corpus=None, max_rounds: int = Q.MAX_ROUNDS) -> tuple[StrategyView, str]:
-    """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核不过抛
-    `qual_review.ReviewStop`，模型接口错误原样抛出。"""
+    """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核者答不全抛
+    `qual_review.ReviewStop`；三轮仍有致命项不抛，争议在 `view.disputes`；模型接口错误原样抛出。"""
     evidence = for_prompt(ledger, period, as_of, sections, spot, corpus)
     annual = annual_text(sections)
     prompt = PROMPT.format(drivers="、".join(MAPPABLE_DRIVERS),
                            forces="|".join(f.value for f in Force),
-                           evidence=evidence, events=events_block(corpus), basis_rules=Q.BASIS_RULES,
+                           evidence=evidence, events=events_block(corpus), basis_rules=Q.WRITER_RULES,
                            review_note=Q.REVIEW_NOTE)
     block = events_block(corpus)
     materials = evidence + ("\n\n" + block if block else "")      # 审核者看得到同一批公告正文
-    view, res, rounds = Q.run(
+    view, res, rounds, disputes = Q.run(
         client, judge, name="战略分析", prompt=prompt, materials=materials,
         read=lambda raw: parse(raw, corpus),
         facts=lambda v: facts(v, ledger, annual, as_of, corpus),
         checklist=checklist, kinds=KINDS, rules=RULES, catalog=catalog,
-        hay=materials, ledger=ledger, as_of=as_of, max_rounds=max_rounds)
+        hay=materials, ledger=ledger, as_of=as_of, max_rounds=max_rounds,
+        corpus=corpus, annual=annual)
     view.unquantified = [f for f in Force
                          if f not in anchors(ledger, period, as_of, spot)]
-    view.review, view.rounds = res, rounds
+    # view.review / .rounds / .disputes / .loop 由 Q.run 挂上（full._qual_module 读 rounds[-1].raw）
     return view, evidence

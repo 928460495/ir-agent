@@ -63,3 +63,24 @@ def test_本期年报与10K裸词仍可用():
 def test_未知URL不退回逐字反查():
     r = P.resolve("「库存下降」——https://x.com/zzz", C(A), as_of=AS_OF)
     assert r.docs == [] and r.problems[0].startswith("出处不存在：") and "https://x.com/zzz" in r.problems[0]
+
+
+def test_裸引文无出处_逐字反查找到():
+    r = P.resolve("规模 | 「库存下降」", C(A), as_of=AS_OF)
+    assert r.docs == [A] and r.verbatim and r.problems == []
+
+def test_裸引文无出处_找不到_无文档也无问题():
+    r = P.resolve("规模 | 「完全没有的话」", C(A), as_of=AS_OF)
+    assert r.docs == [] and r.problems == [] and not r.verbatim
+
+def test_转述按标题解析_不算逐字():
+    r = P.resolve("规模 | 转述：综合 国信证券《建材月报》", C(A), as_of=AS_OF)
+    assert r.docs == [A] and not r.verbatim and r.problems == []
+
+def test_转述标题不存在_出处不存在附最接近():
+    r = P.resolve("规模 | 转述：综合 国信证券《建材周报》", C(A), as_of=AS_OF)
+    assert r.docs == [] and r.problems[0].startswith("出处不存在：") and "建材月报" in r.problems[0]
+
+def test_转述的文章晚于研究时点():
+    r = P.resolve("转述：综合 《晚到的文章》", C(B), as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处晚于研究时点：")

@@ -17,6 +17,8 @@ from ir_agent.sources.external import norm
 _CITE = re.compile(r"「([^「」]+)」\s*(?:——|—|--)\s*([^「」\n。；;]*)")
 _URL = re.compile(r"https?://[^\s，。；、）)」》\"'<>]+")
 _TITLE = re.compile(r"《([^《》]+)》")
+_BARE = re.compile(r"「([^「」]+)」(?!\s*(?:——|—|--))")
+_PARAPHRASE = re.compile(r"转述|综合")
 _ANNUAL = re.compile(r"(?:本期|公司)?(?:年报|10-?K)", re.I)
 
 
@@ -84,10 +86,47 @@ def _resolve_one(quote: str, source: str, corpus, annual: str, as_of: date):
     return doc, verbatim, []
 
 
+def _no_cite(sentence: str, corpus, as_of: date, out: Resolved) -> None:
+    """没有「…」——出处 时：转述行按《标题》解析（不算逐字）；裸引文走逐字反查
+    （spec 5.7 第 4 步），找不到不报问题 —— 没有声称过出处。"""
+    outside = _BARE.sub("", sentence)
+    if _PARAPHRASE.search(outside):
+        for t in _TITLE.findall(outside):
+            doc = _by_title(t, corpus)
+            if doc is None:
+                msg = f"出处不存在：《{t}》"
+                written = re.search(rf"([^\s、，,；;]*)《{re.escape(t)}》", outside)
+                near = ((_qr._nearest(written.group(0), corpus) if written else "")
+                        or _qr._nearest(t, corpus))
+                out.problems.append(msg + (f"（最接近：{near}）" if near else ""))
+                continue
+            out.docs.append(doc)
+            pub = getattr(doc, "published", None)
+            if pub is not None and pub > as_of:
+                out.problems.append(f"出处晚于研究时点：{doc.title}（{pub}，研究时点 {as_of}）")
+        return
+    find = getattr(corpus, "find", None)
+    flags = []
+    for quote in _BARE.findall(sentence):
+        doc = find(quote) if find else None
+        if doc is None:
+            flags.append(False)
+            continue
+        out.docs.append(doc)
+        pub = getattr(doc, "published", None)
+        if pub is not None and pub > as_of:
+            out.problems.append(f"出处晚于研究时点：{doc.title}（{pub}，研究时点 {as_of}）")
+            flags.append(False)
+        else:
+            flags.append(True)
+    out.verbatim = bool(flags) and all(flags)
+
+
 def resolve(sentence: str, corpus, *, annual: str = "", as_of: date) -> Resolved:
     out = Resolved()
     cites = _CITE.findall(sentence or "")
     if not cites:
+        _no_cite(sentence or "", corpus, as_of, out)
         for u in _URL.findall(sentence or ""):
             doc = _by_url(u, corpus)
             if doc is None:

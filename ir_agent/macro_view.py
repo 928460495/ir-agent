@@ -38,7 +38,7 @@ from ir_agent import qual_review as Q
 
 class MacroViewFailed(Exception):
     """宏观定性没有可用资料等无从进行的情形。**内容是否成立不再由代码驳回**
-    （子项目四，spec 2026-10-17）：交给审核者，审核不过抛 `qual_review.ReviewStop`。"""
+    （子项目四，spec 2026-10-17）：交给审核者（统一审核循环），审核者答不全抛 `qual_review.ReviewStop`。"""
 
 
 class Stance(str, Enum):
@@ -502,21 +502,22 @@ def for_prompt(corpus, macro_prompt: str = "") -> str:
 def assess(client, corpus, ledger: FactLedger, as_of: date,
            macro_prompt: str = "", *, judge, catalog: str = "",
            max_rounds: int = Q.MAX_ROUNDS, sensitivity: str = "", industry: str = ""):
-    """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核不过抛
-    `qual_review.ReviewStop`，模型接口错误原样抛出。"""
+    """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核者答不全抛
+    `qual_review.ReviewStop`；三轮仍有致命项不抛，争议在 `view.disputes`；模型接口错误原样抛出。"""
     evidence = for_prompt(corpus, macro_prompt)
     if industry:
         evidence = industry + "\n\n" + evidence           # 审核者看到与撰写者相同的行业资料
     if sensitivity:
         evidence = sensitivity + "\n\n" + evidence        # 审核者看到与撰写者相同的敏感度段
-    prompt = PROMPT.format(evidence=evidence, basis_rules=Q.BASIS_RULES,
+    prompt = PROMPT.format(evidence=evidence, basis_rules=Q.WRITER_RULES,
                            review_note=Q.REVIEW_NOTE, sensitivity="")
-    view, res, rounds = Q.run(
+    view, res, rounds, disputes = Q.run(
         client, judge, name="宏观定性", prompt=prompt, materials=evidence,
         read=lambda raw: parse(raw, corpus),
         facts=lambda v: facts(v, ledger, as_of, corpus),
         checklist=checklist, kinds=KINDS, rules=RULES, catalog=catalog,
-        hay=evidence, ledger=ledger, as_of=as_of, max_rounds=max_rounds)
+        hay=evidence, ledger=ledger, as_of=as_of, max_rounds=max_rounds,
+        corpus=corpus)
     view.conflicts = cross_check(view, ledger, as_of)
-    view.review, view.rounds = res, rounds
+    # view.review / .rounds / .disputes / .loop 由 Q.run 挂上（full._qual_module 读 rounds[-1].raw）
     return view, evidence

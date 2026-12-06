@@ -210,18 +210,38 @@ def test_无年报摘录时引文不再记核验不过():
 
 # ── 端到端 ───────────────────────────────────────────────────
 
-def test_审核致命则带建议重写():
-    c = _Client(_out(), _out())
-    strategy.assess(c, _led(), P, AS_OF, _sections(),
-                    judge=Judge({("自洽", "护城河、五力与不确定性"): "致命"}, {}))
-    assert len(c.prompts) == 2 and "上一轮审核驳回" in c.prompts[1]
+def test_审核致命则带建议重写_第二轮只出补丁():
+    k = ("自洽", "护城河、五力与不确定性")
+    c = _Client(_out(), f"改 S1: 护城河: 无形资产 | 窄 | 「{QUOTE}」")
+    v, _ = strategy.assess(c, _led(), P, AS_OF, _sections(),
+                           judge=Judge({k: "致命"}, {}, sentences={k: (1,)}))
+    assert len(c.prompts) == 2 and "上一轮审核结果" in c.prompts[1]
+    assert "改 S12" in c.prompts[1] and v.moats[0].strength == "窄"
+    assert v.rounds[-1].raw.splitlines()[0].startswith("护城河: 无形资产 | 窄")
 
 
-def test_三轮审核不过则停下():
+def test_三轮仍致命_不抛_争议随结论带出():
+    k = ("自洽", "护城河、五力与不确定性")
+    patch = f"改 S1: 护城河: 无形资产 | 窄 | 「{QUOTE}」"
+    v, _ = strategy.assess(_Client(_out(), patch, patch), _led(), P, AS_OF, _sections(),
+                           judge=Judge({k: "致命"}, sentences={k: (1,)}))
+    assert v.loop.escalated and [d.item for d in v.disputes] == [k[1]]
+    assert v.rounds[-1].raw == v.loop.draft
+
+
+def test_审核者答不全_抛ReviewStop():
     from ir_agent.qual_review import ReviewStop
-    with pytest.raises(ReviewStop, match="战略分析审核 3 轮未通过"):
-        strategy.assess(_Client(_out(), _out(), _out()), _led(), P, AS_OF, _sections(),
-                        judge=Judge({"五力": "致命"}))
+    with pytest.raises(ReviewStop, match="战略分析审核未完成"):
+        strategy.assess(_Client(_out()), _led(), P, AS_OF, _sections(),
+                        judge=Judge(skip={("自洽", "护城河、五力与不确定性")}))
+
+
+def test_撰写提示词按新规则写依据与数字():
+    c = _Client(_out())
+    strategy.assess(c, _led(), P, AS_OF, _sections(), judge=Judge())
+    p = c.prompts[0]
+    assert "能逐字就逐字，概括也可以" in p and "数字的写法" in p
+    assert "必须逐字出自" not in p
 
 
 def test_审核清单按方法论生成():
