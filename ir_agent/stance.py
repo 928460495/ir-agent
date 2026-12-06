@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
+from ir_agent import review_prompts as RP
 from ir_agent.basis import Basis
 
 SIDES = ("多方", "空方")
@@ -42,6 +43,12 @@ class Evidence:
     # 引文出自哪里（`Document.cite()` 或「年报原文」）。核验通过时记下，
     # 门② 的人据此点开原文 —— 「核验通过」本身不告诉人该去哪看。
     source: str = ""
+    # 引文在出处里**逐字**找到（`provenance.resolve` 的 `verbatim`）。spec 5.7：不要求逐字，
+    # 但逐字可核的要标出来 —— 门② 的人据此区分「原话」与「转述」，转述的忠实度更需要看一眼。
+    verbatim: bool = False
+    # 依据段的原文（`parse_evidence` 记下）。`annotate` 据此交 `provenance.resolve` 解出处 ——
+    # `Basis` 只留了引文，丢了「——出处」。
+    basis_raw: str = ""
 
 
 @dataclass(frozen=True)
@@ -80,8 +87,8 @@ def _num(tok: str, what: str, raw: str) -> Decimal | None:
 
 
 # 「发布者《标题》（日期，分级）」——**这正是我们在提示词里展示文档的格式**
-# （`Document.cite()`）。模型照抄它当依据，说明它确实读过那篇文档，只是没给
-# 逐字原文。生益科技 2026-10-13 试跑：一条证据写成这样，整场辩论② 作废。
+# （`Document.cite()`）。模型照抄它当依据，说明它确实读过那篇文档 —— 按 spec 5.7
+# 这是合法的转述出处（不要求逐字）。生益科技 2026-10-13 试跑：一条证据写成这样，整场辩论② 作废。
 _CITE = re.compile(r"《([^》]{2,})》")
 
 
@@ -90,9 +97,10 @@ def _cited_doc(basis_raw: str, corpus):
     m = _CITE.search(basis_raw or "")
     if not m or corpus is None:
         return None
-    title = m.group(1).strip()
-    return next((d for d in getattr(corpus, "docs", None) or []
-                 if (getattr(d, "title", "") or "").strip() == title), None)
+    from ir_agent import provenance
+
+    # spec 5.7 第 2 步：与出处解析同一套标题匹配（去标点与「关于」「的」后包含即认）
+    return provenance._by_title(m.group(1).strip(), corpus)
 
 
 def parse_evidence(raw: str, *, corpus=None,
@@ -135,16 +143,26 @@ def parse_evidence(raw: str, *, corpus=None,
         if prob:
             doc = _cited_doc(basis_raw, corpus)
             if doc is not None:
-                note = (f"引了文档《{doc.title}》但没给逐字原文 —— 文档确实在"
-                        "语料库里，论点是否出自它需人工点开核对")
+                # spec 5.7（U12）：转述一篇确实存在的文档不再因「没给逐字原文」而标注；
+                # 出处是否晚于研究时点、数字找不找得到，留给 `annotate`（那里才有 as_of）
+                note = ""
                 src = doc.cite()
+            elif corpus is not None and _CITE.search(basis_raw or ""):
+                from ir_agent import qual_review as _qr
+
+                title = _CITE.search(basis_raw).group(1).strip()
+                near = _qr._nearest(title, corpus)
+                note = f"出处不存在：《{title}》" + (f"（最接近：{near}）" if near else "")
+                src = ""
             else:
                 note = f"缺少可核验的依据：{basis_raw[:60] or '（空）'}"
                 src = ""
             out.append(Evidence(side=side, subject=subject, claim=claim,
-                                bases=[], unverified=note, source=src))
+                                bases=[], unverified=note, source=src,
+                                basis_raw=basis_raw))
             continue
-        out.append(Evidence(side=side, subject=subject, claim=claim, bases=bases))
+        out.append(Evidence(side=side, subject=subject, claim=claim, bases=bases,
+                            basis_raw=basis_raw))
     if not out:
         raise StanceFailed("一条可用证据都没有解析出来。", raw=raw)
     return out
@@ -203,6 +221,10 @@ class StanceResult:
                  f"平衡点 {len(self.balances)} 项"]
         if self.manual:
             lines.append(f"  ⚠ 本轮多空输入由 {self.manual} **人工补写**")
+        verbatim = [e for e in self.evidence if e.verbatim]
+        if verbatim:
+            lines.append(f"  · {len(verbatim)} 条证据引文逐字可核（其余为转述或账本占位符，"
+                         "转述是否忠实需人工看一眼）")
         if self.unverified:
             lines.append(f"  ⚠ {len(self.unverified)} 条证据代码核验不过"
                          "（已标注，未阻断，需人工复核）")
@@ -212,6 +234,8 @@ class StanceResult:
             else:
                 lines.append(f"  · {b.subject}：空 {b.bear} / 平 {b.mid} / "
                              f"多 {b.bull} —— {' '.join(b.note.split())}")
+        for e in verbatim:
+            lines.append(f"  · [{e.side}] {e.subject}：逐字可核（{e.source or '出处见原文'}）")
         for e in self.unverified:
             lines.append(f"  ⚠ [{e.side}] {e.subject}：{e.unverified}")
         lines += [f"  ⚠ {x}" for x in self.doubts]
@@ -228,7 +252,8 @@ class StanceResult:
                           "bases": [b.ref for b in e.bases],
                           "quotes": [b.quote for b in e.bases],
                           "unverified": e.unverified,
-                          "source": e.source} for e in self.evidence],
+                          "source": e.source,
+                          "verbatim": e.verbatim} for e in self.evidence],
             "dropped": list(self.dropped),
             "doubts": list(self.doubts),
             "balances": [{"subject": b.subject,
@@ -258,7 +283,8 @@ class StanceResult:
             evs.append(Evidence(side=x["side"], subject=x["subject"],
                                 claim=x.get("claim", ""), bases=bases,
                                 unverified=x.get("unverified", ""),
-                                source=x.get("source", "")))
+                                source=x.get("source", ""),
+                                verbatim=bool(x.get("verbatim", False))))
         bals = []
         for x in d.get("balances") or []:
             g = lambda k: (None if x.get(k) in (None, "") else Decimal(x[k]))
@@ -298,6 +324,21 @@ def check_interval(balances: list[Balance]) -> list[str]:
     return out
 
 
+def _num_problems(claim: str, texts: list[str], ledger, as_of, refs: str = "") -> list[str]:
+    """论点里的数字都要能在所引出处，或本条占位符（论点里写的、依据列里挂的）的渲染值里
+    找到（U1–U4）。`refs` 是依据列里的占位符文字。"""
+    from ir_agent import numcheck
+    from ir_agent.qual_review import _fmt_refs
+
+    sources = list(texts) + _fmt_refs(claim + " " + refs, ledger, as_of)
+    return [f"{i.kind}：{i.detail}" for i in numcheck.check(claim, sources)]
+
+
+def _doc_cite(d) -> str:
+    c = getattr(d, "cite", None)
+    return c() if callable(c) else "年报原文"
+
+
 def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
              corpus=None, evidence=None, context: str = "") -> list[Evidence]:
     """逐条核验证据的依据，**核验不过的打标记，不丢弃、不驳回**。
@@ -305,6 +346,12 @@ def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
     为什么不阻断: 实测三场辩论被占位符契约杀掉，每次损失一整场。这个项目
     已经有一个现成的折中 —— 判断项那边的「N 行依据未能逐字核验（已标注，
     未阻断，需人工复核）」。核验+标注不降低成功率，又保留检出能力。
+
+    **引文不要求逐字**（spec 5.7 / U12）。出处交 `provenance.resolve` 解：代码只拦
+    「出处不存在：」「出处晚于研究时点：」两件事；引文在出处里逐字找到的标
+    `verbatim`（摘要显示「逐字可核」），转述一篇存在且不晚于研究时点的出处**不算**
+    未核验 —— 转述忠不忠实交人看。论点里的数字再按 U1–U4 对出处原文核一遍
+    （`numcheck`，中文数字与阿拉伯数字互认），找不到的写进 `unverified`。
 
     **引文类依据对着什么核验。** 辩论没有「正文」—— 第一版把引文拿去和空串
     比（`body=""`），于是所有引文都判「在正文中找不到 —— 与凭空捏造无异」。
@@ -320,40 +367,90 @@ def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
     - 占位符与外部资料（URL+引文）照旧走 `basis.validate`
     - 依据在解析时就写不成（`bases` 为空）的，保留解析时的标注
     """
+    from ir_agent import provenance
     from ir_agent.basis import BasisKind, validate
     from ir_agent.sources.external import norm
 
     ctx = norm(context or "")
     plain = norm(body or "")
+    corp = getattr(evidence, "corpus", None) if evidence is not None else None
+    corp = corp if corp is not None else corpus
+    annual = (getattr(evidence, "annual", "") or "") if evidence is not None else ""
     out: list[Evidence] = []
     for e in evs:
         if not e.bases:
-            out.append(e)                   # 解析时已标注，不覆盖
+            out.append(_annotate_titled(e, corpus=corp, ledger=ledger, as_of=as_of))
             continue
         probs: list[str] = []
         src = ""
+        texts: list[str] = []
+        flags: list[bool] = []
         rest = []
         for b in e.bases:
             if b.kind is not BasisKind.REPORT:
                 rest.append(b)
                 continue
             q = norm(b.quote)
+            raw = e.basis_raw or ""
+            if provenance._CITE.search(raw) or provenance._URL.search(raw):
+                sentence = raw
+            elif provenance._TITLE.search(raw):
+                # 引文后写了《标题》（括号、前置都行）：当作声明的出处，同「——《标题》」
+                sentence = f"「{b.quote}」——《{provenance._TITLE.search(raw).group(1)}》"
+            else:
+                sentence = f"「{b.quote}」"
+            r = (provenance.resolve(sentence, corp, annual=annual, as_of=as_of)
+                 if as_of is not None else provenance.Resolved())
             hit = evidence.find(b.quote) if evidence is not None else None
-            if hit:
+            if r.problems:
+                probs += r.problems
+            elif r.docs:
+                src = src or _doc_cite(r.docs[0])
+                texts += [getattr(d, "text", "") or "" for d in r.docs]
+                flags.append(r.verbatim)
+            elif hit:
                 src = src or hit
+                texts.append(annual if hit == "年报原文" else b.quote)
+                flags.append(True)
             elif q and q in plain:
                 src = src or "正文"
+                texts.append(body)
+                flags.append(True)
             elif q and q in ctx:
                 probs.append(f"引的是本系统的分析结论「{b.quote[:30]}」，不是原始"
                              "资料（循环论证）—— 请人工判断这条论点另有何据")
             else:
-                probs.append(f"引文「{b.quote[:30]}」在年报与语料库里都找不到")
+                probs.append(f"出处不存在：引文「{b.quote[:30]}」在年报与语料库里都"
+                             "找不到")
         if rest:
             probs += validate(rest, ledger, body, as_of, corpus=corpus)
+        if not probs and as_of is not None:
+            refs = " ".join(b.ref for b in rest if b.kind is BasisKind.FACT)
+            probs += _num_problems(e.claim, texts, ledger, as_of, refs)
         out.append(Evidence(side=e.side, subject=e.subject, claim=e.claim,
                             bases=e.bases, source=src,
-                            unverified="；".join(probs)[:200] if probs else ""))
+                            verbatim=bool(flags) and all(flags) and not probs,
+                            basis_raw=e.basis_raw,
+                            unverified="；".join(probs)[:300] if probs else ""))
     return out
+
+
+def _annotate_titled(e: Evidence, *, corpus, ledger, as_of) -> Evidence:
+    """依据只写了「《标题》」式文档引用（`parse_evidence` 已认出文档）的那条：
+    补查出处是否晚于研究时点、论点数字在不在那篇文档里。解析时已标注的原样保留。"""
+    from dataclasses import replace
+
+    if e.unverified or not e.source or as_of is None:
+        return e
+    doc = _cited_doc(e.basis_raw, corpus)
+    if doc is None:
+        return e
+    pub = getattr(doc, "published", None)
+    if pub is not None and pub > as_of:
+        probs = [f"出处晚于研究时点：{doc.title}（{pub}，研究时点 {as_of}）"]
+    else:
+        probs = _num_problems(e.claim, [getattr(doc, "text", "") or ""], ledger, as_of)
+    return replace(e, unverified="；".join(probs)[:300])
 
 
 _RULES_COMMON = """本轮为内部研究评审。你的产出只进辩论记录，不进研报正文。
@@ -364,40 +461,46 @@ _RULES_COMMON = """本轮为内部研究评审。你的产出只进辩论记录�
 
 依据只能是三种之一：
   · 账本占位符    [[字段@期间]]
-  · 正文引文      「逐字照抄的一句话」
-  · 外部资料      URL（抓取日期）「逐字引文」
+  · 正文引文      「原文」（能逐字就逐字；概括须不走样，数字照抄）
+  · 外部资料      URL（抓取日期）「原文」
 
-**引公告、研报、网页时，依据写「逐字引文」**（从下面「语料库原文」里照抄
-一句），不要只写文档标题 —— 只写标题的话，代码核验不了这条论点是否真出自
-那篇文档。
+**引公告、研报、网页时，依据写原文引文**（从下面「语料库原文」里取），不要只写文档标题 ——
+只写标题的话，无从核对这条论点是否真出自那篇文档。
+**引文后一律写出处**：`「原文」——公告《标题》`、`「原文」——机构《标题》`、`「原文」——年报` 或
+`「原文」——URL`。概括也照此写，出处写明是哪一篇，代码据此找到那篇文档。
 
 **依据是这套机制的全部价值所在。** 给不出依据的论点请直接不写 —— 写了会被
 标注为「代码核验不过」并原样交给人复核，那对谁都没有帮助。
-"""
+
+""" + RP.NUMBER_RULES
 
 _BULL = _RULES_COMMON + """
-你的角色是**多方**。从下面给定的证据里，挑出**支持更高估值**的材料。
+你的角色是**多方**，相当于投行里写看多报告的分析师。从下面给定的证据里，挑出**支持更高估值**的材料。
 
 只挑你能找到依据的。不要编造，不要为了凑数把中性的材料说成利好。
+每个主题先想清楚空方最强的论点是什么，你的论点要能正面回应它，不要挑软柿子。
 每条用「多方」开头。
 """
 
 _BEAR = _RULES_COMMON + """
-你的角色是**空方**。从下面给定的证据里，挑出**不利于估值**的材料。
+你的角色是**空方**，相当于投行里写看空报告的分析师。从下面给定的证据里，挑出**不利于估值**的材料。
 
 只挑你能找到依据的。不要编造，不要为了凑数把中性的材料说成利空。
+每个主题先想清楚多方最强的论点是什么，你的论点要能正面回应它，不要挑软柿子。
 每条用「空方」开头。
 """
 
-_JUDGE_A = """你的角色是**裁决者**。多空两侧各自挑出了材料，请就每个主题给出
-一个双方都能接受的平衡判断。
+_JUDGE_A = """你的角色是**裁决者**，相当于投行研究部主持多空辩论的研究总监。多空两侧各自挑出了材料，请就
+每个主题给出一个双方都能接受的平衡判断。
 
 **本轮还没有因子分解式，因此只给文字结论，三个数值位一律写破折号：**
 
   平衡｜<主题>｜—｜—｜—｜<平衡判断>
 
 平衡判断要说清：多方的哪一条成立、空方的哪一条成立、合起来指向什么方向。
-"""
+再写一句：这项争议的胜负由哪个可观察的指标判定、大约何时能看到。
+依据走样的论点（夸大、偷换时间或范围、原文没有的结论）不采信，在平衡判断里点明。
+""" + RP.NUMBER_RULES
 
 _JUDGE_B = """你的角色是**裁决者**。多空两侧各自挑出了材料，请就每个因子给出
 三档取值。
@@ -414,7 +517,10 @@ pp 填百分点数字本身，+1.4 个百分点写 1.4 或 1.4pp，不写 0.014�
 不了就在理由里写明，不要直接填。每条公式下注明了其中的因子是相对上一年的逐年
 变动还是相对基期的累计值，照公式下注明的参照点填；相对基期累计的不要再换算。分解式写明的陷阱逐条对照，与陷阱冲突的取值不要用。
 数值要能直接解析，不要写「约」「左右」。
-"""
+理由里写清：这项争议的胜负由哪个可观察的指标判定、大约何时能看到；依据走样的论点不采信。
+平衡值要能用历史基率（本公司近几年的实际、同业的增速分布）解释；明显偏离的，理由里写明为什么。
+理由里的数字只能写语料库原文、可用事实或你自己这一行三档数值里有的数，不要自己估一个。
+""" + RP.NUMBER_RULES
 
 
 def _corpus_block(corpus) -> str:
@@ -493,6 +599,13 @@ def _unit_for(subject: str, units: dict[str, str]) -> str | None:
 
 def _core(s: str) -> str:
     return re.split(r"[，,（(；;：:]", (s or "").strip(), maxsplit=1)[0].replace(" ", "")
+
+
+def corpus_text(corpus, as_of=None) -> str:
+    """语料库全文。给了 `as_of` 就只取不晚于它的文档 —— 晚于研究时点的文档当数字来源是未来函数。"""
+    return "\n".join(getattr(d, "text", "") or "" for d in (getattr(corpus, "docs", None) or [])
+                     if as_of is None or getattr(d, "published", None) is None
+                     or d.published <= as_of)
 
 
 def unit_doubts(balances: list[Balance], units: dict[str, str]) -> list[str]:
@@ -659,13 +772,33 @@ def run_stance(client, *, round_: str, subjects: list[str], context: str,
             last = str(e)
             prompt = f"{base}\n---\n**上一稿被驳回**：{last}\n请据此重写全部行。\n"
             continue
-        probs = check_interval(bals)
+        probs = check_interval(bals) + _note_number_problems(bals, corpus, facts, as_of, units)
         if not probs:
             return StanceResult(round_=round_, evidence=evs, balances=bals,
                                 dropped=dropped, doubts=unit_doubts(bals, units or {}))
         last = "；".join(probs)
         prompt = f"{base}\n---\n**上一稿被驳回**：{last}\n请据此重写全部行。\n"
     raise StanceFailed(f"连续 {max_attempts} 次给不出可用的平衡点：{last}", raw=raw)
+
+
+def _note_number_problems(bals: list[Balance], corpus, facts: str, as_of=None,
+                          units: dict[str, str] | None = None) -> list[str]:
+    """平衡点理由里的数字（U1–U4）：只能出自语料库全文、事实目录渲染，或本行自己的三档数值
+    （理由常复述「取 8%」）。裁决者没有别的数据来源，找不到即造数。占位符 `[[key@期间]]` 豁免。"""
+    from ir_agent import numcheck
+
+    out: list[str] = []
+    base = [corpus_text(corpus, as_of), facts or ""]
+    for b in bals:
+        # ×100 的百分数写法只给比例类单位；pp 等单位的 1.4 不能让「140」通过（U1）
+        unit = _unit_for(b.subject, units or {})
+        own = [x for v in (b.bear, b.mid, b.bull) if v is not None
+               for x in ((str(v), f"{(v * 100).normalize():f}%")
+                         if unit is not None and _is_rate(unit) else (str(v),))]
+        for i in numcheck.check(b.note, base + [" ".join(own)]):
+            out.append(f"「{b.subject}」的理由里{i.kind}：{i.detail}（理由里的数字只能照抄语料库"
+                       "原文、可用事实或本行三档数值；没有出处的数不要写）")
+    return out
 
 
 def load_manual(path, *, round_: str, by: str) -> StanceResult:

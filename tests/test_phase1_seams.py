@@ -86,7 +86,8 @@ def _run_b(bal_line: str, subjects=("产能",)):
     cat = FactCatalog.from_ledger(led, "2025FY", as_of=AS_OF)
     return stance.run_stance(_stance_client(bal_line), round_="B",
                              subjects=list(subjects), context="（证据面）",
-                             catalog=cat, ledger=led, as_of=AS_OF), led
+                             catalog=cat, ledger=led, as_of=AS_OF,
+                             units={x: "变化率" for x in subjects}), led   # 生产路径总会传 units
 
 
 # ── 接缝 A：辩论② 的平衡点 → 判断项的偏离校验 ────────────────

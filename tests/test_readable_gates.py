@@ -232,3 +232,18 @@ def test_跟踪文件坏了不影响宏观阅读版(out):
     _write(out, "macro_track.json", "{坏")
     readable.write_readables(out, _ledger(), AS_OF)
     assert "政策取向" in _view(out, "macro_view")
+
+
+def test_多空证据逐条标逐字可核与转述():
+    d = {"evidence": [
+        {"side": "多方", "subject": "甲", "claim": "c", "bases": [], "quotes": ["原话"],
+         "source": "某报《题》", "verbatim": True},
+        {"side": "多方", "subject": "乙", "claim": "c", "bases": [], "quotes": ["概括"],
+         "source": "某报《题》", "verbatim": False},
+        {"side": "多方", "subject": "丙", "claim": "c", "bases": [], "quotes": ["旧稿"],
+         "source": "某报《题》"},
+    ]}
+    t = readable.stance_markdown(d)
+    assert "—— 某报《题》（逐字可核）" in t and "—— 某报《题》（转述）" in t
+    old = t.split("旧稿")[1]
+    assert "（逐字可核）" not in old and "（转述）" not in old, "旧 JSON 没有该字段时不贴标签"

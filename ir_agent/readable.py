@@ -211,7 +211,9 @@ def stance_markdown(d: dict) -> str:
                 lines += [f"- 账本依据：{b}"]
             lines.append("")
             for q in [x for x in e.get("quotes") or [] if x]:
-                lines += [f"> 「{q}」"] + ([f"> —— {e['source']}"] if e.get("source") else []) + [""]
+                tag = ("（逐字可核）" if e.get("verbatim") else
+                       "（转述）" if "verbatim" in e and e.get("source") else "")
+                lines += [f"> 「{q}」"] + ([f"> —— {e['source']}{tag}"] if e.get("source") else []) + [""]
             if not any(e.get("quotes") or []) and e.get("source"):
                 lines += [f"出处：{e['source']}", ""]
             if e.get("unverified"):
