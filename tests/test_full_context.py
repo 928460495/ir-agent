@@ -3531,6 +3531,28 @@ def test_第一阶段之二的五个环节按新顺序跑(tmp_path, monkeypatch)
     assert core == ["辩论A", "预研", "因子采集", "辩论B", "撰写"], seq
 
 
+def test_下游提示词含争议说明_辩论一的ctx(tmp_path, monkeypatch):
+    """定性稿里的 `【待人工裁决：…】` 句子尚未定论：下游（辩论①②、方法论、撰写）的材料里
+    交代清楚不得作为依据（spec 5.5）。这里截获辩论①拿到的 ctx。"""
+    from ir_agent import full
+    from ir_agent import review_prompts
+
+    seq = _offline(monkeypatch, full)
+    _stub_brief(monkeypatch, full, seq)
+    ctxs = []
+
+    def stance_round(client, out, spec, round_, themes, ctx, *a, **k):
+        ctxs.append((round_, ctx))
+        return _Bal(note="平衡结论")
+    monkeypatch.setattr(full, "_stance_round", stance_round)
+    monkeypatch.setattr(full, "_restore_state", lambda out: ({"战略": "乙存疑。【待人工裁决：争议记录_战略分析.md#x】"}, {}))
+    full.run_brief("600183", _PhaseR(), date(2026, 10, 12), tmp_path, "xhl")
+    ctx_a = dict(ctxs)["A"]
+    assert "【待人工裁决：争议记录_战略分析.md#x】" in ctx_a
+    assert review_prompts.DISPUTE_NOTE.strip() in ctx_a and "待人工裁决" in ctx_a
+    assert review_prompts.DISPUTE_NOTE.strip() in dict(ctxs)["B"]
+
+
 def test_第一阶段之二的预研与因子采集用的是开了联网工具的client(tmp_path,
                                                           monkeypatch):
     """**计划原稿在这里有个会静默生效的回退。**
@@ -4531,6 +4553,19 @@ _QUAL_CHAIN = "\n".join([
     "议价: 上游 | 均衡", "议价: 下游 | 均衡"])
 
 
+class _QualR(_PhaseR):
+    """语料库里有稿子所引的那篇研报（发布日早于研究时点 2026-10-17）。出处按标题解析
+    （spec 5.7），语料库里没有这篇就会判「出处不存在」、第一轮就有代码致命项。"""
+
+    def __init__(self):
+        super().__init__()
+        from ir_agent.sources.external import Document, Tier
+        self.corpus.docs.append(Document(
+            doc_id="dg_1", url="https://example.com/dg", title="玻纤行业深度报告",
+            publisher="东莞证券", tier=Tier.SELLSIDE, published=date(2026, 9, 1),
+            retrieved=date(2026, 10, 1), text="玻纤行业：产品价格回升低于预期，成本端承压。"))
+
+
 def _qual_e2e(monkeypatch, full, tmp_path, judge):
     """第一次调用**不打桩 `_analyse_qualitative`**，只把模型换成按提示词分派的假模型。"""
     real = full._analyse_qualitative
@@ -4542,6 +4577,15 @@ def _qual_e2e(monkeypatch, full, tmp_path, judge):
         total_cost_usd = 0.0
 
         def __call__(self, p):
+            if "亲自修改涉及的句子" in p:                   # 升级：审核者亲改——原句抄回，改不好
+                import re
+                head = re.search(r"^- \[([^\]]+)\] (.+?)（涉及句：S(\d+)）", p, re.M)
+                k, subj, n = head.groups()
+                orig = re.search(rf"^\[S{n}\] ?(.+)$", p, re.M).group(1)
+                return f"[{k}] {subj}\n改 S{n}: {orig}"
+            if "你是第二审核者" in p:                       # 升级：第二审核者也认为仍致命
+                return "\n".join(f"[{k}] {s}：原判定 成立　修改稿 仍致命　理由 仍不通"
+                                 for k, s in items(p))
             if "**必须逐条作答的条目**" in p:
                 return judge(p)
             if "做战略分析" in p:
@@ -4559,7 +4603,7 @@ def test_定性审核_端到端_都通过_进门一(tmp_path, monkeypatch):
     from ir_agent import full
 
     calls = _qual_e2e(monkeypatch, full, tmp_path, Judge())
-    o = full.run_analyse("600176", _PhaseR(), date(2026, 10, 17), tmp_path)
+    o = full.run_analyse("600176", _QualR(), date(2026, 10, 17), tmp_path)
     assert o.stage is full.Stage.AWAITING_SOURCES, o.skipped
     assert calls == {"战略": 1, "产业链": 1}
     for f in ("strategy.md", "strategy_review.json", "strategy_rounds.md", "value_chain.md"):
@@ -4569,22 +4613,57 @@ def test_定性审核_端到端_都通过_进门一(tmp_path, monkeypatch):
     assert "现有竞争强度" in st["md"]["战略"], "引研报的战略分析不再缺失"
 
 
-def test_定性审核_端到端_战略三轮不过停下_产业链照常落盘_人工接手后沿用(tmp_path, monkeypatch):
+def test_定性审核_端到端_战略三轮不过_带标记继续_产业链照常落盘_门一拒签_人工处理后放行(tmp_path, monkeypatch):
+    """U9：三轮不过不再停下。战略分析带 `【待人工裁决：…】` 标记落盘，写争议记录与 loop 记录，
+    门① 清单列出争议；有未处理标记时 `--brief` 拒绝签名，人删掉标记后放行。"""
+    import pytest
     from ir_agent import full
 
-    calls = _qual_e2e(monkeypatch, full, tmp_path, Judge({"自洽": "致命"}))
-    o = full.run_analyse("600176", _PhaseR(), date(2026, 10, 17), tmp_path)
-    assert o.stage is full.Stage.INCOMPLETE and calls["战略"] == 3
-    assert (tmp_path / "value_chain.md").exists() and not (tmp_path / "strategy.md").exists()
-    assert (tmp_path / "strategy_failed_raw.md").exists()
-    assert not (tmp_path / full.SOURCES_MD).exists()
+    calls = _qual_e2e(monkeypatch, full, tmp_path,
+                      Judge({"自洽": "致命"}, sentences={"自洽": (2,)}))
+    o = full.run_analyse("600176", _QualR(), date(2026, 10, 17), tmp_path)
+    assert o.stage is full.Stage.AWAITING_SOURCES, o.skipped
+    assert calls["战略"] == 3 and calls["产业链"] == 1, o.skipped
+    raw = (tmp_path / "strategy.md").read_text(encoding="utf-8")
+    assert "【待人工裁决：争议记录_战略分析.md#" in raw
+    assert (tmp_path / "争议记录_战略分析.md").exists()
+    loop = json.loads((tmp_path / "strategy_loop.json").read_text(encoding="utf-8"))
+    assert loop["escalated"] is True and loop["disputes"]
+    assert (tmp_path / "value_chain.md").exists()
+    assert "【待人工裁决" not in (tmp_path / "value_chain.md").read_text(encoding="utf-8")
+    assert not (tmp_path / "strategy_failed_raw.md").exists()
+    src = (tmp_path / full.SOURCES_MD).read_text(encoding="utf-8")
+    assert "- 战略分析：⚠ 待人工裁决" in src and "争议记录_战略分析.md#" in src
+    assert "- 战略分析：第" not in src, "有争议的模块不得读作「审核通过」"
+    st = json.loads((tmp_path / full.STATE).read_text(encoding="utf-8"))
+    assert "现有竞争强度" in st["md"]["战略"] and "待人工裁决" in st["md"]["战略"]
+    assert any(s.startswith("定性分析有待人工裁决条目：战略分析") for s in o.skipped)
 
-    # 人工以底稿改好存成 strategy.md，重跑：战略不调模型、产业链沿用，标未经审核。
+    # 有标记：--brief 拒绝签名并列出标记
+    with pytest.raises(SystemExit) as e:
+        full.run_brief("600176", _QualR(), date(2026, 10, 17), tmp_path, "xhl")
+    assert "仍有待人工裁决的条目，处理后再签名：" in str(e.value)
+    assert "争议记录_战略分析.md#" in str(e.value)
+
+    # 人工处理：删掉标记、保存。重跑不调模型，视为人工修改（签名即确认），不再有争议
+    import re
     (tmp_path / "strategy.md").write_text(
-        (tmp_path / "strategy_failed_raw.md").read_text(encoding="utf-8"), encoding="utf-8")
+        re.sub(r"【待人工裁决：[^】]*】", "", raw), encoding="utf-8")
     calls.update(战略=0, 产业链=0)
-    o2 = full.run_analyse("600176", _PhaseR(), date(2026, 10, 17), tmp_path)
+    # 文件里的标记删了、没重跑 --analyse：state.json 里还留着旧争议，--brief 照样拒绝
+    with pytest.raises(SystemExit) as e2:
+        full.run_brief("600176", _QualR(), date(2026, 10, 17), tmp_path, "xhl")
+    assert "已处理标记，请先重跑 --analyse（不调模型）刷新门①清单" in str(e2.value)
+    o2 = full.run_analyse("600176", _QualR(), date(2026, 10, 17), tmp_path)
     assert calls == {"战略": 0, "产业链": 0}, "通过的与人工接手的都不该再调模型"
+    class _Reached(Exception):
+        pass
+
+    def reached(*a, **k):
+        raise _Reached
+    monkeypatch.setattr(full, "_sign_sources", reached)
+    with pytest.raises(_Reached):           # 重跑 --analyse 后，检查放行
+        full.run_brief("600176", _QualR(), date(2026, 10, 17), tmp_path, "xhl")
     assert o2.stage is full.Stage.AWAITING_SOURCES, o2.skipped
     assert any(s.startswith("定性分析经人工修改：战略分析") for s in o2.skipped)
     assert "战略分析：✎ 经人工修改，以签名确认的版本为准" in (tmp_path / full.SOURCES_MD).read_text(encoding="utf-8")

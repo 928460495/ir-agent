@@ -220,3 +220,22 @@ def test_撰写提示词里的跟踪读数不带裸数字(monkeypatch, tmp_path)
                               statuses=[], research_client="client")
     assert "51.2" in md["宏观定性"]
     assert audit_bare_numbers(pr["宏观定性"]) == [] and "新订单指数" in pr["宏观定性"]
+
+
+def test_跟踪行带争议标记_读回时去标记_跟踪指标不丢(monkeypatch, tmp_path):
+    """门① 稿里 `跟踪:` 行末带 `【待人工裁决：…】`：`_track_macro` 读回时按去标记副本解析。"""
+    asked = []
+    _fake_search(monkeypatch, asked)
+    monkeypatch.setattr(full, "_industry_path", lambda code: "某行业")
+    line = "跟踪: 指标甲 | 对应传导甲 | 证伪读数甲"
+    mark = "【待人工裁决：争议记录_宏观定性.md#跟踪】"
+    (tmp_path / "macro_view.md").write_text(line + mark + "\n", encoding="utf-8")
+    seen = []
+    real = MT.track
+    monkeypatch.setattr(MT, "track", lambda client, view, **k: (seen.append(view.tracks), real(client, view, **k))[1])
+    r = SimpleNamespace(corpus=Corpus(as_of=AS_OF), as_of=AS_OF, code="600519")
+    md, pr = {"宏观定性": "摘要"}, {}
+    full._track_macro("600519", r, AS_OF, tmp_path, object(), md, pr)
+    assert asked == ["指标甲"], asked
+    assert seen == [MV.parse(line).tracks], seen            # 证伪读数里不夹标记
+    assert "跟踪指标最新读数" in md["宏观定性"]

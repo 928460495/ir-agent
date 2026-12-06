@@ -20,7 +20,7 @@ from ir_agent.dashboard import build_dashboard
 from ir_agent.debate import DebateRefused, run_debate
 from ir_agent.drivers import DecompositionInvalid
 from ir_agent.market import market_of
-from ir_agent import dcf
+from ir_agent import dcf, escalation
 from ir_agent.research import (
     ASSUMPTIONS_FAILED_JSON,
     ASSUMPTIONS_MD,
@@ -201,7 +201,7 @@ def _track_macro(code: str, r, as_of: date, out: Path, client, md: dict, pr: dic
     f = out / "macro_view.md"
     if not f.exists():
         return []
-    view = MV.parse(f.read_text(encoding="utf-8"))
+    view = MV.parse(escalation.MARKER_RE.sub("", f.read_text(encoding="utf-8")))
     if not view.tracks:
         return []
     done = MT.load(out / MT.TRACK_JSON, None)
@@ -820,7 +820,7 @@ def _load_macro_view(r, as_of: date, client, macro_pr: str, *, industry: str = "
         if sink is not None:
             sink.append(st)
     view.conflicts = MV.cross_check(view, r.ledger, as_of)
-    return view.summary(), view.summary(), ""
+    return _marked_summary(view), _marked_summary(view), ""
 
 
 def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None,
@@ -850,7 +850,7 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
                          if f not in strategy.anchors(r.ledger, r.period, as_of, spot)]
     r.sections = sections
     r.strategy_view = view          # 情景分析要用它识别出的关键不确定性
-    return view.summary(), view.summary(), sec_err
+    return _marked_summary(view), _marked_summary(view), sec_err
 
 
 def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
@@ -881,7 +881,7 @@ def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
         r.ledger.put(view.size.to_fact(
             r.corpus.docs[0].doc_id if r.corpus and r.corpus.docs else "ext",
             as_of))
-    return view.summary(), view.summary(), ""
+    return _marked_summary(view), _marked_summary(view), ""
 
 
 def _load_cycle(r, as_of: date) -> tuple[str, str, str]:
@@ -1398,6 +1398,9 @@ DRIVERS_ROUNDS_MD = "drivers_rounds.md"
 UNREVIEWED_BANNER = "> ⚠ 本分解式人工修改后未经审核（与审核时的分解式不一致，或没有审核记录）。"
 # 人改过、由签名人确认的模块状态（取代「人工修改后未经审核」）。
 HUMAN_SIGNED = "人工修改（签名确认）"
+DISPUTED = "待人工裁决"
+# 门① 要人看过、改完才能签名的定性稿；里面还有 `【待人工裁决：…】` 标记就拒绝签名（spec 5.5）
+GATE1_FILES = ("macro_view.md", "strategy.md", "value_chain.md")
 
 
 class MethodologyStop(Exception):
@@ -1558,6 +1561,28 @@ def _qual_catalog(r, as_of: date) -> str:
 _MODULE_OF = {"macro_view": "macro", "strategy": "strategy", "value_chain": "value_chain"}
 
 
+def _with_dispute_note(text: str) -> str:
+    """下游提示词里的定性材料可能带 `【待人工裁决：…】` 标记：交代清楚那些句子不得作依据。"""
+    from ir_agent import review_prompts
+    return f"{text}\n\n{review_prompts.DISPUTE_NOTE}" if text else review_prompts.DISPUTE_NOTE
+
+
+def _marked_summary(view) -> str:
+    """定性模块的摘要（进 `state.json` 的 `md`、下游提示词）。结构化读数不带句子里的标记，
+    所以把没定论的条目连标记一并列在摘要后面，下游撰写者与审核者才看得到（spec 5.5）。"""
+    text = view.summary()
+    marks = getattr(view, "dispute_marks", None) or []
+    if not marks:
+        return text
+    return (text + "\n\n以下条目尚未定论（交人工裁决，不得作为依据）：\n"
+            + "\n".join(f"- {m}" for m in marks))
+
+
+def _marker_anchor(marker: str) -> str:
+    """`【待人工裁决：争议记录_战略分析.md#条目】` → `条目`。"""
+    return marker.rstrip("】").rpartition("#")[2]
+
+
 def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, run):
     """一个定性模块的落盘、沿用与停下（spec 五）。返回 (结论, 审核状态)。
 
@@ -1567,15 +1592,23 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
     - 否则调 `run()`（撰写 + 审核）：通过 → 写结果、审核结论、各轮记录；审核没通过 →
       写各轮记录与最后一稿，抛 `QualStop`；模型接口失败 → 抛 `QualStop`，写明重跑即可。
     """
+    from ir_agent import review_loop
     from ir_agent import qual_review as Q
     from ir_agent.methodology_review import ReviewResult
 
     res_f, rounds_f = out / f"{prefix}.md", out / f"{prefix}_rounds.md"
     review_f, failed_f = out / f"{prefix}_review.json", out / f"{prefix}_failed_raw.md"
-    status = {"label": label, "state": "", "rounds": 0, "flagged": [], "note": ""}
+    status = {"label": label, "state": "", "rounds": 0, "flagged": [], "note": "",
+              "disputes": [], "dispute_lines": []}
     if res_f.exists():
         raw = res_f.read_text(encoding="utf-8")
-        view = parse(raw)
+        view = parse(escalation.MARKER_RE.sub("", raw))     # 标记只留在文件里，不进解析
+        left = escalation.MARKER_RE.findall(raw)
+        if left:                      # 稿子里还有标记：人还没裁决完，不能读作「审核通过」
+            status.update(state=DISPUTED, disputes=[_marker_anchor(m) for m in left],
+                          dispute_lines=[m for m in left])
+            view.dispute_marks = list(left)
+            return view, status
         rec = json.loads(review_f.read_text(encoding="utf-8")) if review_f.exists() else {}
         if rec.get("passed") and rec.get("fingerprint") == Q.fingerprint(raw):
             view.review = ReviewResult.from_json(rec)
@@ -1600,15 +1633,43 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
     except ClaudeCliError as e:
         raise QualStop(f"{label}审核停下：模型接口问题（{e.__class__.__name__}: "
                        f"{str(e)[:120]}）—— 原样重跑 --analyse 即可") from e
+    loop = getattr(view, "loop", None)
+    disputes = list(getattr(view, "disputes", None) or [])
     raw = view.rounds[-1].raw
+    if disputes:
+        # 争议句保留撰写者第 3 轮的版本并加标记；下游读到的是带标记的稿子（spec 5.5）。
+        raw = escalation.mark(raw, disputes, label)
+        try:
+            marked = parse(escalation.MARKER_RE.sub("", raw))
+        except Exception:                                   # noqa: BLE001
+            marked = None
+        if marked is not None:
+            for k in ("review", "rounds", "disputes", "loop"):
+                if hasattr(view, k):
+                    setattr(marked, k, getattr(view, k))
+            view = marked
+        record = escalation.write_record(out, label, disputes)
     res_f.write_text(raw, encoding="utf-8")
+    if disputes:
+        view.review.fingerprint = Q.fingerprint(raw)    # 对得上带标记的稿子，阅读版才列审核意见
     failed_f.unlink(missing_ok=True)       # 上一轮停下留的底稿已过时
-    review_f.write_text(Q.dump(view.review, passed=True,
+    review_f.write_text(Q.dump(view.review, passed=not disputes,
                                corpus_fp=Q.corpus_fingerprint(corpus, _MODULE_OF.get(prefix))), encoding="utf-8")
-    rounds_f.write_text(Q.AR.rounds_markdown(view.rounds, title=f"{label}审核",
-                                             author="撰写者"), encoding="utf-8")
-    status.update(state="审核通过", rounds=view.review.rounds,
+    # 各轮记录按撰写者每轮的原文渲染：升级后最后一轮的 raw 已换成定稿，不能拿它标「撰写者原文」。
+    rounds_f.write_text(Q.AR.rounds_markdown(loop.rounds if loop is not None else view.rounds,
+                                             title=f"{label}审核", author="撰写者"),
+                        encoding="utf-8")
+    if loop is not None:
+        (out / f"{prefix}_loop.json").write_text(review_loop.dump(loop), encoding="utf-8")
+    status.update(state=DISPUTED if disputes else "审核通过", rounds=view.review.rounds,
                   flagged=[v.line() for v in view.review.flagged()])
+    if disputes:
+        status["disputes"] = [d.anchor for d in disputes]
+        status["dispute_lines"] = [f"[{d.kind}] {d.item}　→ {record.name}#{d.anchor}"
+                                   for d in disputes]
+        view.dispute_marks = [f"[{d.kind}] {d.item}　"
+                              + escalation.MARKER.format(module=label, anchor=d.anchor)
+                              for d in disputes]
     return view, status
 
 
@@ -1620,7 +1681,12 @@ def _qual_section(statuses: list) -> str:
         return ""
     lines = ["", "## 定性分析审核", ""]
     for s in statuses:
-        if s["state"] == HUMAN_SIGNED:
+        if s["state"] == DISPUTED:
+            n = len(s.get("disputes") or [])
+            lines.append(f"- {s['label']}：⚠ 待人工裁决 {n} 条（稿子里带「待人工裁决」标记的句子"
+                         "尚未定论；处理并删掉标记后才能签名）")
+            lines += [f"  - {x}" for x in s.get("dispute_lines") or []]
+        elif s["state"] == HUMAN_SIGNED:
             lines.append(f"- {s['label']}：✎ 经人工修改，以签名确认的版本为准")
         else:
             head = "沿用上轮审核结论（" if s["state"] == "沿用审核结论" else ""
@@ -1982,7 +2048,7 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
     prompt = methodology.build_prompt(
         industry, code,
         facts=_facts_digest(r),
-        corpus_note=(md or {}).get("外部资料", ""),
+        corpus_note=_with_dispute_note((md or {}).get("外部资料", "")),
         qualitative="\n\n".join(
             f"【{k}】\n{v}" for k, v in (md or {}).items()
             if k in ("宏观定性", "战略", "产业链") and v),
@@ -2638,6 +2704,9 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
             skipped.append(f"定性分析经人工修改：{st['label']}（签名确认）")
         if st.get("note"):
             skipped.append(f"定性分析沿用：{st['label']} {st['note']}")
+        if st["state"] == DISPUTED:
+            skipped.append(f"定性分析有待人工裁决条目：{st['label']} {len(st['disputes'])} 条"
+                           f"（见 争议记录_{st['label']}.md；门① 签名前要处理）")
     unreviewed: list[str] = []         # 人改过的定性模块签名即确认，不再带到研报里标注
     if stops:
         # **任一定性模块审核没通过 → 第一次调用停下交人工**（子项目四决定 9）：
@@ -2884,6 +2953,18 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     out.mkdir(parents=True, exist_ok=True)
     arts: dict[str, str] = {}
     skipped: list[str] = []
+    left = escalation.unresolved([out / f for f in GATE1_FILES])
+    if left:
+        raise SystemExit("仍有待人工裁决的条目，处理后再签名：\n"
+                         + "\n".join(f"- {m}" for m in left)
+                         + "\n（见各 争议记录_*.md；采用哪一版、或自行修改后，删掉稿子里对应的标记，"
+                         "再重跑 --analyse（不调模型）刷新门①清单）")
+    md, pr = _restore_state(out)
+    stale = [m for v in [*md.values(), *pr.values()] if isinstance(v, str)
+             for m in escalation.MARKER_RE.findall(v)]
+    if stale:
+        raise SystemExit("已处理标记，请先重跑 --analyse（不调模型）刷新门①清单；"
+                         "state.json 里还留着旧的争议条目：\n" + "\n".join(f"- {m}" for m in stale))
     _sign_sources(out, verified_by)
 
     # **两个 client，不能合成一个。** 预研要联网补方法论、`gaps.collect` 的
@@ -2902,7 +2983,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=as_of,
                                   extra_periods=_catalog_periods(r))
     cat.evidence = _build_evidence(r, code)
-    ctx = "\n\n".join(f"【{k}】\n{v}" for k, v in md.items() if v)
+    ctx = _with_dispute_note("\n\n".join(f"【{k}】\n{v}" for k, v in md.items() if v))
 
     def _cost() -> Decimal:
         return Decimal(str(client.total_cost_usd
@@ -2972,7 +3053,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     body = None
     try:
         body, _ = write_body(cat, client, code=code, period=r.period, brief=True,
-                             context=_balance_context(sb),
+                             context=_with_dispute_note(_balance_context(sb)),
                              **{k: v or None
                                 for k, v in _prompt_bundle(pr).items()})
     except (AnalystRefused, ClaudeCliError) as e:
@@ -3150,7 +3231,7 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
         return f"DCF 判断项（校准失败：{e}）"
 
     labels = _judged_labels(cal)
-    ctx = "\n\n".join(f"【{k}】\n{v}" for k, v in md.items() if v)
+    ctx = _with_dispute_note("\n\n".join(f"【{k}】\n{v}" for k, v in md.items() if v))
     # 加法链（毛利率）的基期水平——与 assume.apply_to/to_driver_block
     # 里用的必须是同一个数，否则第一阶段判断项的口径与第二阶段建模的
     # 口径就各算各的了。I4：取「最近一个完整年度」，不跟着 r.period
@@ -3612,7 +3693,7 @@ def _write_full_report(code, r, brief, model, dcf_res, bundle, out=None, caveat=
                                                 + ("\n\n" + relval_summary
                                                    if relval_summary else "")
                                                 + ("\n\n" + caveat if caveat else "")),
-                             context=wpack or f"**已完成的分析简报**\n\n{brief}",
+                             context=_with_dispute_note(wpack or f"**已完成的分析简报**\n\n{brief}"),
                              **{k: v or None for k, v in bundle.items()})
         # **估值结论同样要过证伪环节。** 辩论此前只跑在第一阶段的简报上，
         # 而第二阶段把 DCF 结果写进第 8 节就直接产出 —— 整条链上最需要被

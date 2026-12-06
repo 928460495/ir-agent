@@ -431,7 +431,7 @@ def write_record(out: Path, module: str, disputes: list) -> Path:
         parts.append("")
     parts.append("## 请选择\n")
     parts += ["- [ ] 采用撰写者稿", "- [ ] 采用审核者亲改稿", "- [ ] 自行修改",
-              "", "处理后删掉稿子里对应的标记，修改并签名即为确认。", ""]
+              "", "处理后删掉稿子里对应的标记，再重跑 --analyse（不调模型）刷新门①清单；修改并签名即为确认。", ""]
     path.write_text("\n".join(parts), encoding="utf-8")
     return path
 
