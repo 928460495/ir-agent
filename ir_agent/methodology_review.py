@@ -115,6 +115,9 @@ class ReviewResult:
     fingerprint: str = ""
     # 审核者每次作答的原文与问题（补答也算一次）。只进 drivers_rounds.md，不进 json。
     attempts: list = field(default_factory=list, compare=False)
+    # 升级（spec 5.4）解决了致命项时的记录：{"[类别] 条目": {self_edit, second, final, note}}。
+    # 非空 = 这份结论是升级后才通过的，签字人要看到审核者改过什么（`escalation.disclosure_lines`）。
+    escalation: dict = field(default_factory=dict, compare=False)
 
     def fatal(self) -> list[Verdict]:
         return [v for v in self.verdicts if v.level == "致命"]
@@ -127,7 +130,8 @@ class ReviewResult:
         return {lv: sum(1 for v in self.verdicts if v.level == lv) for lv in LEVELS}
 
     def to_json(self) -> dict:
-        return {"fingerprint": self.fingerprint, "rounds": self.rounds,
+        esc = {"escalated": True, "escalation": self.escalation} if self.escalation else {}
+        return {"fingerprint": self.fingerprint, "rounds": self.rounds, **esc,
                 "verdicts": [{"kind": v.kind, "subject": v.subject,
                               "level": v.level, "why": v.why,
                               "quote_note": v.quote_note, "suggest": v.suggest,
@@ -145,7 +149,8 @@ class ReviewResult:
                                      x.get("origin", "judge"))
                              for x in d.get("verdicts") or []],
                    rounds=int(d.get("rounds", 1)),
-                   fingerprint=d.get("fingerprint", ""))
+                   fingerprint=d.get("fingerprint", ""),
+                   escalation=dict(d.get("escalation") or {}))
 
     def markdown(self) -> list[str]:
         """drivers.md「方法论审核」一节：通过只给条数，提醒/待采集逐条列。"""
@@ -156,6 +161,9 @@ class ReviewResult:
         lines += [f"- {v.line()}" for v in self.flagged()]
         if self.flagged():
             lines.append("")
+        if self.escalation:
+            from ir_agent import escalation as E
+            lines += E.disclosure_lines(self.escalation)
         return lines
 
 
@@ -601,6 +609,9 @@ def propose_and_review(proposer, judge, *, industry: str, code: str,
                   ledger=ledger, as_of=as_of)
     m, res = loop.view, loop.review
     res.fingerprint = fingerprint(methodology._to_dsl(m))
+    if loop.escalated and not loop.disputes:
+        from ir_agent import escalation as E
+        res = E.settle(res, loop.escalation)       # 升级解决了：披露审核者改过什么，不带致命项
     m.loop = loop
     return m, res, list(loop.rounds), list(loop.disputes)
 

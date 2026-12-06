@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from ir_agent import methodology_review as MR
+from ir_agent import review_prompts as RP
+from ir_agent import sentences as S
 from ir_agent.methodology_review import (LEVELS, ReviewIncomplete, ReviewResult,
                                          Verdict)
 
@@ -37,11 +39,18 @@ _SUGGEST = re.compile(r"\s*建议\s*[:：]\s*")
 
 
 class ReviewStop(MR.ReviewStop):
-    """停下交人工。`last` 是最后一稿（读得出来的话），供人以它为底稿改。"""
+    """停下交人工。`last` 是最后一稿（读得出来的话），供人以它为底稿改。
 
-    def __init__(self, msg: str, rounds: list, last=None):
+    `disputed=True`：三轮审核与升级后仍有争议（spec 5.5），`disputes` 是争议条目，`loop` 是完整
+    `LoopResult`（写 `*_loop.json`）。停下提示据这个标记写争议记录，不看磁盘上有没有旧文件。"""
+
+    def __init__(self, msg: str, rounds: list, last=None, *, disputes=(), disputed: bool = False,
+                 loop=None):
         super().__init__(msg, rounds)
         self.last = last
+        self.disputes = list(disputes)
+        self.disputed = disputed
+        self.loop = loop
 
 
 @dataclass
@@ -143,8 +152,8 @@ RULES = """你是研究总监，正在审核一份 **DCF 判断项**（营收与
   是填写者的中性档与平衡点的关系、偏离的理由是否成立。平衡点本身的单位可疑时
   （pp 因子写成小数是常见错误），在理由里写出换算后的值，并按换算后的值判断填写者
   是否对齐 —— 不要因为平衡点自身的错误判致命，也不要建议填写者重写平衡点。
-- 依据：依据能否支撑取值（代码给了引文核验结果；核验不过不等于捏造，可能是
-  概括）；「无数据（估计）」是否属实、「同上」是否合理；理由与取值是否自洽；是否
+- 依据：依据能否支撑取值（引文不要求逐字，转述是否走样由你判断；代码只拦出处不存在与
+  出处晚于研究时点）；「无数据（估计）」是否属实、「同上」是否合理；理由与取值是否自洽；是否
   回应了方法论审核遗留的提醒与待采集。
 - 合成：代码按公式合成的三档营收增速与毛利率是否拉开、是否单调；合成路径与理由
   栏引用的参照（行业增速、历史 CAGR、同业水平）是否自洽；与首年锚定是否衔接。
@@ -162,20 +171,8 @@ RULES = """你是研究总监，正在审核一份 **DCF 判断项**（营收与
 - 营业利润率（合成类）：代码给的三档路径（毛利率 − 各费用率）是否与历史趋势衔接、是否单调拉开；
   稳态营业利润率（后果类）：放到同业成熟水平下看是否可能。
 
-**每条一行，格式严格如下**（结论、理由、建议之间用全角空格）：
-
-[类别] <条目>：<通过|提醒|致命|待采集>　<理由>　建议：<具体怎么改>
-
-**判为致命的条目必须写「建议：…」** —— 具体怎么改：哪个因子哪一年改成多少、单位
-怎么换算、哪条理由要改。提醒、待采集有建议也写上；通过不必写。条目名照上面清单
-原样抄，后面不要加公式或别的内容。
-
-清单之外若发现问题（例如账本事实与理由栏的叙事相反），另起一行写：
-
-补充：<致命|提醒>　<问题>　建议：<怎么改>
-
-补充可以不写；补充判致命同样会退回重填。
 """
+RULES += "\n" + RP.REVIEW_NUMBERS + "\n" + RP.REVIEW_BASIS + "\n" + RP.REVIEW_FORMAT
 
 
 def facts_for_judge(a, *, balances=(), ledger=None, as_of=None, anchor=None,
@@ -332,11 +329,14 @@ def review_markdown(res: ReviewResult) -> list[str]:
     lines += [f"- {v.line()}" for v in res.flagged()]
     if res.flagged():
         lines.append("")
+    if res.escalation:
+        from ir_agent import escalation as E
+        lines += E.disclosure_lines(res.escalation)
     return lines
 
 
 def rounds_markdown(rounds: list, *, title: str = "判断项审核",
-                    author: str = "填写者") -> str:
+                    author: str = "填写者", escalation: dict | None = None) -> str:
     """`assumptions_rounds.md` 等：每一轮的完整记录。既渲染本模块的 `Round`，也渲染统一
     审核循环的 `LoopRound`（有补丁、代码致命项、套补丁后的稿；没有 `facts` 字段）。"""
     lines = [f"# {title}：各轮记录", ""]
@@ -371,23 +371,148 @@ def rounds_markdown(rounds: list, *, title: str = "判断项审核",
             lines += [f"### 审核者原文（第 {i} 次作答）", "", *MR._fenced(raw), ""]
             if problem:
                 lines += [f"→ 不完整：{problem}", ""]
+    if escalation:
+        from ir_agent import escalation as E
+        lines += E.disclosure_lines(escalation)
     return "\n".join(lines)
+
+
+_REF_ANY = re.compile(r"\[\[[^\]]*\]\]")
+
+
+def _checked_text(text: str) -> tuple[str, str] | None:
+    """一句里要核数字的部分与「本行自己的取值」（spec 5.6：理由与依据栏；本行三档取值与年份
+    标签不核 —— 理由里复述本行的取值（「中性取 20%」）也不算找不到）。
+
+    - `假设:` 行：第 6 段起（理由 + 依据）；前五段是因子、年份、三档，不核；
+    - `基期:` 行：第 3 段起（依据）；取值不核；
+    - `锚定说明:` 行：全句（是对偏差的说明）。
+    不是这三类行返回 None，由调用方决定（同一行里句号之后的续句是理由，整句核）。"""
+    from ir_agent import assume
+
+    if (m := assume._LINE.search(text)):
+        parts = assume._cells(m.group(1))
+        return (parts[5] if len(parts) > 5 else ""), " ".join(parts[2:5])
+    if (m := assume._BASE_LINE.search(text)):
+        parts = assume._cells(m.group(1))
+        return " | ".join(parts[2:]), parts[1]
+    if (m := assume._ANCHOR_EXPLAIN_RE.match(text)):
+        return m.group(1), ""
+    return None
+
+
+def _row_names(a, r) -> list[str]:
+    m = a._m()
+    if r.factor_key and m is not None:
+        f = next((f for f in m.factors if f.key == r.factor_key), None)
+        if f is not None:
+            return [x for x in (f.short, f.label) if x]
+    return [{"growth": "营收增速", "gm": "毛利率"}.get(r.driver, r.driver)]
+
+
+def _provenance_issues(k: int, text: str, a) -> list[Verdict]:
+    """出处不存在 / 出处晚于研究时点是代码致命（spec 5.3、5.7）。`check()` 已逐行核验，
+    结果在 `Row.basis_unverified` / `BaseValue.basis_unverified`（现在只有这两种问题）；这里
+    把它映射回句子。行与句子的对应：因子名 + 年份 + 本行三档原文。"""
+    from ir_agent import assume
+
+    probs: list[str] = []
+    if (m := assume._LINE.search(text)):
+        parts = assume._cells(m.group(1))
+        ym = re.search(r"\d+", parts[1]) if len(parts) > 1 else None
+        if len(parts) > 5 and ym:
+            for r in a.rows:
+                if (r.basis_unverified and r.year == int(ym.group(0))
+                        and tuple(parts[2:5]) == tuple(r.raw)
+                        and assume.pick(parts[0], _row_names(a, r)) is not None):
+                    probs.append(r.basis_unverified)
+    elif (m := assume._BASE_LINE.search(text)):
+        parts = assume._cells(m.group(1))
+        for short, bv in a.base_values.items():
+            if bv.basis_unverified and parts and assume.pick(parts[0], [short]) is not None:
+                probs.append(bv.basis_unverified)
+    if not probs:
+        return []
+    return [Verdict("代码", f"S{k} 出处", "致命", "；".join(dict.fromkeys(probs)),
+                    suggest="改引资料里确实存在、且不晚于研究时点的出处（账本占位符要写账本里有的 "
+                            "key 与期间），或删去该引用",
+                    sentences=(k,), origin="code")]
+
+
+def code_issues(draft: str, *, hay: str, catalog: str = "", history: str = "",
+                facts=None, view=None, extra: tuple = ()) -> list[Verdict]:
+    """代码核出的致命项（统一循环，spec 5.6、5.6a）。
+
+    1. 理由栏、依据栏里的数字与算式，对照 `hay`（简报全文 + 因子采集到的原文片段与结论）、
+       `catalog`（事实目录渲染）、`history`（「历史参考」段）、`extra`（代码自己给填写者的
+       数字：首年锚定提示、年份口径、账本基期值、辩论② 平衡点）与本行自己的三档取值核对；
+       每句最多一条，标题带句号，同轮唯一。占位符先剥掉，期间标签不当数字。
+    2. 出处不存在、出处晚于研究时点（`view` 上的 `basis_unverified`）：`S{k} 出处`。
+    3. `facts.blocking` 非空：合成失败（算不下去）。**不再是审核通过之后的停止出口**，
+       而是和别的致命项一样计一轮、退回补丁、三轮后升级。允许补丁新增行（缺年份、缺基期）。"""
+    from ir_agent import numcheck
+
+    out: list[Verdict] = []
+    sources = [x for x in (hay, catalog, history, *extra) if x]
+    in_row = False                       # 同一行里「句号之后」的续句也是理由
+    own = ""                             # 本行自己的取值
+    for k, sent in enumerate(S.split(draft), 1):
+        got = _checked_text(sent.text)
+        is_row = got is not None
+        if got is not None:
+            text, own = got
+        else:
+            text = sent.text if in_row else ""
+        if view is not None and is_row:
+            out += _provenance_issues(k, sent.text, view)
+        in_row = "\n" not in sent.sep and (in_row or is_row)
+        text = _REF_ANY.sub("", text)
+        if not text.strip():
+            continue
+        issues = numcheck.check(text, sources + ([own] if own else []), sentence_id=k)
+        if issues:
+            out.append(Verdict(
+                "代码", f"S{k} 数字核对", "致命",
+                "；".join(f"{i.kind}：{i.detail}" for i in issues)
+                + "（对照简报全文、因子原文、事实目录与历史参考）",
+                suggest="数字照抄简报、因子原文或事实目录里的原数，或换成账本占位符 [[key@期间]]，"
+                        "或删去这个数字",
+                sentences=(k,), origin="code"))
+    blocking = list(getattr(facts, "blocking", None) or [])
+    if blocking:
+        out.append(Verdict(
+            "代码", "合成失败", "致命", "；".join(blocking),
+            suggest="按提示补齐缺的行（缺哪一年、哪个因子、哪个基期值），再输出",
+            new=True, origin="code"))
+    return out
+
+
+def _hay(body: str, factor_data: dict | None) -> str:
+    """简报全文 + 各因子采集到的原文片段与结论（spec 5.6 numcheck 出处）。"""
+    parts = [body]
+    for fd in (factor_data or {}).values():
+        parts.append(getattr(fd, "source_excerpt", "") or "")
+        parts += [getattr(c, "claim", "") or "" for c in (getattr(fd, "findings", None) or [])]
+    return "\n".join(x for x in parts if x)
 
 
 def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: str,
                     ledger, body: str, as_of, code: str = "", decomps=None,
                     factor_data: dict | None = None, base_margin=None,
                     anchor: dict | None = None, balances=None, catalog: str = "",
-                    method_review=(), max_rounds: int = MAX_ROUNDS, year_frame: str = ""):
+                    method_review=(), max_rounds: int = MAX_ROUNDS, year_frame: str = "",
+                    judge2=None):
     """填写 → 代码读数与计算（不驳回）→ 审核 → 汇总。返回 (AssumptionSet, ReviewResult,
-    rounds)。
+    rounds)；`a.loop` 是完整 `LoopResult`。
 
-    有致命即带着建议退回重填，合计最多 `max_rounds` 轮；审核者答不全、3 轮仍有致命、
-    或审核通过但代码确实算不下去 → `ReviewStop`（停下交人工）。模型接口错误原样
-    抛出，由调用方说明是接口问题。**不退回两标量模式**：两标量只在取不到行业分类
-    （`decomps` 为空）时出现，审核照跑。
+    走统一审核循环（`review_loop.run`，spec 5.3、5.6a）：第 2、3 轮填写者只按点名的句号出
+    补丁；代码核出的数字问题与「合成失败」（算不下去）并入致命项一起计轮；3 轮后仍致命 →
+    升级（审核者亲改 → 第二审核者），仍未解决 → `ReviewStop(disputed=True)`，`.disputes`
+    带争议列表，调用方当场停下。审核者答不全 → `ReviewStop`。模型接口错误原样抛出。
+    **不退回两标量模式**：两标量只在取不到行业分类（`decomps` 为空）时出现，审核照跑。
     """
     from ir_agent import assume
+    from ir_agent import review_loop as RL
     from ir_agent.formula import as_model
 
     model = as_model(decomps)
@@ -396,18 +521,34 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         probe = assume.AssumptionSet(code="", labels=[], model=model)
         assume._fill_from_ledger(probe, ledger, as_of)
         ledger_bases = probe.base_values
-    prompt = assume.build_prompt(judg, labels, context, brief=body, decomps=decomps,
-                                 factor_data=factor_data, ledger_bases=ledger_bases,
-                                 anchor=anchor, year_frame=year_frame)
-    materials = prompt
-    hay = "\n".join([body, *[getattr(fd, "source_excerpt", "") or ""
-                             for fd in (factor_data or {}).values()]])
-    rounds: list[Round] = []
-    a = None
-    for n in range(1, max_rounds + 1):
-        raw = filler(prompt)
-        a = assume.parse(raw, len(labels), decomps=decomps,
-                         factor_data=factor_data, as_of=as_of)
+
+    def _prompt(notes: bool) -> str:
+        return assume.build_prompt(judg, labels, context, brief=body, decomps=decomps,
+                                   factor_data=factor_data, ledger_bases=ledger_bases,
+                                   anchor=anchor, year_frame=year_frame, notes=notes)
+    prompt = _prompt(True)
+    materials = f"**填写者看到的资料**\n{_prompt(False)}"
+    hay = _hay(body, factor_data)
+    history = assume.history_text(judg)
+    from ir_agent import opex_judg as OJ
+    history = "\n".join([history, OJ.prompt_section("cn", judg)])
+    # 代码自己给填写者看的数字：首年锚定提示、年份口径、账本基期值、辩论② 平衡点（理由里可以引用）
+    extra = []
+    if assume.anchor_y1_of(anchor) is not None:
+        extra.append(assume._anchor_prompt(anchor, decomposed=model is not None))
+    extra.append(year_frame)
+    extra += [f"{k} = {bv.value}" for k, bv in (ledger_bases or {}).items()]
+    extra += [f"{b.subject} {b.bear} {b.mid} {b.bull} {b.note}" for b in balances or ()]
+    last: list = [None]                      # 最后一次读得出的稿（停下时当底稿）
+
+    def _read(raw: str):
+        # 补丁套用会给没有句末标点的行补「。」；读数前去掉行尾的「。」。
+        text = re.sub(r"。+[ \t]*$", "", raw, flags=re.M)
+        try:
+            a = assume.parse(text, len(labels), decomps=decomps, factor_data=factor_data,
+                             as_of=as_of)
+        except assume.AssumeFailed as e:
+            raise RL.Unreadable(str(e)) from e
         a.code, a.labels = code, labels
         a.factor_data = dict(factor_data or {})
         a.base_margin = base_margin
@@ -419,26 +560,35 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         a.model = model
         if model is not None and not facts.blocking:
             a.residuals = assume._reconcile_model(model, ledger, as_of)
-        ftxt = facts_for_judge(a, balances=balances, ledger=ledger, as_of=as_of,
-                               anchor=anchor, judg=judg)
-        try:
-            res = review(judge, draft=raw, materials=materials, facts=ftxt,
-                         catalog=catalog, expected=checklist(a, balances),
-                         hay=hay, ledger=ledger, as_of=as_of)
-        except ReviewIncomplete as e:
-            rounds.append(Round(n, raw, ftxt, incomplete=str(e),
-                                attempts=getattr(e, "attempts", [])))
-            raise ReviewStop(f"判断项审核未完成：审核者补答 {JUDGE_TRIES - 1} 次仍不全"
-                             f"（{str(e)[:120]}）", rounds, last=a) from e
-        res.rounds = n
-        res.fingerprint = fingerprint(a)
-        rounds.append(Round(n, raw, ftxt, review=res, attempts=res.attempts))
-        if not res.fatal():
-            if facts.blocking:
-                raise ReviewStop("判断项审核已通过，但无法计算："
-                                 + "；".join(facts.blocking), rounds, last=a)
-            a.judge_review = res
-            return a, res, rounds
-        prompt = f"{prompt}\n\n---\n{MR._feedback(n, res)}\n"
-    raise ReviewStop(f"判断项审核 {max_rounds} 轮未通过（最后一轮致命 "
-                     f"{len(rounds[-1].review.fatal())} 条）", rounds, last=a)
+        last[0] = a
+        return a
+
+    stage = RL.Stage(
+        name="判断项", prompt=prompt, read=_read,
+        facts=lambda a: [facts_for_judge(a, balances=balances, ledger=ledger, as_of=as_of,
+                                         anchor=anchor, judg=judg)],
+        checklist=lambda a: checklist(a, balances),
+        code_issues=lambda draft, a: code_issues(draft, hay=hay, catalog=catalog,
+                                                 history=history, facts=a.facts, view=a,
+                                                 extra=tuple(extra)),
+        rules=RULES, kinds=KINDS, materials=materials, catalog=catalog, hay=hay)
+    try:
+        loop = RL.run(filler, judge, stage, max_rounds=max_rounds, judge2=judge2,
+                      ledger=ledger, as_of=as_of)
+    except ReviewStop as e:
+        if not isinstance(e.last, assume.AssumptionSet):
+            e.last = last[0]                 # 循环给的是稿子原文；这里换成读得出的最后一稿
+        raise
+    a, res = loop.view, loop.review
+    a.loop = loop
+    res.rounds = len(loop.rounds)
+    res.fingerprint = fingerprint(a)
+    if loop.escalated and not loop.disputes:
+        from ir_agent import escalation as E
+        res = E.settle(res, loop.escalation)       # 升级解决了：不带着第 3 轮的致命项冒充通过
+    if loop.disputes:
+        raise ReviewStop(
+            f"判断项经三轮审核与升级仍有 {len(loop.disputes)} 项争议未解决，交人工裁决",
+            list(loop.rounds), last=a, disputes=loop.disputes, disputed=True, loop=loop)
+    a.judge_review = res
+    return a, res, list(loop.rounds)

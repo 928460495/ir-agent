@@ -234,7 +234,44 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
     except Unreadable as e:       # 合成稿读不出：弃用升级的改动，退回最后可读稿
         escalation["合成稿读不出"] = str(e)
         final, fview = last_ok
+        disputes = _unresolved_to_disputes(list(disputes), escalation, prev_fatal, str(e))
     return LoopResult(fview, final, res, rounds, list(disputes), True, escalation)
+
+
+UNREADABLE_REASON = "审核者亲改稿读不出，退回第 3 稿，原致命仍在：{why}"
+
+
+def _unresolved_to_disputes(disputes: list, record: dict, fatal: list, why: str) -> list:
+    """亲改稿读不出、退回第 3 稿时：第 3 稿里仍在的致命项一律成为争议（不论升级时审核者与第二审核者
+    说「已解决」—— 那是对读不出的稿子说的）。代码致命项也一样（R4：复核者无权撤销）。
+    补丁格式（被拒的补丁没进稿）不算。"""
+    from ir_agent import escalation as E
+
+    have = {(getattr(d, "kind", None), getattr(d, "item", None)) for d in disputes}
+    used = {getattr(d, "anchor", "") for d in disputes}
+    by: dict = {}
+    for v in fatal:
+        if v.origin == "code" and v.subject == FORMAT:
+            continue
+        by.setdefault((v.kind, v.subject), []).append(v)
+    reason = UNREADABLE_REASON.format(why=why)
+    out = list(disputes)
+    for (kind, item), vs in by.items():
+        label = f"[{kind}] {item}"
+        entry = record.get(label) if isinstance(record.get(label), dict) else {}
+        record[label] = {**entry, "final": E.FINAL_FATAL, "note": reason}
+        if (kind, item) in have:
+            continue
+        sents = tuple(sorted({n for v in vs for n in v.sentences}))
+        base = E.anchor_of(item)
+        anchor, n = base, 1
+        while anchor in used:
+            n += 1
+            anchor = f"{base}-{n}"
+        used.add(anchor)
+        out.append(E.Dispute(kind, item, sents, [f"第 3 稿仍有致命：{v.line()}" for v in vs],
+                             entry.get("self_edit", ""), reason, anchor))
+    return out
 
 
 def _vj(v: Verdict) -> dict:

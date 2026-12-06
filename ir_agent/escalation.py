@@ -410,6 +410,61 @@ def mark(draft: str, disputes: list, module: str) -> str:
     return "".join(s.text + "".join(add.get(k, [])) + s.sep for k, s in enumerate(sents, 1))
 
 
+def disclosure_lines(record: dict) -> list[str]:
+    """升级把致命项解决了、稿子判过之后，给签字人看的一节（判断项清单、drivers.md、各轮记录共用）：
+    哪些条目是审核者亲改解决的、哪些是第二审核者判不成立撤销的。"""
+    items = [(k, v) for k, v in (record or {}).items() if isinstance(v, dict)]
+    if not items:
+        return []
+    lines = ["## 升级处理（三轮后仍致命，经审核者亲改与第二审核者复核）", "",
+             "下列条目撰写者三轮未能解决。**审核者改写了稿子里的句子**（亲改）或经第二审核者"
+             "判定原致命意见不成立；签字前请核对：", ""]
+    for label, e in items:
+        lines.append(f"- {label}：{e.get('final', '')}")
+        if e.get("self_edit"):
+            lines.append("  - 审核者亲改：" + str(e["self_edit"]).strip().replace("\n", " ｜ "))
+        if e.get("second"):
+            lines.append("  - 第二审核者：" + str(e["second"]).strip())
+        if e.get("note"):
+            lines.append("  - 备注：" + str(e["note"]))
+    for k, v in (record or {}).items():
+        if not isinstance(v, dict):
+            lines.append(f"- {k}：{v}")
+    lines.append("")
+    return lines
+
+
+def settle(res, record: dict):
+    """升级无争议（致命项都解决了）之后，审核结果要反映最终状态：**只有记录里明确「已解决」
+    或「不成立」的条目**，才把第 3 轮的致命项改判为「提醒」并写明去向。没有记录条目的致命项
+    原样保留（不撒谎说「终稿已核对」）；亲改稿读不出、退回第 3 稿时（记录里有「合成稿读不出」），
+    什么都不改判 —— 致命项还在稿里（R4）。
+
+    例外：升级前轮次里被拒的补丁（`补丁格式`，代码致命）本来就没进稿，终稿由升级重新合成并
+    核对过，照事实改判并如实注明。**不改审核者的原话**，只改级别并在理由前加说明。"""
+    import dataclasses
+
+    unreadable = "合成稿读不出" in (record or {})
+    out = []
+    for v in res.verdicts:
+        if v.level != "致命" or unreadable:
+            out.append(v)
+            continue
+        e = (record or {}).get(f"[{v.kind}] {v.subject}")
+        final = e.get("final", "") if isinstance(e, dict) else ""
+        if final == FINAL_RESOLVED:
+            note = "（升级后已解决：审核者亲改，第二审核者复核通过）"
+        elif final == FINAL_DISMISSED:
+            note = "（升级后不成立：第二审核者撤销致命）"
+        elif v.origin == "code" and v.subject == RL.FORMAT:
+            note = "（补丁格式问题：被拒的补丁没有进稿，终稿由升级重新合成并核对）"
+        else:
+            out.append(v)
+            continue
+        out.append(dataclasses.replace(v, level="提醒", why=f"{note}{v.why}"))
+    return dataclasses.replace(res, verdicts=out, escalation=dict(record or {}))
+
+
 def write_record(out: Path, module: str, disputes: list) -> Path:
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)

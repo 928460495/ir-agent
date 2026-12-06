@@ -1382,6 +1382,7 @@ DEBATE_REPORT = "debate_report.md"
 ASSUMPTIONS_JSON = "assumptions.json"
 # 判断项审核（子项目三）：最后一轮逐条结论、是否通过与取值指纹。
 ASSUMPTIONS_REVIEW_JSON = "assumptions_review.json"
+ASSUMPTIONS_LOOP_JSON = "assumptions_loop.json"     # 统一审核循环的逐轮记录（review_loop.dump）
 # 判断项那一步的超时。比默认的 900s 更长 —— 它是全链路输出最长的调用，
 # 而输出长度不受提示词控制。配合 `retry_timeout=True`（见下方调用处）。
 ASSUME_TIMEOUT = 1500
@@ -2004,10 +2005,11 @@ def _year_frame(code: str, r, as_of: date) -> str:
     return assume.year_frame_note(_year_cal(code, r, as_of), us=False)   # 本仓只有 A 股
 
 
-def _methodology_rounds_md(rounds: list) -> str:
-    """`drivers_rounds.md`：统一审核循环的各轮记录（`LoopRound`，也认旧的 `Round`）。"""
+def _methodology_rounds_md(rounds: list, escalation: dict | None = None) -> str:
+    """`drivers_rounds.md`：统一审核循环的各轮记录（`LoopRound`，也认旧的 `Round`）；
+    有升级时末尾附升级一节。"""
     from ir_agent import assume_review as AR
-    return AR.rounds_markdown(rounds, title="方法论预研", author="提出者")
+    return AR.rounds_markdown(rounds, title="方法论预研", author="提出者", escalation=escalation)
 
 
 def _research_methodology(code: str, r, out: Path, client, *, judge,
@@ -2093,7 +2095,8 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
     except ClaudeCliError as e:
         raise MethodologyStop(_methodology_api_failed(e)[1]) from e
     from ir_agent import escalation, review_loop
-    (out / DRIVERS_ROUNDS_MD).write_text(_methodology_rounds_md(rounds), encoding="utf-8")
+    (out / DRIVERS_ROUNDS_MD).write_text(
+        _methodology_rounds_md(rounds, escalation=m.loop.escalation), encoding="utf-8")
     (out / "drivers_loop.json").write_text(review_loop.dump(m.loop), encoding="utf-8")
     if disputes:
         # spec 5.5：方法论分解式有争议 → 当场停下，附争议记录路径。
@@ -3259,8 +3262,8 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
 
     **判断项合格与否全部由审核者判定**（子项目三，spec 2026-10-15）：代码只读数、
     计算、核对，把结果作为事实交给审核者；门③ 原先的两道 AI 审核（`factor_review`
-    [对账]、判断项假设辩论）已并进审核者。审核 3 轮不过 / 答不全 / 审核通过但算不
-    下去 → 停下交人工：写各轮记录与最后一稿，**不写 assumptions.json**（那是给门③
+    [对账]、判断项假设辩论）已并进审核者。三轮与升级后仍有争议 / 审核者答不全 → 停下交人工（算不下去是
+    代码致命「合成失败」，并入循环）：写各轮记录与最后一稿，**不写 assumptions.json**（那是给门③
     批准的东西，未通过审核的稿子不能冒充它）。
     """
     from ir_agent import assume, assume_review
@@ -3321,7 +3324,12 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     (out / ASSUMPTIONS_REVIEW_JSON).write_text(
         assume_review.dump_review(a.judge_review, passed=True), encoding="utf-8")
     (out / ASSUMPTIONS_ROUNDS_MD).write_text(
-        assume_review.rounds_markdown(a.judge_rounds), encoding="utf-8")
+        assume_review.rounds_markdown(
+            a.judge_rounds, escalation=getattr(getattr(a, "loop", None), "escalation", None)),
+        encoding="utf-8")
+    if getattr(a, "loop", None) is not None:
+        from ir_agent import review_loop
+        (out / ASSUMPTIONS_LOOP_JSON).write_text(review_loop.dump(a.loop), encoding="utf-8")
     arts[ASSUMPTIONS_ART] = str(out / ASSUMPTIONS_MD)
     arts["判断项审核各轮记录"] = str(out / ASSUMPTIONS_ROUNDS_MD)
     return _assumption_caveat_note(a)
@@ -3332,14 +3340,24 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
 
     底稿写 `assumptions_failed.json` 而不是 `assumptions.json` —— 后者是门③ 批准的
     对象；人以底稿改好、自己存成 assumptions.json 再跑 --value，读回时会因没有通过
-    的审核记录而不再送审，签名即为确认（用户 2026-11-20）。"""
-    from ir_agent import assume, assume_review
+    的审核记录而不再送审，签名即为确认（用户 2026-11-20）。
+
+    **有争议**（`e.disputed`，spec 5.5：三轮与升级后仍未解决）：另写 `争议记录_DCF判断项.md`
+    与 `assumptions_loop.json`，消息指向它们。是否有争议看这次停下的 `disputed` 标记，
+    不看磁盘上有没有旧文件。**不写** `assumptions.json` 与 `assumptions_review.json`：
+    未通过审核的稿子既不能冒充门③ 批准的对象，也不能留下会被读回时认作「已审核」的指纹。"""
+    from ir_agent import assume, assume_review, escalation, review_loop
 
     (out / ASSUMPTIONS_ROUNDS_MD).write_text(
-        assume_review.rounds_markdown(e.rounds), encoding="utf-8")
+        assume_review.rounds_markdown(
+            e.rounds, escalation=getattr(getattr(e, "loop", None), "escalation", None)),
+        encoding="utf-8")
     arts["判断项审核各轮记录"] = str(out / ASSUMPTIONS_ROUNDS_MD)
     if e.rounds:
-        (out / FAILED_RAW).write_text(e.rounds[-1].raw, encoding="utf-8")
+        # 循环的轮次（LoopRound）第 2、3 轮的 raw 是补丁，稿子在 draft；旧的 Round 只有 raw
+        last_round = e.rounds[-1]
+        (out / FAILED_RAW).write_text(getattr(last_round, "draft", "") or last_round.raw,
+                                      encoding="utf-8")
         arts["判断项最后一稿（原文）"] = str(out / FAILED_RAW)
     if e.last is not None and e.last.rows:
         (out / ASSUMPTIONS_FAILED_JSON).write_text(
@@ -3347,11 +3365,15 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
                                       approved_at=""),
                        ensure_ascii=False, indent=2), encoding="utf-8")
         arts["判断项最后一稿（可改的底稿）"] = str(out / ASSUMPTIONS_FAILED_JSON)
+    if getattr(e, "loop", None) is not None:
+        (out / ASSUMPTIONS_LOOP_JSON).write_text(review_loop.dump(e.loop), encoding="utf-8")
+    if getattr(e, "disputed", False):
+        record = escalation.write_record(out, "DCF判断项", e.disputes)
+        arts["判断项争议记录"] = str(record)
+        return (f"{e} —— 请按争议记录 {record} 逐项裁决，以 {out / ASSUMPTIONS_FAILED_JSON}"
+                f"（撰写者第 3 轮稿）为底稿改好，存为 {out / ASSUMPTIONS_JSON} 后跑 --value "
+                f"--approved-by（签名即为确认，不再送审）；各轮记录：{out / ASSUMPTIONS_ROUNDS_MD}")
     return f"{e} —— 各轮记录：{out / ASSUMPTIONS_ROUNDS_MD}"
-
-
-
-
 
 
 def _assumption_caveat_note(a) -> str:

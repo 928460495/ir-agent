@@ -164,14 +164,16 @@ def test_提示词点明边界与拉开():
     assert "不是理由" in txt          # 不许复述历史当依据
 
 
-def test_审核三轮不过则停下交人工():
-    """子项目三：合格与否由审核者判。三轮都有致命 → 停下，带着最后一稿。"""
+def test_审核三轮不过则升级_仍不过停下交人工并带争议():
+    """子项目三：合格与否由审核者判。三轮都有致命 → 升级（审核者亲改、第二审核者）→
+    仍未解决则停下，带着最后一稿与争议（spec 5.5、5.6a）。"""
     from ir_agent.assume_review import ReviewStop
-    with pytest.raises(ReviewStop, match="3 轮未通过") as e:
+    with pytest.raises(ReviewStop, match="三轮.*争议") as e:
         assume.decide(lambda p: _full(1), {"g_stats": (), "gm_stats": ()}, ["2026E"], "",
-                      judge=Judge({"合成": "致命"}), ledger=FactLedger(), body=BODY,
-                      as_of=AS_OF)
+                      judge=Judge({"合成": "致命"}, sentences={"合成": (1,)}),
+                      ledger=FactLedger(), body=BODY, as_of=AS_OF)
     assert e.value.last is not None and len(e.value.rounds) == 3
+    assert e.value.disputed and {d.kind for d in e.value.disputes} == {"合成"}
 
 
 # ── 理由必须进清单 ───────────────────────────────────────────
@@ -213,7 +215,8 @@ def test_提示词说清可引用的是简报正文():
     实测模型被驳回一次才摸索出来。"""
     txt = assume.build_prompt({"g_stats": (), "gm_stats": ()}, ["2026E"],
                               "摘要内容", brief="简报正文")
-    assert "简报正文" in txt and "引文只能逐字出自" in txt
+    assert "简报正文" in txt and "引文只能出自" in txt
+    assert "引文只能逐字" not in txt, "spec 5.7：引文不要求逐字"
     assert "不是可引用的正文" in txt
 
 
@@ -1028,15 +1031,17 @@ def test_全角减号在标量模式下解析出正确符号():
 def test_因子模式填不出也不退回两标量模式():
     """生益科技 2026-10-15：因子模式被代码闸门连挂三次后退回两标量，整个因子
     分解丢失。现在代码不驳回；因子名全写错时一行都读不进来 —— 审核者若放行，
-    就停下说明算不下去，**绝不悄悄换成两标量**。"""
+    就把「算不下去」记成代码致命「合成失败」并入循环，三轮与升级后停下带争议，
+    **绝不悄悄换成两标量**。"""
     from ir_agent.assume_review import ReviewStop
 
     def _c(p):
         return "假设: 不存在的因子 | 第1年 | 1% | 2% | 3% | 「x」"
-    with pytest.raises(ReviewStop, match="无法计算") as e:
+    with pytest.raises(ReviewStop, match="三轮.*争议") as e:
         assume.decide(_c, {"g_stats": (), "gm_stats": ()}, ["2026E"], "",
                       judge=Judge(), ledger=FactLedger(), body=BODY, as_of=AS_OF,
                       decomps=_decomps())
+    assert e.value.disputed and [d.item for d in e.value.disputes] == ["合成失败"]
     assert e.value.last._m() is not None, "仍是因子模式"
 
 

@@ -270,3 +270,26 @@ def test_三轮仍致命_真实升级_争议与标记与dump(monkeypatch):
                               "second": "[论点] 甲：原判定 成立　修改稿 仍致命　亲改也不够"}]
     assert d["escalation"]["[论点] 甲"]["final"] == E.FINAL_FATAL
     assert "改论点甲" not in RL.dump(res)           # 审核者的建议不进 json
+
+
+def test_升级稿读不出_退回第3稿时仍在稿里的致命项成为争议_不是干净通过(monkeypatch):
+    """复审二：亲改稿读不出 → 退回第 3 稿，第 3 稿的致命项都还在；即便审核者说「已解决」，
+    也必须交人工（质量闸门不能被读不出的稿绕过）。"""
+    from ir_agent import escalation as E
+    monkeypatch.setattr(RL, "_escalate", E.escalate)
+    review = Judge({"论点": "致命"}, sentences={"论点": (1,)})
+
+    def judge(prompt):
+        if "撰写者三轮未能解决" in prompt:
+            return "[论点] 甲\n改 S1: 坏稿。"
+        return review(prompt)
+
+    j2 = lambda p: "[论点] 甲：原判定 成立　修改稿 已解决　亲改后没问题"   # noqa: E731
+    res = RL.run(Writer(["甲。", "改 S1: 乙。", "改 S1: 丙。"]), judge, stage(), judge2=j2)
+    assert res.escalated and res.draft == "丙。"
+    assert "合成稿读不出" in res.escalation
+    assert [(d.kind, d.item, d.sentences) for d in res.disputes] == [("论点", "甲", (1,))]
+    assert "读不出" in res.disputes[0].second and "原致命仍在" in res.disputes[0].second
+    assert res.escalation["[论点] 甲"]["final"] == E.FINAL_FATAL
+    assert E.mark(res.draft, res.disputes, "测试").endswith("#甲】")
+    assert len({d.anchor for d in res.disputes}) == len(res.disputes)

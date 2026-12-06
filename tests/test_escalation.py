@@ -365,3 +365,35 @@ def test_代码致命被判不成立_合成后仍不过_保留完整记录():
     assert rec["self_edit"] == "改 S2: 出货 77 万台。" and rec["second"] == line
     assert rec["final"] == E.FINAL_FATAL
     assert rec["note"] == "复核判不成立，但合成后代码核对仍不过"
+
+
+# ---- 复审二：升级稿读不出时，不能把仍在稿里的致命项判成已解决 ----
+
+def test_settle_没有记录条目的致命项不改判():
+    res = ReviewResult(verdicts=[
+        Verdict("论点", "甲", "致命", "原话", sentences=(1,)),
+        Verdict("代码", "S2 数字核对", "致命", "数字找不到", sentences=(2,), origin="code")])
+    out = E.settle(res, {})
+    assert [v.level for v in out.verdicts] == ["致命", "致命"]
+    assert len(out.fatal()) == 2
+
+
+def test_settle_只改判有解决记录的条目():
+    res = ReviewResult(verdicts=[Verdict("论点", "甲", "致命", "a", sentences=(1,)),
+                                 Verdict("论点", "乙", "致命", "b", sentences=(2,))])
+    rec = {"[论点] 甲": {"final": E.FINAL_RESOLVED}, "[论点] 乙": {"final": E.FINAL_FATAL}}
+    out = E.settle(res, rec)
+    assert [(v.subject, v.level) for v in out.verdicts] == [("甲", "提醒"), ("乙", "致命")]
+
+
+def test_settle_合成稿读不出时记录里的已解决不算数():
+    res = ReviewResult(verdicts=[Verdict("论点", "甲", "致命", "a", sentences=(1,))])
+    rec = {"[论点] 甲": {"final": E.FINAL_RESOLVED}, "合成稿读不出": "x"}
+    assert E.settle(res, rec).fatal()
+
+
+def test_settle_补丁格式的历史致命项_终稿读得出时按事实改判_且不撒谎():
+    res = ReviewResult(verdicts=[Verdict("代码", RL.FORMAT, "致命", "补丁被拒", origin="code")])
+    out = E.settle(res, {})
+    assert out.verdicts[0].level == "提醒"
+    assert "终稿已重新核对" not in out.verdicts[0].why and "补丁" in out.verdicts[0].why

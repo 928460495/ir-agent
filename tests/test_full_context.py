@@ -3880,8 +3880,15 @@ def _e2e(monkeypatch, full, tmp_path):
         只把两次模型调用换掉 —— 提出者给固定分解式，审核者全判通过。"""
         calls["research"] += 1
         calls["research.stance_note"] = k.get("prompt", "")
-        calls["judge"] = Judge(*calls.get("judge_script", ({},)))
-        return real_review(lambda p: _E2E_DSL, calls["judge"], **k)
+        calls["judge"] = Judge(*calls.get("judge_script", ({},)),
+                               sentences=calls.get("judge_sentences", {}))
+
+        def proposer(p):
+            # 统一审核循环：第 2、3 轮提出者只按点名的句号出补丁（spec 5.3）
+            if "当前稿（已编句号）" in p:
+                return "改 S1: " + _E2E_DSL.splitlines()[0]
+            return _E2E_DSL
+        return real_review(proposer, calls["judge"], **k)
 
     def propose(code, r, body, md, as_of, out, client, arts, **k):
         calls["balances"] = k.get("balances")
@@ -4337,6 +4344,7 @@ def test_审核到上限仍不过就停在预研_不往下走(tmp_path, monkeypa
 
     calls = _e2e(monkeypatch, full, tmp_path)
     calls["judge_script"] = ({"模式": "致命"},)
+    calls["judge_sentences"] = {"模式": (1,)}
     d = date(2026, 10, 12)
     full.run_analyse("600183", _PhaseR(), d, tmp_path)
     o = full.run_brief("600183", _PhaseR(), d, tmp_path, "甲")
@@ -4344,14 +4352,16 @@ def test_审核到上限仍不过就停在预研_不往下走(tmp_path, monkeypa
     assert not (tmp_path / "drivers.md").exists()
     assert not (tmp_path / "stance_b.json").exists(), "停下后不该跑辩论②"
     assert not (tmp_path / full.BRIEF).exists(), "停下后不该写简报"
-    assert (tmp_path / full.DRIVERS_ROUNDS_MD).exists()
-    from ir_agent import methodology_review as MR
-    assert any(x.startswith(f"方法论审核 {MR.MAX_ROUNDS} 轮未通过")
-               for x in o.skipped)
-    assert "  ⚠ 方法论审核" in o.summary()
+    assert (tmp_path / full.DRIVERS_ROUNDS_MD).read_text(encoding="utf-8").count("## 第 ") == 3
+    # spec 5.6a：三轮后升级，仍未解决 → 当场停在预研，带争议记录
+    assert (tmp_path / "争议记录_驱动因子分解.md").exists()
+    assert (tmp_path / "drivers_disputed.md").exists()
+    assert any(x.startswith("方法论分解式经三轮审核与升级仍有") and "争议记录_驱动因子分解.md" in x
+               for x in o.skipped), o.skipped
+    assert "  ⚠ 方法论分解式经三轮审核" in o.summary(), o.summary()
     acts = "\n".join(next_actions(o.stage, "600183", out_dir=str(tmp_path),
                                   year=2025, phase=o.phase))
-    assert "drivers_failed_raw.md" in acts and "签名即为确认" in acts
+    assert "drivers_disputed.md" in acts and "签名即为确认" in acts
 
 
 def test_第一轮驳回第二轮通过_一路到简报(tmp_path, monkeypatch):
@@ -4359,6 +4369,7 @@ def test_第一轮驳回第二轮通过_一路到简报(tmp_path, monkeypatch):
 
     calls = _e2e(monkeypatch, full, tmp_path)
     calls["judge_script"] = ({"模式": "致命"}, {"因子": "待采集"})
+    calls["judge_sentences"] = {"模式": (1,)}
     d = date(2026, 10, 12)
     full.run_analyse("600183", _PhaseR(), d, tmp_path)
     o = full.run_brief("600183", _PhaseR(), d, tmp_path, "甲")
@@ -4414,7 +4425,7 @@ _E2E_DRAFT = "\n".join(
                               ("稼动率摊薄", "-1", "0.5", "1")))
 
 
-def _assume_e2e(monkeypatch, full, tmp_path, *script):
+def _assume_e2e(monkeypatch, full, tmp_path, *script, sentences={}):
     """前两次调用照 `_e2e` 跑；第三次调用**不打桩 `_propose_assumptions`**，
     只把模型换成按提示词分派的假模型：审核提示词给假审核者，其余给假填写者。"""
     from ir_agent import dcf
@@ -4427,7 +4438,7 @@ def _assume_e2e(monkeypatch, full, tmp_path, *script):
     monkeypatch.setattr(full, "_propose_assumptions", real)
     monkeypatch.setattr(dcf, "calibrate_only", lambda code, as_of, ledger: {
         "judg": {"g_stats": (), "gm_stats": ()}, "periods": {"proj": ["2026E", "2027E"]}})
-    judge, fills = Judge(*script), []
+    judge, fills = Judge(*script, sentences=sentences), []
 
     class _C:
         total_cost_usd = 0
@@ -4436,6 +4447,8 @@ def _assume_e2e(monkeypatch, full, tmp_path, *script):
             if "**必须逐条作答的条目**" in p:
                 return judge(p)
             fills.append(p)
+            if "当前稿（已编句号）" in p:          # 第 2、3 轮：只出补丁（统一审核循环）
+                return "改 S3: " + _E2E_DRAFT.splitlines()[2]
             return _E2E_DRAFT
     monkeypatch.setattr(full, "make_client", lambda **k: _C())
     return full.run_assume("600183", _PhaseR(), d, tmp_path, "乙"), judge, fills
@@ -4445,7 +4458,8 @@ def test_判断项审核_第一轮驳回第二轮通过(tmp_path, monkeypatch):
     from ir_agent import full
 
     o, judge, fills = _assume_e2e(
-        monkeypatch, full, tmp_path, {("取值", "铜箔采购价"): "致命"}, {})
+        monkeypatch, full, tmp_path, {("取值", "铜箔采购价"): "致命"}, {},
+        sentences={("取值", "铜箔采购价"): (3,)})
     assert o.stage is full.Stage.AWAITING_ASSUME_REVIEW, o.skipped
     assert len(fills) == 2 and "建议：改取值铜箔采购价" in fills[1]
     assert ("平衡点", "高端覆铜板出货量") in items(judge.prompts[0]), \
@@ -4460,10 +4474,14 @@ def test_判断项审核三轮不过_停在第三次调用_给两条做法(tmp_p
     from ir_agent import full
     from ir_agent.research import next_actions
 
-    o, _, fills = _assume_e2e(monkeypatch, full, tmp_path, {"后果": "致命"})
-    assert len(fills) == 3
+    o, _, fills = _assume_e2e(monkeypatch, full, tmp_path, {"后果": "致命"},
+                              sentences={"后果": (1,)})
+    writer = [f for f in fills if "亲自修改" not in f]      # 升级时审核者亲改也走同一个假客户端
+    assert len(writer) == 3
     assert o.stage is full.Stage.INCOMPLETE
-    assert any(s.startswith("判断项审核 3 轮未通过") for s in o.skipped), o.skipped
+    assert any(s.startswith("判断项经三轮审核与升级仍有") and "争议记录_DCF判断项.md" in s
+               for s in o.skipped), o.skipped
+    assert (tmp_path / "争议记录_DCF判断项.md").exists()
     assert not (tmp_path / "assumptions.json").exists()
     assert (tmp_path / full.ASSUMPTIONS_FAILED_JSON).exists()
     acts = "\n".join(next_actions(o.stage, "600183", out_dir=str(tmp_path),

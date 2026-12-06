@@ -186,6 +186,8 @@ _PREFIX = (
     ("方法论预研：", "  ⚠ "),
     # 子项目二：审核 3 轮未通过 / 审核未完成 —— 停下交人工。
     ("方法论审核", "  ⚠ "),
+    # 三轮与升级后仍有争议（spec 5.5）：当场停下交人工。
+    ("方法论分解式经三轮审核", "  ⚠ "),
     # 依据核验通过、但来源分级是 MEDIA（`full._media_tier_note`）。这是一条
     # 算出来了、必须被看见的警告 —— 落默认分支会被印成「未生成」，读者会去
     # 找什么东西没产出。重构前就漏登记了，生益科技 2026-10-13 试跑时在门①
@@ -292,8 +294,14 @@ def next_actions(stage: Stage, code: str,
             ]
             if ((Path(out) / "drivers_rounds.md").exists()
                     and not (Path(out) / "drivers.md").exists()):
+                # 有争议停下写 drivers_disputed.md（可读稿），读不出来才写 failed_raw；
+                # 两个都在盘上时取较新的那个（旧的是上一轮留下的）。
+                cands = [Path(out) / n for n in ("drivers_disputed.md", "drivers_failed_raw.md")
+                         if (Path(out) / n).exists()]
+                base = max(cands, key=lambda f: f.stat().st_mtime).name if cands \
+                    else "drivers_failed_raw.md"
                 acts.append(
-                    f"方法论预研停下。若要人工给出分解式：以 {out}/drivers_failed_raw.md"
+                    f"方法论预研停下。若要人工给出分解式：以 {out}/{base}"
                     f" 为底稿改好，存为 {out}/drivers.md（各轮审核意见见 "
                     f"{out}/drivers_rounds.md），再跑上面那条命令 —— 签名即为确认，"
                     "不再送审。")

@@ -145,3 +145,57 @@ def test_争议停下带disputed标记_审核者答不全不带(tmp_path, monkey
         full._research_methodology("600584", _R(), tmp_path / "b", _Writer(DSL),
                                    judge=Judge(skip={("模式", "模式")}))
     assert e2.value.disputed is False
+
+
+def test_升级解决后drivers_md与各轮记录与审核json披露审核者改过什么(tmp_path, monkeypatch):
+    """复审 3：升级把稿子判过了，签字人也要看到审核者亲改了什么（与判断项同一套披露）。"""
+    import json
+
+    from ir_agent import full
+    from ir_agent import review_prompts as RP
+    _setup(monkeypatch)
+
+    class J(Judge):
+        def __call__(self, prompt):
+            if prompt.startswith(RP.SECOND_REVIEW[:10]):
+                self.prompts.append(prompt)
+                return "[模式] 模式：原判定 成立　修改稿 已解决　亲改后与公式一致"
+            if prompt.startswith(RP.SELF_EDIT[:10]):
+                self.prompts.append(prompt)
+                return "[模式] 模式\n改 S1: 模式: 水平"
+            return super().__call__(prompt)
+    w = _Writer(DSL, "改 S1: 模式: 水平", "改 S1: 模式: 水平")
+    j = J({"模式": "致命"}, sentences={"模式": (1,)})
+    m, note = full._research_methodology("600584", _R(), tmp_path, w, judge=j)
+    assert m is not None
+    md = (tmp_path / full.DRIVERS_MD).read_text(encoding="utf-8")
+    assert "审核者亲改" in md and "[模式] 模式" in md and "已解决" in md
+    rounds = (tmp_path / full.DRIVERS_ROUNDS_MD).read_text(encoding="utf-8")
+    assert "## 升级" in rounds and "[模式] 模式" in rounds
+    rev = json.loads((tmp_path / full.DRIVERS_REVIEW_JSON).read_text(encoding="utf-8"))
+    assert rev["escalated"] is True and "[模式] 模式" in rev["escalation"]
+    assert all(v["level"] != "致命" for v in rev["verdicts"])
+
+
+def test_升级稿读不出_退回第3稿_争议停下_不写审核通过的指纹(tmp_path, monkeypatch):
+    from ir_agent import full
+    from ir_agent import review_prompts as RP
+    _setup(monkeypatch)
+
+    class J(Judge):
+        def __call__(self, prompt):
+            if prompt.startswith(RP.SECOND_REVIEW[:10]):
+                self.prompts.append(prompt)
+                return "[模式] 模式：原判定 成立　修改稿 已解决　亲改后没问题"
+            if prompt.startswith(RP.SELF_EDIT[:10]):
+                self.prompts.append(prompt)
+                return "[模式] 模式\n改 S1: 模式: 乱写"
+            return super().__call__(prompt)
+    w = _Writer(DSL, "改 S1: 模式: 水平", "改 S1: 模式: 水平")
+    j = J({"模式": "致命"}, sentences={"模式": (1,)})
+    with pytest.raises(full.MethodologyStop) as e:
+        full._research_methodology("600584", _R(), tmp_path, w, judge=j)
+    assert e.value.disputed
+    assert (tmp_path / "争议记录_驱动因子分解.md").exists()
+    assert not (tmp_path / full.DRIVERS_REVIEW_JSON).exists()
+    assert not (tmp_path / full.DRIVERS_MD).exists()
