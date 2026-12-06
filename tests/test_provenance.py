@@ -106,3 +106,22 @@ def test_综合自书名号_仍按转述解析():
 def test_综合空格加机构书名号_仍按转述解析():
     r = P.resolve("规模 | 综合 国信证券《建材周报》", C(A), as_of=AS_OF)
     assert r.problems and r.problems[0].startswith("出处不存在：")
+
+
+def test_综合冒号后非书名号紧邻_不当转述():
+    """残留 M1：「综合：…，《X》」「综合 PE 估值…，《X》」不是转述声明。"""
+    for t in ("综合：行业景气上行，《十四五规划》提出支持。",
+              "- 综合：需求回暖，《行业白皮书》列为重点。",
+              "综合 PE 估值较低，《行业白皮书》列为重点。",
+              "综合来看，《十四五规划》提出支持。"):
+        r = P.resolve(t, C(A), as_of=AS_OF)
+        assert r.problems == [] and r.docs == [], t
+
+
+def test_综合与转述各写法_仍按转述解析():
+    for t in ("综合自《建材月报》", "转述：综合 国信证券《建材月报》",
+              "综合 国信证券《建材月报》", "转述 参见《建材月报》"):
+        r = P.resolve(t, C(A), as_of=AS_OF)
+        assert r.docs == [A] and not r.verbatim and r.problems == [], t
+    r = P.resolve("转述 《建材周报》", C(A), as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处不存在：")

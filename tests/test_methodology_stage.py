@@ -227,7 +227,35 @@ def test_有争议后重跑干净通过_不留旧争议记录与争议稿(tmp_pa
     assert rec.exists() and disputed.exists()
     m, _ = full._research_methodology("600584", _R(), tmp_path, _Writer(DSL), judge=Judge())
     assert m is not None and (tmp_path / full.DRIVERS_MD).exists()
+    prev = tmp_path / "drivers_disputed.prev.md"
     assert not rec.exists() and not disputed.exists()
+    assert prev.exists(), "争议稿改为备份而非删除（残留 M6）"
+
+
+def test_重跑预研_人改过的争议稿备份为prev_再重跑覆盖prev(tmp_path, monkeypatch, capsys):
+    """残留 M6：drivers_disputed.md 是让人原地编辑的文件，重跑不得删，改名为 .prev.md。"""
+    from ir_agent import full
+    _setup(monkeypatch)
+    disputed, prev = tmp_path / "drivers_disputed.md", tmp_path / "drivers_disputed.prev.md"
+
+    def dispute_run():
+        w = _Writer(DSL, "改 S1: 模式: 水平", "改 S1: 模式: 水平")
+        with pytest.raises(full.MethodologyStop):
+            full._research_methodology("600584", _R(), tmp_path, w,
+                                       judge=Judge({"模式": "致命"}, sentences={"模式": (1,)}))
+
+    dispute_run()
+    assert disputed.exists() and not prev.exists()
+    disputed.write_text("人工改过的第一稿", encoding="utf-8")
+    capsys.readouterr()
+    dispute_run()  # 重跑且再次有争议
+    assert prev.read_text(encoding="utf-8") == "人工改过的第一稿"
+    assert disputed.exists() and disputed.read_text(encoding="utf-8") != "人工改过的第一稿"
+    assert "drivers_disputed.prev.md" in capsys.readouterr().err
+    disputed.write_text("人工改过的第二稿", encoding="utf-8")
+    full._research_methodology("600584", _R(), tmp_path, _Writer(DSL), judge=Judge())  # 干净通过
+    assert prev.read_text(encoding="utf-8") == "人工改过的第二稿"
+    assert not disputed.exists()
 
 
 def test_有争议后重跑审核未完成_不留旧loop_json(tmp_path, monkeypatch):

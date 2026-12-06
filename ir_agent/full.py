@@ -2192,9 +2192,15 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         available_keys=_ledger_keys(r),
         year_frame=year_frame,
         guides=guides)
-    # 重新预研：上一轮的争议记录、循环记录与争议稿与这次无关，先清掉
-    for stale in ("争议记录_驱动因子分解.md", "drivers_loop.json", DRIVERS_DISPUTED_MD):
+    # 重新预研：上一轮的争议记录与循环记录与这次无关，先清掉；争议稿是让人原地改的
+    # 文件，不删，改名为 .prev.md 备份（覆盖更早的备份）
+    for stale in ("争议记录_驱动因子分解.md", "drivers_loop.json"):
         (out / stale).unlink(missing_ok=True)
+    _old_disputed = out / DRIVERS_DISPUTED_MD
+    if _old_disputed.exists():
+        _prev = _old_disputed.with_name(_old_disputed.stem + ".prev.md")
+        _old_disputed.replace(_prev)
+        print(f"上一轮的 {DRIVERS_DISPUTED_MD} 已备份为 {_prev.name}", file=sys.stderr)
     try:
         # 提出者联网（`client`）；审核者不联网（`judge`）。审核者看到的「与提出
         # 者相同的资料」就是提出者的提示词本身。
