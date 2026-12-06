@@ -31,17 +31,18 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from itertools import combinations
 
+from ir_agent import sentences as S
+
 LEVELS = ("通过", "提醒", "致命", "待采集")
 KINDS = ("模式", "因子", "正交", "公式", "常量", "账本", "覆盖", "覆盖·披露")
 # 提示词附了交易所行业披露指引段时才列（spec 2026-12-05 6.2）
 DISCLOSURE_ITEM = ("覆盖·披露", "因子是否优先使用了上面列明的经营数据；用了别的指标代替的，替代指标能否采到")
-# 提出者最多写几轮（代码检查不过、审核驳回都算一轮）。
+# 提出者最多写几轮（统一审核循环，spec 5.6a / U6）：读不出来、代码致命、审核驳回都算一轮。
 #
-# **比判断项、定性模块（各 3 轮）多给两轮。** 中国巨石 2026-10-18 连跑三次都停在
-# 这一环：每次都在收敛（致命 1 条、提醒 5→5→2 条），却差一轮。分解式是全流程最大
-# 的一份稿子 —— 因子、公式、常量、陷阱、正交性一起改，一轮改不完是常态；而它停下
-# 的代价是整个第二次调用作废。
-MAX_ROUNDS = 5
+# **曾是 5 轮，现统一为 3 轮（有意的行为变化）。** 中国巨石 2026-10-18 连跑三次都停在这一环、
+# 每次差一轮；现在第 2、3 轮只按句出补丁（未被点名的句子代码保证一字不动），不再整稿重写，
+# 收敛比旧流程快；三轮仍有致命项走升级流程，仍不能解决的作为争议当场停下（`MethodologyStop`）。
+MAX_ROUNDS = 3
 JUDGE_TRIES = 3         # 审核者作答 1 次 + 漏答补答 2 次，不消耗提出者轮数
 
 # 行首允许列表符号与加粗（模型常写 `- ` 或 `**[因子] …**`）。类别集合由调用方
@@ -505,17 +506,69 @@ def _feedback(n: int, res: ReviewResult) -> str:
     return "\n".join(lines)
 
 
+_REF_ANY = re.compile(r"\[\[[^\]]*\]\]")
+
+
+def _checked_fields(line: str) -> str:
+    """一行里要核数字的那部分文本（spec 5.6：「`常量:` 行的数值，以及 `因子:` 数据线索里的数字」）。
+
+    行首前缀（列表符号、编号、加粗、反引号）与解析器同一套（`methodology._FACTOR/_CONST`）。
+    - `因子: 短名 | 完整名 | 单位 | 数据线索 | 检索词`：只核**数据线索**（名称、单位、检索词里的
+      「28nm」之类是名字不是数据，提出者无从「找到」它）；
+    - `常量: 名字 | 数值 | 出处`：核**数值与出处**两栏（数值本身，以及出处里引用的数）；名字不核。
+    不是这两类行、或字段不够，返回空串。"""
+    from ir_agent import methodology as M
+
+    if (h := M._FACTOR.search(line)):
+        parts = M._fields(h.group(1))
+        return parts[3] if len(parts) > 3 else ""
+    if (h := M._CONST.search(line)):
+        parts = M._fields(h.group(1))
+        return " | ".join(parts[1:3])
+    return ""
+
+
+def code_issues(draft: str, hay: str) -> list[Verdict]:
+    """`常量:`、`因子:` 行里的数字，对照年报全文 + 语料文档原文（spec 5.6、5.6a）。
+
+    字段范围见 `_checked_fields`；公式里的 100、期数等不核。占位符 `[[key@期间]]` 先剥掉，
+    期间标签不当数字。每行最多一条，标题带句号，保证同轮唯一。没有数字的行不产生结论。"""
+    from ir_agent import numcheck
+
+    out: list[Verdict] = []
+    sources = [hay] if hay else []
+    for k, sent in enumerate(S.split(draft), 1):
+        text = _REF_ANY.sub("", _checked_fields(sent.text))
+        if not text.strip():
+            continue
+        issues = numcheck.check(text, sources, sentence_id=k)
+        if issues:
+            out.append(Verdict(
+                "代码", f"S{k} 数字核对", "致命",
+                "；".join(f"{i.kind}：{i.detail}" for i in issues) + "（对照年报全文与语料）",
+                suggest="数字照抄年报或语料里的原数，或换成账本占位符 [[key@期间]]，或删去这个数字",
+                sentences=(k,), origin="code"))
+    return out
+
+
 def propose_and_review(proposer, judge, *, industry: str, code: str,
                        prompt: str, materials: str, themes=(),
                        ledger=None, as_of=None, sections=None, corpus=None,
-                       max_rounds: int = MAX_ROUNDS, disclosure: bool = False):
-    """提出 → 代码查能不能算 → 审核 → 汇总。返回 (Methodology, ReviewResult, rounds)。
+                       max_rounds: int = MAX_ROUNDS, disclosure: bool = False,
+                       judge2=None):
+    """提出 → 读数 → 代码核对 → 审核（统一审核循环，spec 5.6a）。
+    返回 `(Methodology, ReviewResult, rounds, disputes)`。
 
-    代码检查不过、审核驳回都算一轮，合计最多 `max_rounds` 轮；审核者答不完整、
-    或 3 轮仍有致命项 → `ReviewStop`（停下交人工）。模型接口错误原样抛出，由
-    调用方说明是接口问题。
-    """
+    - 第 1 轮提出者出全稿；第 2、3 轮只按句出补丁。**读不出来**（`methodology.parse`
+      失败）记一轮、代码致命「无法读数：<原因>」、不调审核者，下一轮允许整稿重写。
+    - 审核者看到编了句号的提出者原文（每个格式行各一句）；规范化 DSL（`_to_dsl`）作为
+      「代码读数（规范化）：…」进事实。
+    - 三轮仍有致命项 → 升级；返回的 `disputes` 非空时，调用方当场停下（`MethodologyStop`）。
+    - 审核者答不完整、或三轮都读不出来 → `ReviewStop`（带 `last` 最后一稿）。
+      模型接口错误原样抛出。
+    返回的 `Methodology` 另带 `.loop`（完整 `LoopResult`）。"""
     from ir_agent import methodology
+    from ir_agent import review_loop as RL
     from ir_agent.strategy import annual_text
 
     hay = "\n".join(x for x in [
@@ -523,39 +576,33 @@ def propose_and_review(proposer, judge, *, industry: str, code: str,
         else (annual_text(sections) if sections is not None else ""),
         *[getattr(d, "text", "") or "" for d in (getattr(corpus, "docs", None) or [])]]
         if x)
-    rounds: list[Round] = []
-    for n in range(1, max_rounds + 1):
-        raw = proposer(prompt)
+
+    def _read(raw: str):
+        # 补丁套用会给没有句末标点的行补「。」；格式行读数前去掉行尾的「。」。
+        text = re.sub(r"。+[ \t]*$", "", raw, flags=re.M)
         try:
-            m = methodology.parse(raw)
+            m = methodology.parse(text)
         except methodology.MethodologyFailed as e:
-            rounds.append(Round(n, raw, code_error=str(e)))
-            prompt = (f"{prompt}\n\n---\n**上一轮代码检查不过（第 {n} 轮）**："
-                      f"{e}\n请修正后重新输出全部行。\n")
-            continue
-        m.industry, m.rationale = industry, raw.strip()
+            raise RL.Unreadable(str(e)) from e
+        m.industry, m.rationale = industry, text.strip()
+        return m
+
+    def _facts(m):
         extra = extra_facts(m.model, ledger=ledger, as_of=as_of, sections=sections,
-                            corpus=corpus, themes=themes,
-                            coverage_decl=m.coverage_decl)
-        try:
-            res = review(judge, proposal=methodology._to_dsl(m), model=m.model,
-                         materials=materials, extra=extra, themes=themes,
-                         hay=hay, ledger=ledger, as_of=as_of, disclosure=disclosure)
-        except ReviewIncomplete as e:
-            rounds.append(Round(n, raw, incomplete=str(e),
-                                attempts=getattr(e, "attempts", [])))
-            raise ReviewStop(f"方法论审核未完成：审核者补答 {JUDGE_TRIES - 1} 次仍不全"
-                             f"（{str(e)[:120]}）", rounds) from e
-        res.rounds = n
-        res.fingerprint = fingerprint(methodology._to_dsl(m))
-        rounds.append(Round(n, raw, review=res, attempts=res.attempts))
-        if not res.fatal():
-            return m, res, rounds
-        prompt = f"{prompt}\n\n---\n{_feedback(n, res)}\n"
-    last = rounds[-1]
-    why = (f"最后一轮致命 {len(last.review.fatal())} 条" if last.review
-           else f"最后一轮代码检查不过：{last.code_error[:80]}")
-    raise ReviewStop(f"方法论审核 {max_rounds} 轮未通过（{why}）", rounds)
+                            corpus=corpus, themes=themes, coverage_decl=m.coverage_decl)
+        return [f"代码读数（规范化）：{methodology._to_dsl(m)}", extra]
+
+    stage = RL.Stage(
+        name="方法论", prompt=prompt, read=_read, facts=_facts,
+        checklist=lambda m: checklist(m.model, list(themes), disclosure=disclosure),
+        code_issues=lambda draft, m: code_issues(draft, hay),
+        rules=RULES, kinds=KINDS, materials=f"**提出者看到的资料**\n{materials}", hay=hay)
+    loop = RL.run(proposer, judge, stage, max_rounds=max_rounds, judge2=judge2,
+                  ledger=ledger, as_of=as_of)
+    m, res = loop.view, loop.review
+    res.fingerprint = fingerprint(methodology._to_dsl(m))
+    m.loop = loop
+    return m, res, list(loop.rounds), list(loop.disputes)
 
 
 def rounds_markdown(rounds: list[Round]) -> str:

@@ -326,11 +326,12 @@ def test_研究方法论每轮都过不了代码检查时停下交人工(tmp_pat
 
     import pytest
     from ir_agent import methodology_review as MR
-    with pytest.raises(full.MethodologyStop, match=f"{MR.MAX_ROUNDS} 轮未通过"):
+    with pytest.raises(full.MethodologyStop, match="三轮均读不出"):
         full._research_methodology(
             "600584", _R(), tmp_path, lambda prompt: "胡言乱语，没有任何分解行",
             judge=Judge())
     assert not (tmp_path / full.DRIVERS_MD).exists()
+    assert MR.MAX_ROUNDS == 3
     assert (tmp_path / full.DRIVERS_ROUNDS_MD).read_text(
         encoding="utf-8").count("## 第 ") == MR.MAX_ROUNDS
     assert (tmp_path / full.DRIVERS_FAILED_RAW).exists()

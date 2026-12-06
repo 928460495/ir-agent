@@ -1390,6 +1390,7 @@ FAILED_RAW = "assumptions_failed_raw.txt"
 # 撰写被驳回时最后一稿的落盘名。两个阶段各一个 —— 同一个目录，同名就会
 # 把另一阶段的证据冲掉（与 debate.md / debate_report.md 同一处理）。
 DRIVERS_FAILED_RAW = "drivers_failed_raw.md"
+DRIVERS_DISPUTED_MD = "drivers_disputed.md"   # 有争议时的可读稿（to_markdown 格式，改后存为 drivers.md）
 # 方法论审核（子项目二）：最后一轮逐项结论与指纹；每一轮的完整记录。
 DRIVERS_REVIEW_JSON = "drivers_review.json"
 DRIVERS_ROUNDS_MD = "drivers_rounds.md"
@@ -1406,7 +1407,16 @@ GATE1_FILES = ("macro_view.md", "strategy.md", "value_chain.md")
 class MethodologyStop(Exception):
     """方法论预研停下交人工（子项目二决定 2）：审核 3 轮未通过、审核者答不完整、
     模型接口失败。**不再退回两标量模式** —— 那条路让因子采集、辩论② 的逐因子
-    取值整套悄悄消失。"""
+    取值整套悄悄消失。
+
+    `disputed=True`：三轮审核与升级后仍有争议（`争议记录_驱动因子分解.md` + `drivers_disputed.md`
+    已落盘）；停下提示据此指向争议稿，而不是看磁盘上有没有旧文件。"""
+
+    def __init__(self, msg: str = "", *, disputed: bool = False) -> None:
+        super().__init__(msg)
+        self.disputed = disputed
+
+
 WRITE_FAILED_BRIEF = "brief_failed_raw.md"
 WRITE_FAILED_REPORT = "report_failed_raw.md"
 
@@ -1994,6 +2004,12 @@ def _year_frame(code: str, r, as_of: date) -> str:
     return assume.year_frame_note(_year_cal(code, r, as_of), us=False)   # 本仓只有 A 股
 
 
+def _methodology_rounds_md(rounds: list) -> str:
+    """`drivers_rounds.md`：统一审核循环的各轮记录（`LoopRound`，也认旧的 `Round`）。"""
+    from ir_agent import assume_review as AR
+    return AR.rounds_markdown(rounds, title="方法论预研", author="提出者")
+
+
 def _research_methodology(code: str, r, out: Path, client, *, judge,
                           md: dict | None = None, stance_note: str = "", year_frame: str = ""):
     """方法论预研 —— **就多空争执的这几点，这家公司该怎么分解**。
@@ -2059,22 +2075,39 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
     try:
         # 提出者联网（`client`）；审核者不联网（`judge`）。审核者看到的「与提出
         # 者相同的资料」就是提出者的提示词本身。
-        m, review, rounds = MR.propose_and_review(
+        m, review, rounds, disputes = MR.propose_and_review(
             client, judge, industry=industry, code=code, prompt=prompt,
             materials=prompt, themes=themes, ledger=getattr(r, "ledger", None),
             as_of=getattr(r, "as_of", None), sections=getattr(r, "sections", None),
             corpus=getattr(r, "corpus", None), disclosure=bool(guides))
     except MR.ReviewStop as e:
-        (out / DRIVERS_ROUNDS_MD).write_text(MR.rounds_markdown(e.rounds),
+        (out / DRIVERS_ROUNDS_MD).write_text(_methodology_rounds_md(e.rounds),
                                              encoding="utf-8")
-        dumped = _dump_refused(out, e.rounds[-1].raw if e.rounds else "",
+        # 循环的补丁轮里 raw 只是补丁，最后一稿以 `e.last` 为准
+        dumped = _dump_refused(out, getattr(e, "last", None)
+                               or (e.rounds[-1].raw if e.rounds else ""),
                                DRIVERS_FAILED_RAW)
         raise MethodologyStop(
             f"{e} —— 各轮记录：{out / DRIVERS_ROUNDS_MD}"
             + (f"；最后一稿：{dumped}" if dumped else "")) from e
     except ClaudeCliError as e:
         raise MethodologyStop(_methodology_api_failed(e)[1]) from e
-    (out / DRIVERS_ROUNDS_MD).write_text(MR.rounds_markdown(rounds), encoding="utf-8")
+    from ir_agent import escalation, review_loop
+    (out / DRIVERS_ROUNDS_MD).write_text(_methodology_rounds_md(rounds), encoding="utf-8")
+    (out / "drivers_loop.json").write_text(review_loop.dump(m.loop), encoding="utf-8")
+    if disputes:
+        # spec 5.5：方法论分解式有争议 → 当场停下，附争议记录路径。
+        # **不写 drivers_review.json**：未改动的争议稿指纹会对上，读回时被当成「已审核」，
+        # 致命项在门② 消失。**不写 drivers.md**：重跑会把它当成人已确认的版本读回。
+        # 可读的争议稿落成 `to_markdown` 格式（含「分解式原始定义」代码块）供人改后存为 drivers.md。
+        record = escalation.write_record(out, "驱动因子分解", disputes)
+        disputed = out / DRIVERS_DISPUTED_MD
+        disputed.write_text(methodology.to_markdown(m), encoding="utf-8")
+        raise MethodologyStop(
+            f"方法论分解式经三轮审核与升级仍有 {len(disputes)} 项争议未解决，交人工裁决 —— "
+            f"请按争议记录 {record} 逐项裁决，改 {disputed}（撰写者第 3 轮稿），"
+            f"存为 {out / DRIVERS_MD} 后重跑 --brief（签名即为确认）；"
+            f"各轮记录：{out / DRIVERS_ROUNDS_MD}", disputed=True)
     (out / DRIVERS_REVIEW_JSON).write_text(MR.dump_review(review), encoding="utf-8")
 
     # ── 两段标注（都不阻断）─────────────────────────────────────
@@ -2161,13 +2194,20 @@ def _gate2_method_lines(out: Path, m):
 
 
 def _stop_for_methodology(code: str, r, as_of: date, out: Path, arts: dict,
-                          skipped: list[str], client, why: str) -> ResearchOutcome:
+                          skipped: list[str], client, why: str, *,
+                          disputed: bool = False) -> ResearchOutcome:
     """方法论预研停下交人工。两条做法：重跑，或以最后一稿为底手写 drivers.md。"""
     cmd = (f"python -m ir_agent {code} --year {r.period[:4]} "
            f"--brief {out} --verified-by <名字>")
+    if disputed:
+        base = f"{out}/{DRIVERS_DISPUTED_MD}（按 {out}/争议记录_驱动因子分解.md 逐项裁决）"
+        fmt = ""
+    else:
+        base = f"{out}/{DRIVERS_FAILED_RAW}"
+        fmt = "（这是未能解析的原始文本：要按 drivers.md 的格式，写进「分解式原始定义」标题下的代码块）"
     print(f"\n方法论预研停下：{why}\n\n"
           f"  ① 原样重试（重新预研）\n     {cmd}\n\n"
-          f"  ② 人工给出分解式：以 {out}/{DRIVERS_FAILED_RAW} 为底稿改好，存为 "
+          f"  ② 人工给出分解式：以 {base} 为底稿改好" + fmt + f"，存为 "
           f"{out}/{DRIVERS_MD}（各轮审核意见见 {out}/{DRIVERS_ROUNDS_MD}），再跑\n"
           f"     {cmd}\n     签名即为确认，不再送审。\n", file=sys.stderr)
     skipped.append(why)
@@ -3011,7 +3051,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
                                            stance_note=sa.summary(), year_frame=frame)
     except MethodologyStop as e:
         o = _stop_for_methodology(code, r, as_of, out, arts, skipped, client,
-                                  str(e))
+                                  str(e), disputed=getattr(e, "disputed", False))
         o.cost_usd = _cost()
         return o
     if merr:

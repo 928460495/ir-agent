@@ -62,7 +62,7 @@ class LoopRound:
     code: list = field(default_factory=list)
     review: ReviewResult | None = None
     incomplete: str = ""
-    attempts: list = field(default_factory=list)   # 审核者每次作答的原文
+    attempts: list = field(default_factory=list)   # 审核者每次作答：(原文, 不完整的原因；完整则为空串)
 
 
 @dataclass
@@ -213,12 +213,12 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
             jr = _review(judge, stage, view, draft, facts_txt, extra, ledger, as_of)
         except ReviewIncomplete as e:
             rounds.append(LoopRound(n, raw, draft, patches, rejected, code,
-                                    incomplete=str(e), attempts=[a for a, _ in getattr(e, "attempts", [])]))
+                                    incomplete=str(e), attempts=list(getattr(e, "attempts", []))))
             raise AR.ReviewStop(f"{stage.name}审核未完成：审核者补答 {JUDGE_TRIES - 1} 次仍不全"
                                 f"（{str(e)[:120]}）", rounds, last=draft) from e
         jr.rounds = n
         rounds.append(LoopRound(n, raw, draft, patches, rejected, code, review=jr,
-                                attempts=[a for a, _ in jr.attempts]))
+                                attempts=list(jr.attempts)))
         allv = list(jr.verdicts) + code
         res = ReviewResult(verdicts=allv, rounds=n, attempts=jr.attempts)
         prev_verdicts = allv

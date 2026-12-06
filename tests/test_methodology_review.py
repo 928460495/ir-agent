@@ -130,7 +130,11 @@ class TestExtraFacts:
         assert "毛利率：公式第 0 年 = 0.25；报表 = 0.25" in txt
 
 
+ANNUAL = "年报经营情况讨论：产能利用率约78%，全年平稳。"
+
+
 def _run(proposer, judge, **kw):
+    kw.setdefault("sections", ANNUAL)
     return R.propose_and_review(proposer, judge, industry="电子", code="600183",
                                 prompt="预研提示词", materials="资料",
                                 themes=kw.pop("themes", ["份额"]),
@@ -146,48 +150,131 @@ class _Proposer:
         return self.outs[min(len(self.prompts), len(self.outs)) - 1]
 
 
+# CHANGE 的句号：S1 模式、S2-S5 因子、S6 常量、S7 公式·营收、S8 公式·毛利率、S9 覆盖
+FIX_MODE = "改 S1: 模式: 变化"
+
+
 class TestRounds:
     def test_第一轮通过(self):
-        m, res, rounds = _run(_Proposer(CHANGE), Judge())
+        m, res, rounds, disputes = _run(_Proposer(CHANGE), Judge())
         assert res.rounds == 1 and not res.fatal() and len(rounds) == 1
-        assert m.model.mode == "变化" and res.fingerprint
+        assert m.model.mode == "变化" and res.fingerprint and disputes == []
 
-    def test_致命即驳回_第二轮通过_反馈带上致命项(self):
-        j = Judge({("正交", "份额增速 × 行业增速"): "致命"}, {})
-        p = _Proposer(CHANGE, CHANGE)
-        m, res, rounds = _run(p, j)
+    def test_致命即驳回_第二轮补丁通过_反馈带上致命项(self):
+        j = Judge({("正交", "份额增速 × 行业增速"): "致命"}, {},
+                  sentences={("正交", "份额增速 × 行业增速"): (7,)})
+        p = _Proposer(CHANGE, "改 S7: 公式: 营收 = 上期(营收) × (1 + 行业增速)")
+        m, res, rounds, _ = _run(p, j)
         assert res.rounds == 2 and len(rounds) == 2 and rounds[0].review.fatal()
         assert "致命" in p.prompts[1] and "份额增速 × 行业增速" in p.prompts[1]
+        assert "当前稿（已编句号）" in p.prompts[1], "第 2 轮只出补丁，附编了句号的当前稿"
+        assert m.rationale.count("公式: 营收") == 1 and "(1 + 份额增速)" not in m.rationale
 
     def test_提醒与待采集不驳回(self):
-        _, res, _ = _run(_Proposer(CHANGE), Judge({"因子": "提醒", "常量": "待采集"}))
+        _, res, _, _ = _run(_Proposer(CHANGE), Judge({"因子": "提醒", "常量": "待采集"}))
         assert res.rounds == 1 and len(res.flagged()) == 5
 
-    def test_代码检查不过也算一轮(self):
+    def test_代码检查不过也算一轮_见读不出来(self):
         p = _Proposer("胡言乱语", CHANGE)
-        _, res, rounds = _run(p, Judge())
-        assert res.rounds == 2 and rounds[0].code_error
-        assert "代码检查不过" in p.prompts[1]
+        _, res, rounds, _ = _run(p, Judge())
+        assert res.rounds == 2 and rounds[0].review is None and rounds[0].code
 
-    def test_上限轮数仍有致命才停下(self):
-        with pytest.raises(R.ReviewStop,
-                           match=f"{R.MAX_ROUNDS} 轮未通过.*致命 1 条") as e:
-            _run(_Proposer(CHANGE), Judge({"模式": "致命"}))
-        assert len(e.value.rounds) == R.MAX_ROUNDS
+    def test_最多三轮(self):
+        assert R.MAX_ROUNDS == 3
+        assert "最多 3 轮" in R.__doc__ and "最多 5" not in R.__doc__
 
-    def test_分解式比别的环节多给几轮(self):
-        """中国巨石 2026-10-18：三次试跑都停在方法论，每轮都在收敛（致命 1、提醒
-        5→5→2）却差一轮。分解式是最大的一份稿子（因子 + 公式 + 陷阱），给它比
-        判断项、定性模块更多轮。"""
-        from ir_agent import assume_review, qual_review
-        assert R.MAX_ROUNDS > assume_review.MAX_ROUNDS
-        assert R.MAX_ROUNDS > qual_review.MAX_ROUNDS
+    def test_三轮仍致命_返回争议_不抛(self):
+        """spec 5.6a：三轮仍致命 → 升级流程，争议随返回值交给调用方（full 当场停下）。"""
+        j = Judge({"模式": "致命"}, sentences={"模式": (1,)})
+        m, res, rounds, disputes = _run(
+            _Proposer(CHANGE, FIX_MODE, FIX_MODE), j)
+        assert len(rounds) == R.MAX_ROUNDS == 3
+        assert [d.item for d in disputes] == ["模式"] and m.loop.escalated
+        assert m.model.mode == "变化", "争议时仍返回撰写者第 3 轮稿的读数"
 
-    def test_第四轮改好也算通过(self):
-        """上限 3 轮时，第 4 轮才改好的稿子直接被丢掉。"""
+    def test_第一轮读不出来_不调审核者_下一轮允许全稿(self):
+        j, p = Judge(), _Proposer("胡言乱语", CHANGE)
+        m, res, rounds, _ = _run(p, j)
+        assert len(j.prompts) == 1, "第 1 轮读不出来：不调审核者"
+        r1 = rounds[0]
+        assert r1.review is None and len(r1.code) == 1
+        v = r1.code[0]
+        assert (v.kind, v.level, v.origin) == ("代码", "致命", "code")
+        assert v.why.startswith("无法读数：")
+        assert "整稿" not in p.prompts[0] and "输出**全稿**" in p.prompts[1]
+        assert "当前稿（已编句号）" not in p.prompts[1]
+        assert res.rounds == 2 and m.model.mode == "变化"
+
+    def test_三轮都读不出来_停下并带最后一稿(self):
+        with pytest.raises(R.ReviewStop, match="读不出") as e:
+            _run(_Proposer("胡言乱语"), Judge())
+        assert len(e.value.rounds) == 3 and e.value.last == "胡言乱语"
+
+    def test_常量行数字在年报里找不到_成为代码致命(self):
+        p = _Proposer(CHANGE, "改 S6: 常量: 上期稼动率 | 80% | 年报「产能利用率约80%」")
+        _, res, rounds, _ = _run(p, Judge(), sections="年报：产能利用率约80%。")
+        c = rounds[0].code
+        assert [(v.kind, v.level, v.origin, v.subject, v.sentences) for v in c] == [
+            ("代码", "致命", "code", "S6 数字核对", (6,))]
+        assert "数字找不到" in c[0].why and "78" in c[0].why
+        assert res.rounds == 2 and not res.fatal()
+        assert rounds[0].review is not None, "能读数的稿子照常送审核者，代码致命并入本轮"
+
+    def test_因子行数字也核_公式行不核_无数字的行不产生结论(self):
+        raw = CHANGE.replace("[[company.market_share_delta]]", "年报称 9999 点")
+        _, _, rounds, _ = _run(_Proposer(raw, raw, raw), Judge())
+        subs = [v.subject for v in rounds[0].code]
+        assert subs == ["S2 数字核对"], "只有含数字且找不到的因子行；公式里的 100、常量里的 78 不报"
+
+    def test_占位符里的期间不当数字核(self):
+        raw = CHANGE.replace("[[company.market_share_delta]]",
+                             "[[company.market_share_delta@2025FY]]")
+        _, res, rounds, _ = _run(_Proposer(raw), Judge())
+        assert rounds[0].code == [] and res.rounds == 1
+
+    def test_带列表前缀_加粗_编号的常量与因子行也核数字(self):
+        raw = ("模式: 变化\n"
+               "**因子**: 份额增速 | 本司市占率同比增速 | 变化率 | 线索里有 9999 点 | 市场份额\n"
+               "因子: 行业增速 | 行业增速 | 变化率 | Prismark | Prismark\n"
+               "- 常量: 上期稼动率 | 8888% | 年报\n"
+               "1. 常量: 另一个 | 78% | 年报\n"
+               "公式: 营收 = 上期(营收) × (1 + 行业增速) × (1 + 份额增速)\n"
+               "公式: 毛利率 = 基期(毛利率) + 份额增速 / 100\n")
+        _, _, rounds, _ = _run(_Proposer(raw, raw, raw), Judge(), themes=[])
+        assert sorted(v.subject for v in rounds[0].code) == ["S2 数字核对", "S4 数字核对"]
+
+    def test_因子行只核数据线索_名称单位检索词里的数字不核(self):
+        base = ("模式: 变化\n"
+                "因子: 先进制程占比 | 28nm及以下制程收入占比变化 | 3个月环比 | 年报 | 28nm 制程\n"
+                "因子: 行业增速 | 行业增速 | 变化率 | Prismark | Prismark\n"
+                "公式: 营收 = 上期(营收) × (1 + 行业增速) × (1 + 先进制程占比)\n"
+                "公式: 毛利率 = 基期(毛利率) + 先进制程占比 / 100\n")
+        _, _, rounds, _ = _run(_Proposer(base), Judge(), themes=[])
+        assert rounds[0].code == []
+        bad = base.replace("| 年报 | 28nm", "| 年报称先进制程占比 7777 | 28nm")
+        _, _, rounds, _ = _run(_Proposer(bad, bad, bad), Judge(), themes=[])
+        assert [v.subject for v in rounds[0].code] == ["S2 数字核对"]
+        assert "7777" in rounds[0].code[0].why and "28" not in rounds[0].code[0].why
+
+    def test_常量行只核数值与出处两栏_名称里的数字不核(self):
+        raw = CHANGE.replace("常量: 上期稼动率 |", "常量: 稼动率28nm |")
+        _, _, rounds, _ = _run(_Proposer(raw), Judge())
+        assert rounds[0].code == []
+
+    def test_第三轮改好也通过_不升级(self):
+        """原 test_第四轮改好也算通过 在 3 轮上限下的对应：第 3 轮才改好 = 通过，不升级。"""
         F = {"模式": "致命"}
-        _, res, rounds = _run(_Proposer(CHANGE), Judge(F, F, F, {}))
-        assert res.rounds == 4 and not res.fatal() and len(rounds) == 4
+        j = Judge(F, F, {}, sentences={"模式": (1,)})
+        m, res, rounds, disputes = _run(_Proposer(CHANGE, FIX_MODE, FIX_MODE), j)
+        assert res.rounds == 3 and not res.fatal() and len(rounds) == 3
+        assert disputes == [] and not m.loop.escalated
+
+    def test_补丁给常量行补句号后仍能读数(self):
+        p = _Proposer(CHANGE, "改 S6: 常量: 上期稼动率 | 78% | 年报「产能利用率约78%」")
+        j = Judge({("常量", "上期稼动率"): "致命"}, {},
+                  sentences={("常量", "上期稼动率"): (6,)})
+        m, res, _, _ = _run(p, j)
+        assert res.rounds == 2 and m.model.constants[0].value is not None
 
     def test_审核者漏答先补答_不消耗提出者轮数(self):
         class Once(Judge):
@@ -195,7 +282,7 @@ class TestRounds:
                 self.skip = {("模式", "模式")} if not self.prompts else set()
                 return super().__call__(prompt)
         j, p = Once(), _Proposer(CHANGE)
-        _, res, rounds = _run(p, j)
+        _, res, rounds, _ = _run(p, j)
         assert len(j.prompts) == 2 and len(p.prompts) == 1 and res.rounds == 1
         assert "上一次回答不完整" in j.prompts[1]
 
@@ -206,20 +293,33 @@ class TestRounds:
     def test_审核者看到的比提出者多(self):
         j = Judge()
         _run(_Proposer(CHANGE), j)
-        assert "只给你的、代码算出的事实" in j.prompts[0]
+        assert "代码核对出的事实" in j.prompts[0]
         assert "命中次数" in j.prompts[0] and "资料" in j.prompts[0]
 
+    def test_审核者看到编号原文_规范化DSL进事实(self):
+        from ir_agent import methodology
+        j = Judge()
+        m, _, _, _ = _run(_Proposer(CHANGE), j)
+        p = j.prompts[0]
+        head, facts = p.split("**撰写者交的稿子（已编句号）**")[1].split("**代码核对出的事实**")
+        assert "[S1] 模式: 变化" in head and "[S6] 常量: 上期稼动率 | 78%" in head
+        assert "[S9] 覆盖: 份额 | 份额增速" in head, "每个格式行各算一句"
+        dsl = methodology._to_dsl(m)
+        assert "代码读数（规范化）：" in facts and dsl.splitlines()[0] in facts
+        assert "[S1]" not in facts.split("代码读数（规范化）：")[1][:50]
+
     def test_各轮记录(self):
-        with pytest.raises(R.ReviewStop) as e:
-            _run(_Proposer("胡言乱语", CHANGE), Judge({"模式": "致命"}))
-        md = R.rounds_markdown(e.value.rounds)
-        assert md.count("## 第 ") == R.MAX_ROUNDS and "代码检查：不过" in md
+        j = Judge({"模式": "致命"}, sentences={"模式": (1,)})
+        _, _, rounds, _ = _run(_Proposer("胡言乱语", CHANGE, FIX_MODE), j)
+        from ir_agent import assume_review as AR
+        md = AR.rounds_markdown(rounds, title="方法论预研", author="提出者")
+        assert md.count("## 第 ") == 3 and "无法读数" in md
         assert "审核：驳回" in md and "[模式] 模式：致命" in md
 
 
 class TestResult:
     def test_json往返_markdown只列提醒待采集(self):
-        _, res, _ = _run(_Proposer(CHANGE), Judge({"常量": "待采集"}))
+        _, res, _, _ = _run(_Proposer(CHANGE), Judge({"常量": "待采集"}))
         back = R.ReviewResult.from_json(res.to_json())
         assert back.verdicts == res.verdicts and back.fingerprint == res.fingerprint
         md = "\n".join(res.markdown())
@@ -252,15 +352,17 @@ class TestJudgeRawSaved:
             def __call__(self, prompt):
                 self.skip = {("模式", "模式")} if not self.prompts else set()
                 return super().__call__(prompt)
-        _, res, rounds = _run(_Proposer(CHANGE), Once())
-        md = R.rounds_markdown(rounds)
+        from ir_agent import assume_review as AR
+        _, res, rounds, _ = _run(_Proposer(CHANGE), Once())
+        md = AR.rounds_markdown(rounds, title="方法论预研", author="提出者")
         assert "审核者原文（第 1 次作答）" in md and "审核者原文（第 2 次作答）" in md
         assert "没有给出结论" in md.split("审核者原文（第 2 次作答）")[0]
 
     def test_未完成时_三次原文都落盘(self):
         with pytest.raises(R.ReviewStop) as e:
             _run(_Proposer(CHANGE), Judge(skip={("模式", "模式")}))
-        md = R.rounds_markdown(e.value.rounds)
+        from ir_agent import assume_review as AR
+        md = AR.rounds_markdown(e.value.rounds, title="方法论预研", author="提出者")
         assert "审核者原文（第 3 次作答）" in md
         assert md.count("[因子] 份额增速（") >= 3
 
@@ -325,8 +427,9 @@ class TestSuggestions:
         assert "建议：删掉份额增量" in got[1].line()
 
     def test_反馈给提出者带上建议(self):
-        p = _Proposer(CHANGE, CHANGE)
-        _run(p, Judge({("正交", "份额增速 × 行业增速"): "致命"}, {}))
+        p = _Proposer(CHANGE, "改 S7: 公式: 营收 = 上期(营收) × (1 + 行业增速)")
+        _run(p, Judge({("正交", "份额增速 × 行业增速"): "致命"}, {},
+                      sentences={("正交", "份额增速 × 行业增速"): (7,)}))
         assert "建议：" in p.prompts[1]
 
     def test_json往返保留建议(self):
