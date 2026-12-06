@@ -534,7 +534,7 @@ def _run_debate_stage(boom: Exception | None = None,
          mock.patch.object(full, "write_body",
                            lambda *a, **kw: ("撰写好的正文", None)), \
          mock.patch.object(full, "run_debate", _debate), \
-         mock.patch.object(full, "revise_from_verdicts",
+         mock.patch.object(full, "revise_in_loop",
                            mock.Mock(side_effect=revision_boom)):
         body, upheld, debate_md, note = full._debate_and_revise(
             _Cat(), "撰写好的正文", _client, "2025FY")
@@ -3035,8 +3035,8 @@ def _run_full_report_stage(boom: Exception | None = None):
          mock.patch.object(analyst, "write_body",
                            lambda *a, **kw: ("撰写好的完整研报", None)), \
          mock.patch.object(full, "run_debate", _debate), \
-         mock.patch.object(full, "revise_from_verdicts",
-                           lambda *a, **kw: ("回写后的完整研报", None)):
+         mock.patch.object(full, "revise_in_loop",
+                           lambda *a, **kw: ("回写后的完整研报", [], [], [])):
         body, cost, err, debate_md, note = full._write_full_report(
             "600183", _R(), "简报正文", None, _Dcf(), {})
     return dict(body=body, cost=cost, err=err, debate_md=debate_md, note=note)

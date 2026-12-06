@@ -1,31 +1,38 @@
-"""辩论结论回写 —— 让证伪真正落到正文上。
+"""辩论结论回写 —— 按句补丁、裁决者兼审核者（spec 5.6、5.6a）。
 
-挑战成立却不改正文，辩论就只是留痕。但回写有两个必须防的失败模式:
+回写要防两个失败模式（旧版靠整稿重写 + 机械检查，现在改为补丁 + 删句守卫）：
 
-  · **改了等于没改** —— 模型口头接受却原样保留被质疑的句子。
-    因此加机械核验: 成立挑战针对的片段不得在修订稿中原样存在。
-  · **过度删除** —— 把所有被质疑的地方连同可支撑的分析一起删光，
-    得到一篇正确但空洞的报告。因此要求逻辑错误**修正**、
-    无据断言**降级或删除**，而不是整段铲平。
+  · **改了等于没改** —— 模型口头接受却原样保留被质疑的句子。现在由裁决者逐条判
+    「已落实 / 致命」，致命退回，三轮仍不行则带标记继续并写争议记录。
+  · **过度删除** —— 把被质疑处连同可支撑的分析一起铲平。现在补丁只能动被点名的句子
+    （其余句子代码保证一字不变），且「删句数不得超过被点名的句数」是代码致命项。
+
+旧测试的对应关系见 task-14-report.md。
 """
+import json
 from datetime import date
 from decimal import Decimal
 
 import pytest
 
+from ir_agent import escalation
+from ir_agent import review_loop as RL
+from ir_agent import sentences as S
 from ir_agent.debate import Challenge, ChallengeKind
 from ir_agent.revision import (
     RevisionFailed,
-    revise_from_verdicts,
+    revise_in_loop,
     unaddressed,
 )
+from tests.judge_stub import Judge
 
 D = Decimal
 
 
-def ch(passage, kind=ChallengeKind.LOGIC, verdict="成立", idx=1):
+def ch(passage, kind=ChallengeKind.LOGIC, verdict="成立", idx=1, sentences=()):
     return Challenge(index=idx, kind=kind, passage=passage,
-                     objection="某质疑", verdict=verdict)
+                     objection="某质疑", verdict=verdict, rationale="净利润降幅其实更大",
+                     sentences=tuple(sentences))
 
 
 def catalog():
@@ -39,206 +46,339 @@ def catalog():
     return FactCatalog.from_ledger(l, "2025FY", as_of=date(2026, 6, 1))
 
 
+DRAFT = ("## 公司经营\n营收同比 [[revenue.yoy@2025FY]]。\n"
+         "净利润降幅小于营收降幅，净利润同比 [[net_profit.yoy@2025FY]]。\n风险可控。\n")
+FIXED_S3 = "净利润降幅大于营收降幅，净利润同比 [[net_profit.yoy@2025FY]]。"
+PASSAGE = "净利润降幅小于营收降幅"
+
+
+class Script:
+    """按调用顺序依次返回；用完沿用最后一份。"""
+
+    def __init__(self, *outs):
+        self.outs = list(outs)
+        self.prompts = []
+
+    def __call__(self, prompt):
+        self.prompts.append(prompt)
+        return self.outs[min(len(self.prompts), len(self.outs)) - 1]
+
+
 class TestUnaddressed:
+    """`unaddressed` 仍在模块里（调用方不用了，但它的契约不变）。"""
+
     def test_passage_still_present_verbatim_is_unaddressed(self):
-        cs = [ch("净利润降幅小于营收降幅")]
+        cs = [Challenge(1, ChallengeKind.LOGIC, "净利润降幅小于营收降幅", "x", verdict="成立")]
         assert unaddressed(cs, "结论：净利润降幅小于营收降幅，故…") == cs
 
     def test_rewritten_passage_counts_as_addressed(self):
-        cs = [ch("净利润降幅小于营收降幅")]
+        cs = [Challenge(1, ChallengeKind.LOGIC, "净利润降幅小于营收降幅", "x", verdict="成立")]
         assert unaddressed(cs, "结论：净利润降幅大于营收降幅。") == []
 
     def test_only_upheld_challenges_are_checked(self):
-        """不成立的挑战不要求改动 —— 分析师据理反驳成功了。"""
-        cs = [ch("某原句", verdict="不成立")]
+        cs = [Challenge(1, ChallengeKind.LOGIC, "某原句", "x", verdict="不成立")]
         assert unaddressed(cs, "某原句仍在。") == []
 
     def test_whitespace_differences_do_not_count_as_a_rewrite(self):
-        cs = [ch("净利润 降幅 小于 营收降幅")]
+        cs = [Challenge(1, ChallengeKind.LOGIC, "净利润 降幅 小于 营收降幅", "x", verdict="成立")]
         assert unaddressed(cs, "净利润降幅小于营收降幅") == cs
 
     def test_quotes_around_the_passage_are_ignored(self):
-        """质疑者常把原句加引号引用，比对时要剥掉。"""
-        cs = [ch('"净利润降幅小于营收降幅"')]
+        cs = [Challenge(1, ChallengeKind.LOGIC, '"净利润降幅小于营收降幅"', "x", verdict="成立")]
         assert unaddressed(cs, "净利润降幅小于营收降幅，故…") == cs
 
 
-class TestReviseFromVerdicts:
-    GOOD = ("## 经营概览\n营业收入同比 [[revenue.yoy@2025FY]]，"
-            "净利润同比 [[net_profit.yoy@2025FY]]，利润降幅大于收入降幅。\n")
+# ── Task 14 的七条 ───────────────────────────────────────────────
 
-    def _client(self, *rs):
-        seen = []
-
-        def c(p):
-            seen.append(p)
-            return rs[min(len(seen) - 1, len(rs) - 1)]
-        c.seen = seen
-        return c
-
-    def test_no_upheld_challenges_returns_the_draft_untouched(self):
-        c = self._client("不该被调用")
-        out, changed = revise_from_verdicts(
-            catalog(), "原正文。", [ch("某句", verdict="不成立")], c)
-        assert out == "原正文。" and changed is False and c.seen == []
-
-    def test_upheld_challenges_trigger_a_rewrite(self):
-        out, changed = revise_from_verdicts(
-            catalog(), "净利润降幅小于营收降幅。",
-            [ch("净利润降幅小于营收降幅")], self._client(self.GOOD))
-        assert changed and "大于" in out
-
-    def test_prompt_lists_the_upheld_challenges(self):
-        c = self._client(self.GOOD)
-        revise_from_verdicts(catalog(), "净利润降幅小于营收降幅。",
-                             [ch("净利润降幅小于营收降幅")], c)
-        assert "净利润降幅小于营收降幅" in c.seen[0]
-
-    def test_prompt_forbids_wholesale_deletion(self):
-        """删光被质疑的段落会得到一篇正确但空洞的报告。"""
-        c = self._client(self.GOOD)
-        revise_from_verdicts(catalog(), "某正文。", [ch("某正文")], c)
-        assert "删除" in c.seen[0] and ("保留" in c.seen[0] or "空洞" in c.seen[0])
-
-    def test_revision_must_satisfy_the_placeholder_contract(self):
-        bad = "净利润同比 -4.50%，降幅大于营收。"
-        c = self._client(bad, self.GOOD)
-        out, _ = revise_from_verdicts(catalog(), "原句。", [ch("原句")], c)
-        assert "4.50%" not in out
-
-    def test_revision_that_ignores_the_challenge_is_rejected(self):
-        """口头接受却原样保留 —— 必须被驳回重写。"""
-        unchanged = "净利润降幅小于营收降幅 [[revenue.yoy@2025FY]]。"
-        c = self._client(unchanged, self.GOOD)
-        out, _ = revise_from_verdicts(
-            catalog(), "净利润降幅小于营收降幅。",
-            [ch("净利润降幅小于营收降幅")], c)
-        assert "小于" not in out
-        assert "未处理" in c.seen[1] or "仍原样" in c.seen[1]
-
-    def test_persistent_failure_raises(self):
-        unchanged = "净利润降幅小于营收降幅 [[revenue.yoy@2025FY]]。"
-        with pytest.raises(RevisionFailed, match="净利润降幅小于"):
-            revise_from_verdicts(
-                catalog(), "净利润降幅小于营收降幅。",
-                [ch("净利润降幅小于营收降幅")],
-                self._client(unchanged), max_attempts=2)
+def test_挑战映射到句号():
+    """成立挑战的原文片段 → 句号（`sentences.locate`），回写时作为初始致命项。"""
+    c = ch(PASSAGE)
+    w, j = Script("改 S3: " + FIXED_S3), Judge()
+    revise_in_loop(catalog(), DRAFT, [c], w, judge=j)
+    assert S.locate(DRAFT, PASSAGE) == [3]
+    assert "[S3]" in w.prompts[0]
+    assert "挑战" in w.prompts[0] and "S3" in w.prompts[0] and "第 1 项" in w.prompts[0]
 
 
-# ── 回写不得把正文掏空：规则此前只写在提示词里 ────────────────────
-#
-# **贵州茅台全流程实跑（600519 第一阶段）。** 辩论 2 项挑战成立并回写，
-# 简报从应有的八节塌缩成三节，23KB 量级的正文只剩 6KB —— 而保留下来的两节
-# 恰好就是那两条挑战的主题。宏观环境、行业格局、竞争格局、公司经营、财务
-# 结构、风险提示连同已经花钱写出、已经通过全部闸门的内容一起消失。
-#
-# 为什么两道验收都没拦住:
-#   · `_violations` —— 截断后的文本**完全满足**占位符契约，它只是更短
-#   · `unaddressed` —— 查的是「被质疑的原句是否仍原样存在」。**这条检查
-#     反过来奖励删除**: 把那句话删掉是通过它最省力的办法，把整节删掉更
-#     保险。验收条件写的是「那句话不许原样留着」，而我们要的是「那句话被
-#     改对了」—— 两者之差正好是模型这次走的那条路。
-#
-# 而「不要整段删光」这条规则**一直写在 `_RULES` 里**，`test_prompt_forbids_
-# wholesale_deletion` 还专门钉住了它在提示词里。提示词是对模型的请求，是最
-# 弱的那种执行；而「章节丢了」「正文缩了一大半」是代码能独立观测的事实。
-#
-# 对照: 生益科技第二阶段同样回写了 3 项，研报从 29.6KB **涨到** 31.7KB。
-# 同一段代码、同一组检查，模型的两种行为都合法 —— 所以这不是代码写错了，
-# 是验收条件弱到让两种行为都通过。
-# 回写测试的原稿夹具。每节都带一段有实质长度的分析 —— 夹具必须像真产物。
-# 第一版写成每节一句「若干。」，于是「标题留着、内容删光」那一稿反而有原文
-# 90% 的长度（标题占了大头），长度兜底测不出来: **夹具不真实，测试就测不到
-# 它要测的东西**，与本仓库踩过的「测试输入分布与生产不一致」同类。
-_PARA = ("该节对相关事实逐项展开，说明口径、同业位置与其对后续假设的影响，"
-         "并指出哪些结论可由清单内的事实支撑、哪些只能作为方向性参考。")
-_DRAFT = "\n\n".join(
-    [f"## {t}\n{_PARA}" for t in ("投资要点", "宏观环境", "行业格局")]
-    + [f"## 公司经营\n净利润降幅小于营收降幅，"
-       f"营收同比 [[revenue.yoy@2025FY]]。{_PARA}"]
-    + [f"## {t}\n{_PARA}" for t in ("财务结构", "风险提示")]) + "\n"
+def test_裁决者补写句号():
+    """辩论阶段 locate 映射不上、由裁决者补写了句号（`Challenge.sentences`）→ 照样回写。"""
+    c = ch("完全对不上任何句子的片段", sentences=(3,))
+    out, disputes, rounds, notes = revise_in_loop(
+        catalog(), DRAFT, [c], Script("改 S3: " + FIXED_S3), judge=Judge())
+    assert "大于营收降幅" in out and not any("无法定位" in n for n in notes)
+    assert disputes == []
 
 
-class TestRevisionMustNotGutTheReport:
-    DRAFT = _DRAFT
-
-    # 只剩被质疑的那一节 —— 茅台那次的形状
-    GUTTED = ("## 公司经营\n净利润降幅大于营收降幅，"
-              "营收同比 [[revenue.yoy@2025FY]]。\n")
-
-    # 章节齐全、只改站不住的那一句
-    FIXED = DRAFT.replace("净利润降幅小于营收降幅", "净利润降幅大于营收降幅")
-
-    def _client(self, *rs):
-        seen = []
-
-        def c(p):
-            seen.append(p)
-            return rs[min(len(seen) - 1, len(rs) - 1)]
-        c.seen = seen
-        return c
-
-    def _ch(self):
-        return [ch("净利润降幅小于营收降幅")]
-
-    def test_丢了章节的修订稿被驳回并重写(self):
-        c = self._client(self.GUTTED, self.FIXED)
-        out, changed = revise_from_verdicts(catalog(), self.DRAFT,
-                                            self._ch(), c)
-        assert changed and out.strip() == self.FIXED.strip(), "塌缩的那一稿被收下了"
-        assert len(c.seen) == 2, "没有驳回重写"
-
-    def test_驳回信息要列出丢掉的章节(self):
-        """只说「不许删」模型无从定位 —— 驳回信息必须说清怎么改才能通过，
-        这是本仓库已有的一条教训（见 basis.py 的 _REPORT_GUIDANCE）。"""
-        c = self._client(self.GUTTED, self.FIXED)
-        revise_from_verdicts(catalog(), self.DRAFT, self._ch(), c)
-        assert "宏观环境" in c.seen[1] and "风险提示" in c.seen[1]
-
-    def test_一直丢章节则拒绝交付修订稿(self):
-        """用尽重试后抛 RevisionFailed —— 调用方据此保留未修订稿并标注，
-        那条兜底已经在 full._debate_and_revise 里（两阶段共用）。"""
-        c = self._client(self.GUTTED)
-        with pytest.raises(RevisionFailed, match="章节"):
-            revise_from_verdicts(catalog(), self.DRAFT, self._ch(), c)
-
-    def test_章节齐全的正常修订不被误判(self):
-        out, changed = revise_from_verdicts(catalog(), self.DRAFT,
-                                            self._ch(), self._client(self.FIXED))
-        assert changed and "大于" in out
-
-    def test_章节齐全但正文被掏空同样驳回(self):
-        """标题留着、内容删光是同一种损失的另一张脸 —— 只查标题会漏掉它。"""
-        hollow = "\n\n".join(
-            f"## {t}\n略。" for t in ("投资要点", "宏观环境", "行业格局",
-                                      "财务结构", "风险提示")
-        ) + ("\n\n## 公司经营\n营收同比 [[revenue.yoy@2025FY]]，"
-             "净利润降幅大于营收降幅。\n")
-        c = self._client(hollow, self.FIXED)
-        out, _ = revise_from_verdicts(catalog(), self.DRAFT, self._ch(), c)
-        assert len(c.seen) == 2, "被掏空的那一稿被收下了"
-        assert out.strip() == self.FIXED.strip(), \
-            "最终交付的不是章节与分析都完整的那一稿"
-
-    def test_新增章节不算丢(self):
-        """补上被忽略的反面证据可能需要新起一节，这是正当修订。"""
-        added = self.FIXED + "\n## 反面证据\n补充若干。\n"
-        out, changed = revise_from_verdicts(catalog(), self.DRAFT,
-                                           self._ch(), self._client(added))
-        assert changed and "反面证据" in out
+def test_回写只改点名句_其余不变():
+    out, disputes, rounds, notes = revise_in_loop(
+        catalog(), DRAFT, [ch(PASSAGE)], Script("改 S3: " + FIXED_S3), judge=Judge())
+    assert out == DRAFT.replace("净利润降幅小于营收降幅", "净利润降幅大于营收降幅")
+    for k in (1, 2, 4):
+        assert S.split(out)[k - 1].text == S.split(DRAFT)[k - 1].text
+    assert disputes == [] and notes == [] and len(rounds) == 1
+    assert rounds[0].patches[0].op == "改" and rounds[0].rejected == []
 
 
-class TestRevisionMaterials:
-    _client = TestReviseFromVerdicts._client
-    GOOD = TestReviseFromVerdicts.GOOD
+def test_删句数超过点名句数_代码致命():
+    """旧「丢章节、缩水 40%」守卫的替身：本轮删句数 > 本轮点名句数 → 代码致命「删除过多」。"""
+    from ir_agent import revision
 
-    def test_revision_materials_prefix(self):
-        from ir_agent import revision
-        c = self._client(self.GOOD)
-        revise_from_verdicts(catalog(), "净利润降幅小于营收降幅。",
-                             [ch("净利润降幅小于营收降幅")], c, materials="MAT-Y")
-        assert c.seen[0].startswith("MAT-Y")
-        c2 = self._client(self.GOOD)
-        revise_from_verdicts(catalog(), "净利润降幅小于营收降幅。",
-                             [ch("净利润降幅小于营收降幅")], c2)
-        assert c2.seen[0].startswith(revision._RULES)
+    shrunk = "## 公司经营\n风险可控。\n"          # 4 句 → 2 句，只点名了 1 句
+    vs = revision.delete_guard(DRAFT, shrunk, named=1)
+    assert [(v.kind, v.level, v.origin, v.subject) for v in vs] == [
+        ("代码", "致命", "code", "删除过多")]
+    assert "2" in vs[0].why and "1" in vs[0].why
+    assert revision.delete_guard(DRAFT, DRAFT.replace("风险可控。\n", ""), named=1) == []
+    # 新增句不算删除；增删相抵只看净减少
+    assert revision.delete_guard(DRAFT, DRAFT + "补充一句。\n", named=0) == []
+
+
+def test_删除守卫接在循环里_按本轮点名句数():
+    """守卫不是摆设：stage 的逐轮检查（`round_check`）把本轮点名句数交给 `delete_guard`。"""
+    from ir_agent import revision
+
+    seen = {}
+    real = RL.run
+
+    def spy(writer, judge, stage, **kw):      # 只取 stage（额度状态保持全新），不跑循环
+        seen["stage"] = stage
+        raise revision.MR.ReviewStop("停", [])
+
+    import unittest.mock as mock
+    with mock.patch.object(revision.RL, "run", spy), pytest.raises(RevisionFailed):
+        revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], Script("改 S3: " + FIXED_S3), judge=Judge())
+    check = seen["stage"].round_check
+    gone = "## 公司经营\n风险可控。\n"
+    vs = check(DRAFT, gone, {3})
+    assert vs and vs[0].subject == "删除过多" and vs[0].origin == "code" and vs[0].level == "致命"
+    assert check(DRAFT, DRAFT.replace("风险可控。\n", ""), {3}) == []
+
+
+def test_裸数字_代码致命():
+    """回写路径保留裸数字审计（`analyst._violations`）：补丁里写出字面数字 → 带句号的代码致命，退回重写。"""
+    bad = "改 S3: 净利润降幅大于营收降幅，净利润同比 -4.50%。"
+    w = Script(bad, "改 S3: " + FIXED_S3)
+    out, disputes, rounds, notes = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge())
+    first = rounds[0].code
+    assert first and first[0].origin == "code" and first[0].level == "致命"
+    assert first[0].sentences == (3,) and "4.50%" not in out
+    assert len(rounds) == 2 and out.count("净利润降幅大于营收降幅") == 1 and disputes == []
+    assert "S3" in w.prompts[1]
+
+
+def test_无法定位的挑战_写入说明不静默丢弃():
+    w, j = Script("不该被调用"), Judge()
+    out, disputes, rounds, notes = revise_in_loop(
+        catalog(), DRAFT, [ch("正文里根本没有这句话")], w, judge=j)
+    assert out == DRAFT and disputes == [] and rounds == []
+    assert notes == ["挑战第 1 项无法定位原句，未回写"]
+    assert w.prompts == [] and j.prompts == []
+
+
+class Dispatch:
+    """审核者三种提示词（审核 / 亲改 / 第二审核）各给一份答案。"""
+
+    def __init__(self):
+        self.prompts = []
+        self.review = Judge({("挑战", "第 1 项"): "致命"}, sentences={"挑战": (3,)})
+
+    def __call__(self, prompt):
+        self.prompts.append(prompt)
+        if "亲自修改涉及的句子" in prompt:
+            return "[挑战] 第 1 项\n改 S3: " + FIXED_S3
+        if "**最终稿（含亲改，已编句号）**" in prompt:
+            return "[挑战] 第 1 项：原判定 成立　修改稿 仍致命　亲改仍没落实"
+        return self.review(prompt)
+
+
+def test_三轮仍致命_正文带标记继续_写争议记录(tmp_path):
+    w = Script("改 S3: 净利润降幅与营收降幅相当，净利润同比 [[net_profit.yoy@2025FY]]。",
+               "改 S3: 净利润降幅略有不同，净利润同比 [[net_profit.yoy@2025FY]]。",
+               "改 S3: 净利润降幅仍有分歧，净利润同比 [[net_profit.yoy@2025FY]]。")
+    j = Dispatch()
+    out, disputes, rounds, notes = revise_in_loop(
+        catalog(), DRAFT, [ch(PASSAGE)], w, judge=j, out=tmp_path)
+    assert len(rounds) == 3 and len(disputes) == 1
+    marker = escalation.MARKER.format(module="研报正文", anchor=disputes[0].anchor)
+    assert marker in out, "争议句要在正文里带标记"
+    assert out.replace(marker, "").count("净利润降幅仍有分歧") == 1, "保留撰写者第 3 轮的版本"
+    rec = tmp_path / "争议记录_研报正文.md"
+    assert rec.exists() and "第 1 项" in rec.read_text(encoding="utf-8")
+    loop = json.loads((tmp_path / "report_loop.json").read_text(encoding="utf-8"))
+    assert loop["escalated"] is True and len(loop["rounds"]) == 3
+    assert any("争议记录_研报正文.md" in n for n in notes)
+    assert any("升级处理" in n for n in notes), "升级披露要进说明（--value 之后没有门）"
+
+
+# ── 补充：旧测试的新路径替身 ─────────────────────────────────────
+
+def test_没有成立的挑战_原样返回_不调用模型():
+    w, j = Script("不该被调用"), Judge()
+    out, disputes, rounds, notes = revise_in_loop(
+        catalog(), "原正文。", [ch("某句", verdict="不成立")], w, judge=j)
+    assert (out, disputes, rounds, notes) == ("原正文。", [], [], [])
+    assert w.prompts == [] and j.prompts == []
+
+
+def test_撰写者提示词带成立的挑战与裁决理由_且禁止整段删光():
+    w = Script("改 S3: " + FIXED_S3)
+    revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge())
+    p = w.prompts[0]
+    assert "净利润降幅其实更大" in p, "裁决理由要交给撰写者"
+    assert "不要整段删光" in p and "保留" in p
+    assert "改 S12" in p and "删 S12" in p and "增 S12后" in p, "补丁格式说明（12.6）"
+    assert "只输出修订后的完整正文" not in p, "旧的整稿输出要求已删除"
+
+
+def test_材料包放在提示词最前():
+    w = Script("改 S3: " + FIXED_S3)
+    revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge(), materials="MAT-Y")
+    assert w.prompts[0].startswith("MAT-Y")
+    w2 = Script("改 S3: " + FIXED_S3)
+    from ir_agent import revision
+    revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w2, judge=Judge())
+    assert w2.prompts[0].startswith(revision._RULES)
+
+
+def test_审核者提示词_材料_句号稿_已成立的挑战():
+    j = Judge()
+    revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], Script("改 S3: " + FIXED_S3), judge=j,
+                   materials="MAT-Y")
+    p = j.prompts[0]
+    assert "MAT-Y" in p and "[S3]" in p and "- [挑战] 第 1 项" in p
+    assert "句：S3,S7" in p, "REVIEW_FORMAT"
+    assert "已落实" in p, "「通过」表示已落实"
+
+
+def test_裁决者口头接受却原样保留_被判致命退回():
+    """旧「改了等于没改」检查的替身：审核者判致命 → 第 2 轮带建议退回，改对后通过。"""
+    j = Judge({("挑战", "第 1 项"): "致命"}, {}, sentences={"挑战": (3,)})
+    w = Script("改 S3: 净利润降幅小于营收降幅，净利润同比 [[net_profit.yoy@2025FY]]。",
+               "改 S3: " + FIXED_S3)
+    out, disputes, rounds, _ = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=j)
+    assert len(rounds) == 2 and "小于" not in out and disputes == []
+    assert "建议：改挑战第 1 项" in w.prompts[1]
+
+
+def test_改未点名的句子_被拒_正文不变_驳回信息点名():
+    """旧「丢章节被驳回并重写」的替身：只许动被点名的句子，其余由代码保证一字不动。"""
+    gut = "删 S1\n删 S2\n删 S4\n改 S3: " + FIXED_S3
+    w = Script(gut, "改 S3: " + FIXED_S3)
+    out, disputes, rounds, _ = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge())
+    assert rounds[0].rejected and len(rounds[0].rejected) == 3
+    assert [s.text for s in S.split(out)] == [
+        "## 公司经营", "营收同比 [[revenue.yoy@2025FY]]。", FIXED_S3, "风险可控。"]
+    assert "S1" in w.prompts[1] and "未被点名" in w.prompts[1], "驳回信息点名被拒的句子"
+
+
+def test_一直想删别的句子_正文不会被掏空():
+    w = Script("删 S1\n删 S2\n删 S4")
+    out, disputes, rounds, _ = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge())
+    for t in ("## 公司经营", "营收同比 [[revenue.yoy@2025FY]]。", "风险可控。"):
+        assert t in out
+
+
+def test_新增句不算删除_增补丁照常应用():
+    w = Script("改 S3: " + FIXED_S3 + "\n增 S3后: 另需补充反面证据。")
+    out, disputes, rounds, _ = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge())
+    assert "另需补充反面证据。" in out and rounds[0].rejected == [] and disputes == []
+
+
+def test_撰写者的开场白不影响补丁():
+    w = Script("好的，以下是修改：\n改 S3: " + FIXED_S3)
+    out, _, rounds, _ = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge())
+    assert "大于营收降幅" in out and rounds[0].rejected == [] and len(rounds) == 1
+
+
+def test_审核者答不全_抛RevisionFailed_调用方保留未修订稿():
+    j = Judge(skip={("挑战", "第 1 项")})
+    with pytest.raises(RevisionFailed, match="审核未完成"):
+        revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], Script("改 S3: " + FIXED_S3), judge=j)
+
+
+def test_默认审核者就是撰写用的客户端():
+    """judge 缺省 = client（同一个客户端、无历史），第二审核者也是它。"""
+    w = Script("改 S3: " + FIXED_S3, "[挑战] 第 1 项：通过")
+    out, *_ = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w)
+    assert "大于营收降幅" in out
+
+
+def test_争议标记里的锚点序号不算正文裸数字():
+    """report.md 带「待人工裁决：…#第1项」标记后仍要过 `audit`：标记是代码加的，序号不是正文数字。"""
+    from ir_agent.citation import audit_bare_numbers
+    m = escalation.MARKER.format(module="研报正文", anchor="第1项")
+    assert audit_bare_numbers("净利润同比 [[net_profit.yoy@2025FY]]。" + m) == []
+    assert audit_bare_numbers("净利润同比 4.5%。" + m) == ["4.5%"]
+
+
+# ── 修复轮 1：不得对整篇正文盲重写 ───────────────────────────────
+
+def _ev():
+    from tests.test_attribution import _ev as ev
+    return ev()
+
+
+def test_无占位符句子的出处违规_带句号定位_不整稿重写():
+    """复现：补丁把 S3 改成「据西南证券研报指出，「…」」（无占位符、出处查不到）。
+    旧实现的「全文校验」没有句号 → 循环整稿重写，撰写者手里没有原文，正文被换成别的东西。"""
+    cat = catalog()
+    cat.evidence = _ev()
+    bad = "改 S3: 净利润降幅大于营收降幅，据西南证券研报指出，「行业景气度已全面回升」。"
+    w = Script(bad, "改 S3: " + FIXED_S3)
+    out, disputes, rounds, notes = revise_in_loop(cat, DRAFT, [ch(PASSAGE)], w, judge=Judge())
+    r1 = rounds[0].code
+    assert r1 and all(v.sentences for v in r1), "本阶段不得产出无句号的代码致命项"
+    assert any(v.sentences == (3,) for v in r1)
+    assert len(rounds) == 2 and "全稿" not in w.prompts[1], "第 2 轮必须是补丁轮"
+    assert [s.text for s in S.split(out)] == [
+        "## 公司经营", "营收同比 [[revenue.yoy@2025FY]]。", FIXED_S3, "风险可控。"]
+
+
+def test_原稿里就有的整稿问题不算撰写者的(): 
+    """原稿本来就有的整稿级问题（这里：出处查不到的转述）不是本轮补丁引入的，不得因此致命。"""
+    from ir_agent import revision
+    cat = catalog()
+    cat.evidence = _ev()
+    orig = "据西南证券研报指出，「行业景气度已全面回升」。\n营收同比 [[revenue.yoy@2025FY]]。\n"
+    assert revision._issues(orig, cat) != []
+    assert revision._issues(orig, cat, original=orig) == []
+
+
+def test_删除过多带句号_且对照原稿而非上一轮():
+    from ir_agent import revision
+    seen = {}
+    real = RL.run
+
+    def spy(writer, judge, stage, **kw):      # 只取 stage（额度状态保持全新），不跑循环
+        seen["stage"] = stage
+        raise revision.MR.ReviewStop("停", [])
+
+    import unittest.mock as mock
+    with mock.patch.object(revision.RL, "run", spy), pytest.raises(RevisionFailed):
+        revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], Script("改 S3: " + FIXED_S3), judge=Judge())
+    check = seen["stage"].round_check
+    half = "## 公司经营\n风险可控。\n"
+    v = check(half, half, {3})        # 与上一轮相同，但比原稿少 2 句，点名只有 1
+    assert v and v[0].subject == "删除过多" and v[0].sentences, "删除过多必须带句号"
+
+
+def test_整稿重写提示词带当前编号稿():
+    """所有环节：整稿重写轮的提示词必须带当前（或最后一份可读的）编了句号的稿子。"""
+    from tests.test_review_loop import Writer, stage as mk
+    w = Writer(["甲。坏", "甲。乙。"])
+    RL.run(w, Judge({}), mk(), max_rounds=2)
+    p = w.prompts[1]
+    assert "输出**全稿**" in p and "[S2] 坏" in p and "[S1] 甲。" in p
+
+    w2 = Writer(["甲。乙。", "改 S1: 坏。", "甲。乙。"])
+    j = Judge({"论点": "致命"}, {}, sentences={"论点": (1,)})
+    RL.run(w2, j, mk(), max_rounds=3)
+    # 第 3 轮的提示词（若是整稿轮）不适用；这里只钉：读不出的稿子之后，提示词里有最后一份可读稿
+    assert any("[S1] 甲。" in q for q in w2.prompts[1:])
+
+
+def test_争议标记只豁免真实形状():
+    from ir_agent.citation import audit_bare_numbers
+    real = escalation.MARKER.format(module="研报正文", anchor="第1项")
+    assert audit_bare_numbers("甲 [[a@b]]。" + real) == []
+    assert audit_bare_numbers("甲 [[a@b]]。【待人工裁决：增长25%】") == ["25%"]

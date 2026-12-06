@@ -19,7 +19,7 @@ def _wire(monkeypatch, pack=("W-PACK", "D-PACK"), notes=("超长说明",)):
         seen["context"] = kw.get("context")
         return "正文", None
 
-    def fake_debate(cat, body, client, period, materials="", material_notes=None):
+    def fake_debate(cat, body, client, period, materials="", material_notes=None, out=None):
         seen["materials"], seen["notes"] = materials, material_notes
         return body, 0, "", ""
 
@@ -95,11 +95,11 @@ def test_revise_gets_materials(monkeypatch):
     def fake_run(cat, draft, client, period="", materials=""):
         return DebateResult(challenges=[c])
 
-    def fake_revise(cat, body, challenges, client, materials=""):
+    def fake_revise(cat, body, challenges, client, *, materials="", judge=None, out=None):
         got["materials"] = materials
-        return body, True
+        return body, [], [], []
     monkeypatch.setattr(full, "run_debate", fake_run)
-    monkeypatch.setattr(full, "revise_from_verdicts", fake_revise)
+    monkeypatch.setattr(full, "revise_in_loop", fake_revise)
     full._debate_and_revise(_cat(), "正文", None, "2026FY", materials="D-PACK")
     assert got["materials"] == "D-PACK"
 
@@ -110,3 +110,33 @@ def test_debate_module_untouched_by_default():
     sig = inspect.signature(full._debate_and_revise)
     assert sig.parameters["materials"].default == "" and sig.parameters["material_notes"].default is None
     assert debate.run_debate.__defaults__ is not None
+
+
+def test_回写说明进清单_带辩论回写前缀_登记了标记(monkeypatch, tmp_path):
+    """回写的说明（无法定位未回写、争议标记、升级披露）是清单条目：前缀要登记在 `research._PREFIX`，
+    否则会被渲染成「未生成」（清单生产者的既有纪律）。"""
+    from ir_agent import research
+    c = Challenge(index=2, kind=ChallengeKind.UNSOURCED, passage="某句", objection="无据", verdict="成立")
+    monkeypatch.setattr(full, "run_debate", lambda *a, **k: DebateResult(challenges=[c]))
+    monkeypatch.setattr(full, "revise_in_loop", lambda *a, **k: (
+        "正文", [], [], ["挑战第 2 项无法定位原句，未回写"]))
+    body, n, md, note = full._debate_and_revise(_cat(), "正文", None, "2026FY", out=tmp_path)
+    assert note.startswith("辩论回写：") and "挑战第 2 项无法定位原句，未回写" in note
+    assert research._mark(note) == "  ⚠ "
+
+
+def test_回写把out交给回写_并清掉上次的争议记录(monkeypatch, tmp_path):
+    got = {}
+    c = Challenge(index=1, kind=ChallengeKind.LOGIC, passage="某句", objection="x", verdict="成立")
+    (tmp_path / "争议记录_研报正文.md").write_text("旧", encoding="utf-8")
+    (tmp_path / "report_loop.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(full, "run_debate", lambda *a, **k: DebateResult(challenges=[c]))
+
+    def fake(cat, body, challenges, client, *, materials="", judge=None, out=None):
+        got["out"] = out
+        return body, [], [], []
+    monkeypatch.setattr(full, "revise_in_loop", fake)
+    full._debate_and_revise(_cat(), "正文", None, "2026FY", out=tmp_path)
+    assert got["out"] == tmp_path
+    assert not (tmp_path / "争议记录_研报正文.md").exists(), "过期的争议记录不能留给这次的产物清单"
+    assert not (tmp_path / "report_loop.json").exists()

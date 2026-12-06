@@ -202,7 +202,8 @@ class TestRounds:
         assert (v.kind, v.level, v.origin) == ("代码", "致命", "code")
         assert v.why.startswith("无法读数：")
         assert "整稿" not in p.prompts[0] and "输出**全稿**" in p.prompts[1]
-        assert "当前稿（已编句号）" not in p.prompts[1]
+        # 修复轮 1：整稿重写的提示词也要带当前（读不出的）编了句号的稿子，撰写者才有的放矢
+        assert "当前稿（已编句号）" in p.prompts[1] and "[S1] 胡言乱语" in p.prompts[1]
         assert res.rounds == 2 and m.model.mode == "变化"
 
     def test_三轮都读不出来_停下并带最后一稿(self):

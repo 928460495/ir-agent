@@ -12,6 +12,8 @@
 5. 审核者看到 `numbered(稿)`；第 2 轮起附 `REVIEW_ROUND2`、上一轮结论和 `before_after`。
 6. 每轮通过的条件：审核致命项和代码致命项都为零。
 7. 审核者答不全（`ReviewIncomplete`，补答 `JUDGE_TRIES` 次仍不全）：抛 `AR.ReviewStop`。
+   `start_fatal`（与 `start_draft` 同给）：正文已存在、致命项由调用方给出（辩论回写）——第 1 轮撰写者
+   直接按这些致命项出补丁，之后与其余轮相同。
 8. `max_rounds` 轮后仍有致命项：升级（`_escalate` → `escalation.escalate`），`escalated=True`。
 """
 from __future__ import annotations
@@ -50,6 +52,10 @@ class Stage:
     catalog: str = ""
     hay: str = ""
     extra_kinds: tuple = ("代码",)
+    # 撰写者改完稿、读数之前的逐轮检查：`round_check(改前稿, 改后稿, 本轮点名句号) -> [Verdict]`
+    # （补丁轮的点名句号是 `named`，整稿重写轮是空集），结果并入本轮代码致命项。
+    # 辩论回写的「删句数不得超过点名句数」守卫用它（spec 5.6）；第 1 轮出全稿时不调用。
+    round_check: Callable[[str, str, set], list] | None = None
 
 
 @dataclass
@@ -85,12 +91,15 @@ def _code_v(subject: str, why: str) -> Verdict:
     return Verdict("代码", subject, "致命", why, origin="code")
 
 
-def _feedback(n: int, verdicts: list) -> str:
+def _feedback(n: int, verdicts: list, seeded: bool = False) -> str:
     fatal = [v for v in verdicts if v.level == "致命"]
     note = [v for v in verdicts if v.level == "提醒"]
     todo = [v for v in verdicts if v.level == "待采集"]
-    lines = [f"**上一轮审核结果（第 {n} 轮）**：以下为致命项，必须修改"
-             "（每条带句号与审核者的修改建议）："]
+    head = ("**待落实的致命项（来自调用方，如辩论裁决）**：以下必须修改（每条带句号与理由）："
+            if seeded else
+            f"**上一轮审核结果（第 {n} 轮）**：以下为致命项，必须修改"
+            "（每条带句号与审核者的修改建议）：")
+    lines = [head]
     lines += [f"- {v.line()}" for v in fatal]
     if note:
         lines += ["以下为提醒（可改可不改）："] + [f"- {v.line()}" for v in note]
@@ -131,7 +140,8 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
 
 
 def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=None,
-        ledger=None, as_of=None, start_draft: str | None = None) -> LoopResult:
+        ledger=None, as_of=None, start_draft: str | None = None,
+        start_fatal: list | None = None) -> LoopResult:
     judge2 = judge2 if judge2 is not None else judge
     rounds: list[LoopRound] = []
     draft = ""
@@ -143,19 +153,25 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
     view = None
     last_ok = None               # (稿, 读数)：最后一次读得出的稿
     res = ReviewResult()
+    seeded = start_draft is not None and bool(start_fatal)
+    if seeded:                   # 正文已存在、致命项由调用方给出：第 1 轮撰写者直接出补丁
+        draft = start_draft
+        prev_verdicts = list(start_fatal)
+        prev_fatal = [v for v in start_fatal if v.level == "致命"]
     for n in range(1, max_rounds + 1):
         old = draft
         applied = None
         patches: list = []
         rejected: list = []
         code: list = []
-        if n == 1 and start_draft is not None:
+        first_seed = seeded and n == 1
+        if n == 1 and start_draft is not None and not seeded:
             raw, draft = "", start_draft
         else:
-            full = n == 1 or bool(prev_unreadable)
+            full = (n == 1 and not seeded) or bool(prev_unreadable)
             named: set = set()
             append = False
-            if n > 1 and not full:
+            if (n > 1 or first_seed) and not full:
                 for v in prev_fatal:
                     named |= set(v.sentences)
                     append = append or v.new
@@ -164,17 +180,20 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
                         named, append = set(prev_named), prev_append   # 只是格式不对：重来一次
                     else:
                         full = True      # 致命项都没有句号：整稿重写
-            if n == 1:
+            if n == 1 and not seeded:
                 wp = stage.prompt
             elif full:
                 reason = prev_unreadable or "致命项没有对应的句号"
-                wp = (f"{stage.prompt}\n\n{RP.FULL_REDRAFT.format(reason=reason)}\n"
+                # 撰写者手里要有稿子：当前稿读不出时用最后一份读得出的稿（都没有就用当前稿）
+                base = last_ok[0] if (prev_unreadable and last_ok) else draft
+                shown = (f"**当前稿（已编句号）**\n{S.numbered(base)}\n\n" if base.strip() else "")
+                wp = (f"{stage.prompt}\n\n{RP.FULL_REDRAFT.format(reason=reason)}\n{shown}"
                       f"{_feedback(n - 1, prev_verdicts)}\n")
             else:
                 wp = (f"{stage.prompt}\n\n{RP.REVIEW_NOTE}\n**当前稿（已编句号）**\n"
-                      f"{S.numbered(draft)}\n\n{_feedback(n - 1, prev_verdicts)}\n")
+                      f"{S.numbered(draft)}\n\n{_feedback(n - 1, prev_verdicts, first_seed)}\n")
             raw = writer(wp)
-            if n == 1 or full:
+            if (n == 1 and not seeded) or full:
                 draft = raw
             else:
                 patches, bad = S.parse_patches(S.strip_labels(raw))
@@ -185,6 +204,8 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
                     rejected.append("没有可识别的补丁")
                 code += [_code_v(FORMAT, r) for r in rejected]
                 prev_named, prev_append = named, append
+        if stage.round_check is not None and not (n == 1 and not seeded):
+            code += list(stage.round_check(old, draft, set() if full else set(named)))
         try:
             view = stage.read(draft)
         except Unreadable as e:
@@ -202,7 +223,11 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
         notes += [v.line() for v in code]
         facts_txt = "\n".join(f"- {x}" for x in notes) or "（代码读数与核对没有发现问题）"
         extra = ""
-        if n > 1 and applied is not None:
+        if first_seed and applied is not None:
+            todo_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)
+            extra = (f"\n**调用方交给撰写者的致命项（本轮要核对是否已落实）**\n{todo_lines}\n\n"
+                     f"**本轮改动（改前 / 改后）**\n{S.before_after(old, applied)}\n")
+        elif n > 1 and applied is not None:
             prev_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)
             extra = (f"\n{RP.REVIEW_ROUND2.format(n=n)}\n**你上一轮的结论**\n{prev_lines}\n\n"
                      f"**本轮改动（改前 / 改后）**\n{S.before_after(old, applied)}\n")

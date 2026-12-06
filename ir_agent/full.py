@@ -30,7 +30,7 @@ from ir_agent.research import (
     assumption_template,
     next_actions,
 )
-from ir_agent.revision import RevisionFailed, revise_from_verdicts
+from ir_agent.revision import RevisionFailed, revise_in_loop
 from ir_agent.sources import eastmoney
 from ir_agent.xlsx import build_workbook
 
@@ -1308,8 +1308,13 @@ def _build_evidence(r, code: str):
 
 
 def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
-                       material_notes: list[str] | None = None):
-    """辩论 → 回写。返回 (正文, 成立挑战数, 辩论记录, 失败说明)。
+                       material_notes: list[str] | None = None, out=None):
+    """辩论 → 回写。返回 (正文, 成立挑战数, 辩论记录, 说明)。
+
+    回写走统一审核循环（`revision.revise_in_loop`，spec 5.6a）：成立的挑战按句补丁、裁决者兼审核者。
+    三轮仍有争议的句子在正文里带标记继续；给了 `out` 时写 `争议记录_研报正文.md` 与
+    `report_loop.json`（调用方据文件在不在列入产物清单）。说明是一条（可多行）清单条目，
+    失败说明与升级披露、争议提示、「无法定位未回写」都走它。
 
     **两个阶段共用这一份。** 第一阶段辩论简报、第二阶段辩论完整研报，而
     「这一步失败不该毙掉已经写好的正文」这条保证两处都要有 —— 同一条道理
@@ -1317,6 +1322,10 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
     两处 except 的元组、辩论三方的指令），不再添第四处。
     """
     print("多空辩论…", file=sys.stderr)
+    if out is not None:      # 上一次运行留下的回写产物与这次无关
+        from ir_agent import revision
+        (Path(out) / f"争议记录_{revision.MODULE}.md").unlink(missing_ok=True)
+        (Path(out) / revision.LOOP_JSON).unlink(missing_ok=True)
     try:
         d = run_debate(cat, draft=body, client=client, period=period, materials=materials)
     except (DebateRefused, ClaudeCliError) as e:
@@ -1347,7 +1356,12 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
     if d.upheld_count:
         print(f"回写 {d.upheld_count} 项成立的挑战…", file=sys.stderr)
         try:
-            body, _ = revise_from_verdicts(cat, body, d.challenges, client, materials=materials)
+            body, _disputes, _rounds, rnotes = revise_in_loop(
+                cat, body, d.challenges, client, materials=materials, out=out)
+            if rnotes:
+                note = "\n".join(rnotes)
+                if not note.startswith("辩论回写："):
+                    note = "辩论回写：" + note
         except (RevisionFailed, ClaudeCliError) as e:
             # **回写失败不该毙掉整篇报告。** 正文已通过全部闸门、辩论也已
             # 留痕，只是某条挑战没能落实到文字上。丢掉全部产出，读者既拿
@@ -3767,6 +3781,9 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         if debate_md:
             (out / DEBATE_REPORT).write_text(debate_md, encoding="utf-8")
             arts["辩论记录（完整研报）"] = str(out / DEBATE_REPORT)
+        # 回写有争议时 report.md 里带「待人工裁决」标记，争议记录必须出现在产物清单（spec 5.5）
+        if (dispute_md := out / "争议记录_研报正文.md").exists():
+            arts["争议记录（研报正文）"] = str(dispute_md)
         if full:
             r.audit = audit(full, r.ledger, r.store, as_of=r.as_of)
             # 附录追加在 `audit()` **之后**：它是代码写的、不是模型写的，
@@ -3911,7 +3928,7 @@ def _write_full_report(code, r, brief, model, dcf_res, bundle, out=None, caveat=
         # 它们都在模型内部查一致性。质疑者是唯一被要求「找出站不住的地方」
         # 的角色，荒谬的量级恰恰是最容易被看出来的那种站不住。
         full, _upheld, debate_md, dnote = _debate_and_revise(
-            cat, full, client, r.period, materials=dpack, material_notes=dnotes)
+            cat, full, client, r.period, materials=dpack, material_notes=dnotes, out=out)
         return full, client.total_cost_usd, "", debate_md, dnote
     except (AnalystRefused, ClaudeCliError) as e:
         dumped = _dump_refused(out, getattr(e, "raw", ""), WRITE_FAILED_REPORT) if out else ""

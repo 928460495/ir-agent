@@ -193,7 +193,7 @@ def test_修订路径共用同一副闸门():
     import inspect
 
     from ir_agent import revision
-    assert "_violations" in inspect.getsource(revision.revise_from_verdicts)
+    assert "_violations" in inspect.getsource(revision._issues)
 
 
 def test_提示词讲清规则():

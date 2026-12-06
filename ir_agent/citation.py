@@ -220,10 +220,15 @@ def resolves(placeholder: str, ledger: FactLedger, as_of: date) -> bool:
     return True
 
 
+_DISPUTE_MARK = re.compile(r"【待人工裁决：争议记录_[^】#]+\.md#[^】]*】")
+
+
 def audit_bare_numbers(text: str) -> list[str]:
     """返回正文中未经账本的裸数字。空列表 = 全部数字可溯源。"""
     stripped = REF_RE.sub(" ", text)
     stripped = _LABELS.sub(" ", stripped)
+    # 争议标记 `【待人工裁决：争议记录_研报正文.md#第1项】` 是代码加的，锚点里的序号不是正文数字
+    stripped = _DISPUTE_MARK.sub(" ", stripped)
     return [m.group(0).strip() for m in _NUMERIC.finditer(stripped) if m.group(0).strip()]
 
 

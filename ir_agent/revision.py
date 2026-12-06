@@ -1,24 +1,43 @@
-"""辩论结论回写 —— 让证伪真正落到正文上。
+"""辩论结论回写 —— 让证伪真正落到正文上（spec 5.6、5.6a）。
 
-挑战成立却不改正文，辩论就只是留痕。回写要防两个失败模式:
+挑战成立却不改正文，辩论就只是留痕。回写走统一审核循环（`review_loop`），正文已存在，所以：
 
-  · **改了等于没改** —— 模型口头接受却原样保留被质疑的句子。
-    因此加机械核验: 成立挑战针对的片段不得在修订稿中原样存在。
-    这是可核验的，不依赖模型自述「已修改」。
-  · **过度删除** —— 把被质疑处连同可支撑的分析一起铲平，得到一篇
-    正确但空洞的报告。因此明确要求: 逻辑错误**修正**，
-    无据断言**降级或删除**，不得整段删光。
+  · 成立的挑战是第 1 轮的致命项（`kind="挑战"`、`subject="第 i 项"`、带句号），撰写者第 1 轮直接出
+    **补丁**（改 / 删 / 增），代码保证未点名的句子一字不动；
+  · **裁决者兼任审核者**：逐条判「已落实 / 致命」，可按 U7 提出新的致命项。
+    「改了等于没改」由他判，不再靠「原句不得原样存在」的机械检查（那条检查反过来奖励删除）；
+  · 代码致命项有两类：`analyst._violations`（裸数字、未知占位符、出处）按句定位；
+    **「删句数不得超过被点名的句数」**（取代旧的「丢章节、缩水 40%」守卫 —— 贵州茅台第一阶段
+    曾被回写从八节掏成三节）；
+  · 三轮仍致命 → 升级；仍有争议则正文带标记继续（`--value` 之后没有门），写争议记录。
+
+正文只许占位符，沿用既有的裸数字审计；numcheck 不跑（spec 5.6 表）。
 """
 
 from __future__ import annotations
 
 import re
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 
-from ir_agent.analyst import FactCatalog, _violations, strip_preamble
-from ir_agent.debate import Challenge
+from ir_agent import assume_review as AR
+from ir_agent import escalation
+from ir_agent import methodology_review as MR
+from ir_agent import review_loop as RL
+from ir_agent import review_prompts as RP
+from ir_agent import sentences as S
+from ir_agent.analyst import (BARE_NUMBER_MSG, FactCatalog, _violations,
+                              audit_bare_numbers)
+from ir_agent.citation import UnresolvedReferenceError, audit_unit_duplication, render
+from ir_agent.debate import _JUDGE_ROLE, _RULES as _DEBATE_RULES, Challenge
+from ir_agent.methodology_review import Verdict
 
 Client = Callable[[str], str]
+
+MODULE = "研报正文"
+KIND = "挑战"
+LOOP_JSON = "report_loop.json"
 
 _WS = re.compile(r"\s+")
 _QUOTES = '"\'「」『』“”‘’ '
@@ -30,16 +49,18 @@ def _norm(s: str) -> str:
 
 
 class RevisionFailed(Exception):
-    """反复未能落实已成立的挑战。"""
+    """回写走不下去（审核者反复答不全等）。"""
 
 
 def unaddressed(challenges: list[Challenge], revised: str) -> list[Challenge]:
-    """返回**成立但片段仍原样存在**的挑战。空列表 = 都处理了。"""
+    """返回**成立但片段仍原样存在**的挑战。空列表 = 都处理了。回写循环不再用它（改没改对由
+    裁决者判），保留给需要机械核对的调用方。"""
     body = _norm(revised)
     return [c for c in challenges
             if c.upheld and _norm(c.passage) and _norm(c.passage) in body]
 
 
+# 提示词稿 12.6（已去掉 ▲ 改动标记）。
 _RULES = """你正在根据研究总监的裁决修订自己的研报正文。
 
 **数字写法不变**：一律使用占位符 [[字段@期间]]，清单外的字段不得引用，
@@ -49,89 +70,185 @@ _RULES = """你正在根据研究总监的裁决修订自己的研报正文。
 - 逻辑错误 → **修正**结论，使其与所引数据一致
 - 无据断言 → **降级为可支撑的表述，或删除**该断言
 - 反面证据被忽略 → 补上该证据并调整结论
+- 差异化观点站不住 → 补上第 2–7 节的证据，或把差异收窄到证据撑得住的程度；不得为了贴近
+  现价改写前文结论
 
 **不要整段删光。** 把被质疑处连同可支撑的分析一起铲平，会得到一篇正确但
 空洞的报告 —— 保留仍然成立的分析，只改站不住的部分。
 
-只输出修订后的完整正文 Markdown，不要说明你改了什么。
+正文每句前有句号 [S1]、[S2]…。**只改成立的挑战点名的句子**，只输出改动，每条一行：
+  改 S12: <改好的整句>
+  删 S12
+  增 S12后: <新增的整句>
+不要输出完整正文，不要说明你改了什么。
 """
 
+# 回写审核者 = 辩论裁决者（`debate._JUDGE_ROLE`）+ 回写专用说明 + 统一作答格式。
+# 「通过」表示已落实；第 2、3 轮的 REVIEW_ROUND2 与上一轮结论由循环附上。
+_REVIEW_RULES = (
+    _DEBATE_RULES + _JUDGE_ROLE + """
+你现在审核的是**回写**：下面「必须逐条作答的条目」就是你裁决为成立的挑战，类别写 [挑战]，
+条目写「第 i 项」。撰写者按你的裁决改了正文，逐条判：
+- **通过** = 已落实：被质疑的句子已按你的理由改对（修正、降级、删除或补上证据），没有引入新问题；
+- **致命** = 没落实、改得不对，或口头接受却原样保留：写明句号与怎么改；
+- 改动之外发现新的致命问题，用「补充：致命」另起一行写出（带句号与建议）。
+撰写者只被允许改被点名的句子；整段删光不是落实。
+""" + RP.REVIEW_FORMAT)
 
-_HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.M)
 
-# 修订稿相对原稿允许的最短长度。章节标题齐全而内容被删光是同一种损失的
-# 另一张脸，只查标题会漏掉它；而正当的修订（降级一个无据断言、删掉一句
-# 站不住的话）只会让正文略短。两者之间的空隙很宽: 茅台那次只剩原文的
-# 26%，而正常修订实测是略微变长（生益科技第二阶段 29.6KB → 31.7KB）。
-# 阈值取 0.6 —— 宁可宽也不要在正当修订上误报，一个常响的检查会被学会忽略。
-MIN_KEEP = 0.6
+def delete_guard(before: str, after: str, named: int, sentences: tuple = ()) -> list[Verdict]:
+    """本轮净删句数 > 本轮被点名的句数 → 代码致命「删除过多」。
+
+    取代旧的「丢章节、缩水 40%」守卫（spec 5.6）：茅台那次回写把八节掏成三节，因为「被质疑的原句
+    不得原样存在」反过来奖励删除。补丁路径下未点名的句子本来就改不了，这条兜住整稿重写与任何
+    绕过补丁的路径。新增句不算删除，只看净减少。"""
+    removed = len(S.split(before)) - len(S.split(after))
+    if removed <= named:
+        return []
+    return [Verdict("代码", "删除过多", "致命",
+                    f"本轮删去了 {removed} 句，超过被点名的 {named} 句；"
+                    "被点名之外的句子不得删除，保留仍然成立的分析，只改站不住的那几句。",
+                    sentences=tuple(sentences), origin="code")]
 
 
-def _lost(draft: str, revised: str) -> list[str]:
-    """修订稿相对原稿丢掉了什么。空列表 = 没有可观测的损失。
-
-    **这条规则此前只写在提示词里。** `_RULES` 一直有「不要整段删光」，而
-    提示词是对模型的请求 —— 最弱的那种执行。实测（贵州茅台 600519 第一
-    阶段）: 辩论 2 项成立并回写，简报从八节塌缩成三节、从 23KB 量级只剩
-    6KB，保留下来的两节恰好就是那两条挑战的主题。
-
-    两道既有验收都放行了: 截断后的文本完全满足占位符契约（它只是更短）；
-    而 `unaddressed` 查的是「被质疑的原句是否仍原样存在」—— **那条检查反过来
-    奖励删除**，把整节删掉是通过它最省力的办法。
-
-    章节丢失与正文大幅缩水都是**代码能独立观测的事实**，不必依赖模型自觉。
-    """
-    out = []
-    kept = set(_HEADING.findall(revised))
-    gone = [h for h in _HEADING.findall(draft) if h not in kept]
-    if gone:
-        out.append("丢掉了这些章节：" + "、".join(f"「{h}」" for h in gone))
-    if draft.strip() and len(revised) < MIN_KEEP * len(draft):
-        out.append(f"正文从 {len(draft)} 字缩到 {len(revised)} 字"
-                   f"（不足原文的 {MIN_KEEP:.0%}）")
+def _sentence_problems(text: str, catalog: FactCatalog) -> list[str]:
+    """单句的占位符契约问题。与 `_violations` 同一副闸门，但**不走「没有占位符就只报
+    NO_REF」的短路**：无占位符的句子（如「据某研报指出，「…」」）照样要核出处。"""
+    out: list[str] = []
+    bare = audit_bare_numbers(text)
+    if bare:
+        out.append(BARE_NUMBER_MSG + "、".join(str(b) for b in bare[:10]))
+    if catalog.ledger is not None and catalog.as_of is not None:
+        try:
+            render(text, catalog.ledger, as_of=catalog.as_of)
+        except UnresolvedReferenceError as e:
+            out.append(f"以下引用在事实账本中不存在，属于伪造：{e}")
+        dup = audit_unit_duplication(text, catalog.ledger, catalog.as_of)
+        if dup:
+            out.append("以下占位符后重复写了单位（渲染值已自带单位）：" + "、".join(dup[:8]))
+    if catalog.evidence is not None:
+        from ir_agent.attribution import audit as audit_attribution
+        out += audit_attribution(text, catalog.evidence)
     return out
 
 
-def revise_from_verdicts(
-    catalog: FactCatalog,
-    draft: str,
-    challenges: list[Challenge],
-    client: Client,
-    max_attempts: int = 3,
-    materials: str = "",
-) -> tuple[str, bool]:
-    """按已成立的挑战重写正文。返回 (正文, 是否发生修订)。"""
-    upheld = [c for c in challenges if c.upheld]
-    if not upheld:
-        return draft, False
+def _issues(draft: str, catalog: FactCatalog, original: str | None = None) -> list[Verdict]:
+    """正文只许占位符：沿用 `analyst._violations`（裸数字、未知占位符、重复单位、出处）。
 
-    listed = "\n".join(
-        f"[{i}] 类型：{c.kind.value}\n    原文：{c.passage}\n    裁决理由：{c.rationale or c.objection}"
-        for i, c in enumerate(upheld, 1))
-    base = ((materials + "\n\n" if materials else "") + f"{_RULES}\n**可用事实**\n{catalog.render_for_prompt()}\n"
-            f"\n**原正文**\n{draft}\n\n**已成立的挑战（必须逐条落实）**\n{listed}\n")
+    整稿核对不过时，逐句定位（`_sentence_problems`）：每个有问题的句子一条代码致命项（标题带句号，
+    同轮内唯一）。**本阶段绝不产出没有句号的代码致命项**（没有句号会让循环整稿重写，而撰写者手里
+    没有原文）：仍定位不到的整稿问题，挂到「本轮改过的句子」上 —— 未点名的句子与原稿逐字相同，
+    新问题只可能在改过的句子里。给了 `original` 时，原稿里就有的问题（逐句相同的句子、
+    原稿整稿级问题）不是撰写者造成的，不计。"""
+    whole = _violations(draft, catalog)
+    if not whole:
+        return []
+    old_texts = {s.text for s in S.split(original)} if original is not None else set()
+    old_whole = set(_violations(original, catalog)) if original is not None else set()
+    sents = S.split(draft)
+    changed = tuple(k for k, s in enumerate(sents, 1) if s.text not in old_texts) \
+        if original is not None else tuple(range(1, len(sents) + 1))
+    out: list[Verdict] = []
+    for k, sent in enumerate(sents, 1):
+        if sent.text in old_texts:
+            continue
+        why = _sentence_problems(sent.text, catalog)
+        if why:
+            out.append(Verdict("代码", f"S{k} 校验", "致命", "；".join(why),
+                               suggest="数字一律写占位符 [[字段@期间]]（清单内的字段），"
+                                       "或删去这个数字；引述须是资料里确有的原文",
+                               sentences=(k,), origin="code"))
+    rest = [w for w in whole if w not in old_whole]
+    if not out and rest and changed:
+        out.append(Verdict("代码", "改动句校验", "致命", "；".join(rest),
+                           suggest="本轮改过的句子引入了整稿核对不过的问题，请据此改正",
+                           sentences=changed, origin="code"))
+    return out
 
-    prompt, last_open, last_bad, last_lost = base, [], [], []
-    for _ in range(max_attempts):
-        out = strip_preamble(client(prompt))
-        last_bad = _violations(out, catalog)
-        last_open = unaddressed(upheld, out) if not last_bad else []
-        last_lost = _lost(draft, out)
-        if not last_bad and not last_open and not last_lost:
-            return out, True
 
-        notes = [f"- {v}" for v in last_bad]
-        notes += [f"- 挑战「{c.passage[:40]}」未处理：该句仍原样出现在修订稿中。"
-                  for c in last_open]
-        # 驳回信息必须说清怎么改才能通过，否则同一条驳回会被原样重试到底
-        # （与 basis.py 的 _REPORT_GUIDANCE 同一条教训）。只说「不许删」
-        # 模型无从定位，这里点名丢掉的章节。
-        notes += [f"- {x}。请返回**完整正文**：保留原有的全部章节与仍然"
-                  f"成立的分析，只改站不住的那几句。" for x in last_lost]
-        prompt = (f"{base}\n---\n**上一稿被驳回：**\n" + "\n".join(notes)
-                  + "\n请据此重写全文。\n")
+_PATCH_START = re.compile(r"^\s*(?:改\s*S\d+|删\s*S\d+|增\s*S\d+\s*后|增\s*末尾|\[[^\[\]]+\]\s*$)")
 
-    detail = "；".join([*(v for v in last_bad),
-                        *(c.passage[:40] for c in last_open),
-                        *last_lost])
-    raise RevisionFailed(f"修订反复未达要求：{detail}")
+
+def _strip_preamble_lines(raw: str) -> str:
+    """撰写者回复开头、第一条补丁之前的闲话（「好的，以下是修改：」）直接去掉；后面的
+    无法识别的行照常被拒（记为补丁格式致命）。"""
+    lines = raw.splitlines()
+    for i, ln in enumerate(lines):
+        if _PATCH_START.match(S.strip_labels(ln)):
+            return "\n".join(lines[i:])
+    return raw
+
+
+def revise_in_loop(catalog: FactCatalog, draft: str, challenges: list[Challenge], client: Client,
+                   *, materials: str = "", judge: Client | None = None, out: Path | None = None):
+    """按成立的挑战回写正文。返回 (正文, 争议, 各轮, 说明)。
+
+    `judge` 缺省为 `client`（同一个客户端；每次调用都是无历史的新会话，第二审核者亦然）。
+    `out` 给定时写 `争议记录_研报正文.md`（有争议才写，过期的旧文件会删）与 `report_loop.json`。
+    成立的挑战原文对不上任何一句（`locate` 与裁决者补写的句号都没有）→ 不进循环，
+    在说明里写「挑战第 i 项无法定位原句，未回写」。"""
+    judge = judge if judge is not None else client
+    record = None if out is None else Path(out) / f"争议记录_{MODULE}.md"
+    if record is not None:
+        record.unlink(missing_ok=True)       # 上一次运行留下的，与这次无关
+    notes: list[str] = []
+    seed: list[Verdict] = []
+    items: list[tuple[str, str]] = []
+    n_sents = len(S.split(draft))
+    for c in (c for c in challenges if c.upheld):
+        sents = tuple(n for n in (tuple(c.sentences) or tuple(S.locate(draft, c.passage)))
+                      if 1 <= n <= n_sents)
+        if not sents:
+            notes.append(f"挑战第 {c.index} 项无法定位原句，未回写")
+            continue
+        subject = f"第 {c.index} 项"
+        items.append((KIND, subject))
+        seed.append(Verdict(KIND, subject, "致命", c.rationale or c.objection,
+                            suggest=f"按裁决修正{c.kind.value}问题（被质疑原文：{c.passage}）",
+                            sentences=sents, origin="judge"))
+    if not seed:
+        return draft, [], [], notes
+
+    facts = catalog.render_for_prompt()
+    state = {"items": items}
+    allowed = {"n": 0}
+
+    def round_check(old: str, new: str, named: set) -> list:
+        # 对照**原稿**累计：每轮点名的句数累加成总额度，净删句数不得超过它（逐轮比较会被分轮蚕食绕过）。
+        allowed["n"] += len(named)
+        sents = tuple(sorted(named)) or tuple(range(1, len(S.split(new)) + 1))
+        return delete_guard(draft, new, allowed["n"], sents)
+
+    stage = RL.Stage(
+        name="辩论回写",
+        prompt=((materials + "\n\n" if materials else "") + f"{_RULES}\n**可用事实**\n{facts}\n"),
+        read=lambda raw: SimpleNamespace(read_notes=[], text=raw),
+        facts=lambda view: [],
+        checklist=lambda view: list(state["items"]),
+        code_issues=lambda text, view: _issues(text, catalog, original=draft),
+        rules=_REVIEW_RULES, kinds=(KIND,), materials=materials, catalog=facts,
+        hay=f"{draft}\n{materials}\n{facts}",
+        round_check=round_check)
+
+    def writer(prompt: str) -> str:
+        return _strip_preamble_lines(client(prompt))
+
+    try:
+        loop = RL.run(writer, judge, stage, judge2=judge,
+                      ledger=getattr(catalog, "ledger", None), as_of=getattr(catalog, "as_of", None),
+                      start_draft=draft, start_fatal=seed)
+    except MR.ReviewStop as e:
+        raise RevisionFailed(str(e)) from e
+
+    body = loop.draft
+    disputes = list(loop.disputes)
+    if disputes:
+        body = escalation.mark(body, disputes, MODULE)
+        notes.append(f"辩论回写：{len(disputes)} 项挑战经三轮审核与升级仍有争议，相关句子带"
+                     f"「待人工裁决」标记，详见 {record.name if record else f'争议记录_{MODULE}.md'}")
+    notes += escalation.disclosure_lines(loop.escalation)
+    if out is not None:
+        if disputes:
+            escalation.write_record(Path(out), MODULE, disputes)
+        (Path(out) / LOOP_JSON).write_text(RL.dump(loop), encoding="utf-8")
+    return body, disputes, list(loop.rounds), notes

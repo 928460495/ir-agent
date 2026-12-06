@@ -122,6 +122,26 @@ class TestRunDebate:
         r = run_debate(self._catalog(), draft="某正文。", client=c, max_rounds=3)
         assert r.challenges == [] and len(c.seen) == 1
 
+    def test_挑战映射到句号(self):
+        """质疑者只给原文片段时，代码把片段归一化后与各句做包含匹配，映射成句号（spec 5.6a）。"""
+        draft = "## 经营\n某句。\n净利润降幅小于营收降幅所隐含的收入端压力，仍待观察。\n"
+        r = run_debate(self._catalog(), draft=draft,
+                       client=self._client(RAW, "分析师回应。", self.VERDICT), max_rounds=1)
+        assert r.challenges[0].sentences == (3,)
+        assert r.challenges[1].sentences == (), "对不上任何句子的片段不猜"
+
+    def test_裁决者补写句号(self):
+        """片段对不上句子时，裁决者在裁决里补写句号（`句：S2`）；裁决提示词附带编了句号的正文。"""
+        draft = "## 经营\n某句。\n净利润降幅小于营收降幅所隐含的收入端压力，仍待观察。\n结尾。\n"
+        verdict = ("[裁决 1] 成立　该句与 [[revenue.yoy@2025FY]] 矛盾。\n"
+                   "[裁决 2] 成立　句：S2　无事实支撑，应删除。")
+        c = self._client(RAW, "分析师回应。", verdict)
+        r = run_debate(self._catalog(), draft=draft, client=c, max_rounds=1)
+        assert "[S2] 某句。" in c.seen[2] and "写出句号" in c.seen[2]
+        assert r.challenges[0].sentences == (3,), "locate 已映射的不被覆盖"
+        assert r.challenges[1].sentences == (2,)
+        assert "句：S2" not in r.challenges[1].rationale and "无事实支撑" in r.challenges[1].rationale
+
     def test_participants_must_respect_the_placeholder_contract(self):
         """契约对所有参与者一视同仁 —— **但「一视同仁」的内容变了。**
 
@@ -349,8 +369,10 @@ class TestChallengerMayDoArithmetic:
         import inspect
 
         from ir_agent import revision
-        src = inspect.getsource(revision.revise_from_verdicts)
+        src = inspect.getsource(revision)
         assert "is_bare_number" not in src, "回写路径放宽了裸数字审计"
+        assert "_violations" in inspect.getsource(revision.revise_in_loop) or \
+            "_violations" in inspect.getsource(revision._issues)
 
 
 # ── 第 4 道：对假设做开放式证伪，输入带算术后果 ───────────────────
@@ -469,7 +491,9 @@ class TestVerifiedQuotes:
     def test_三方都知道点明来源的引文已核对(self):
         from ir_agent import debate
         for prompt in (debate._CHALLENGER, debate._RESPONDER, debate._JUDGE):
-            assert "已由代码逐字核对" in prompt
+            # spec 5.7 末条 / 12.1：引文不要求逐字——出处由代码核对，转述是否走样由裁决者判
+            assert "引文不要求逐字" in prompt and "出处是否存在由代码核对" in prompt
+            assert "已由代码逐字核对" not in prompt
             assert "才判「无据断言」" in prompt and "转述不必逐字" in prompt   # 2026-12-03 放宽
 
 

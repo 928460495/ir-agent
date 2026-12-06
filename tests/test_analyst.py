@@ -389,8 +389,8 @@ class TestStripPreamble:
         from ir_agent import analyst, revision
         assert "strip_preamble(client(prompt))" in inspect.getsource(
             analyst.write_body)
-        assert "strip_preamble(client(prompt))" in inspect.getsource(
-            revision.revise_from_verdicts)
+        # 回写改为补丁后，撰写者的输出不是正文：开场白由补丁解析前剥掉（同一意图）
+        assert "_strip_preamble_lines" in inspect.getsource(revision.revise_in_loop)
 
 
 class TestReportCarriesItsSources:

@@ -227,11 +227,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(d.summary())
 
                 if d.upheld_count:
-                    from ir_agent.revision import RevisionFailed, revise_from_verdicts
+                    from ir_agent.revision import RevisionFailed, revise_in_loop
                     print("\n正在按裁决修订正文…", file=sys.stderr)
                     try:
-                        body2, changed = revise_from_verdicts(
+                        body2, _disputes, _rounds, rnotes = revise_in_loop(
                             cat, body, d.challenges, client)
+                        for line in rnotes:
+                            print(line, file=sys.stderr)
+                        changed = body2 != body
                         if changed:
                             final = audit(body2, r.ledger, r.store, as_of=r.as_of)
                             print(f"修订完成：累计 ${client.total_cost_usd:.4f} · "

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable
 
+from ir_agent import sentences as S
 from ir_agent.analyst import (PLACEHOLDER_RULES, FactCatalog,
                               _violations, is_bare_number,
                               is_fabrication)
@@ -49,6 +50,8 @@ def strip_structure(text: str) -> str:
     return _STRUCT.sub(" ", text)
 _VERDICT = re.compile(r"\[裁决\s*(\d+)\]\s*(?P<stand>成立|不成立)\s*(?P<why>.*?)"
                       r"(?=\n\s*\[裁决|\Z)", re.S)
+# 裁决里可选的「句：S12」或「句：S3,S7」（裁决者替对不上句子的挑战补写句号）
+_VERDICT_SENTS = re.compile(r"句[：:]\s*(S\d+(?:\s*[,，、]\s*S?\d+)*)\s*[，,；;]?")
 
 
 class DebateRefused(Exception):
@@ -72,6 +75,9 @@ class Challenge:
     response: str = ""
     verdict: str = ""          # "成立" | "不成立"
     rationale: str = ""
+    # 原文片段在正文里的句号（`sentences.locate`）；对不上时由裁决者补写（spec 5.6a）。
+    # 回写按它把成立的挑战变成致命项（`revision.revise_in_loop`）。
+    sentences: tuple[int, ...] = ()
 
     @property
     def upheld(self) -> bool:
@@ -136,8 +142,9 @@ _RULES = f"""本轮为内部研究评审。
 
 {PLACEHOLDER_RULES}
 **有据的范围**：正文表述能在「可用事实」或「前序阶段材料」（门审核过的各阶段结论）里
-找到对应、意思一致的，算有据 —— 转述不必逐字。正文中紧邻处点明来源（年报、公告、研报等）的
-「…」引文已由代码逐字核对过资料原文，同样算有据。对这些表述，质疑者只能质疑**转述走样**
+找到对应、意思一致的，算有据 —— 转述不必逐字。
+引文不要求逐字：出处是否存在由代码核对；转述是否走样由**裁决者**判断，被引段落附在材料里。
+对这些表述，质疑者只能质疑**转述走样**
 （夸大、把「可能」写成「确定」、偷换时间或范围、把材料里标了 ⚠ / 待核的项写成确定、
 把审核者的「建议」当成结论）或推理本身；可用事实和前序阶段材料里都找不到的，才判「无据断言」。
 """
@@ -165,14 +172,22 @@ _RESPONDER = _RULES + """
 或据理反驳。不要含糊其辞 —— 「已注意到该风险」不是回应。
 """
 
-_JUDGE = _RULES + """
-你的角色是**研究总监**，就每条挑战作出裁决。只看证据，不和稀泥。
+# 裁决者的角色段：辩论裁决（`_JUDGE`）与回写审核者（`revision._REVIEW_RULES`）共用。
+_JUDGE_ROLE = """
+你的角色是**研究总监**，就每条挑战作出裁决，标准与督导分析师相同：结论要有合理且充分的依据。
+只看证据，不和稀泥。
 裁决「无据断言」前先在前序阶段材料里找对应；找到了，就改判转述是否走样。
+引文不要求逐字；转述是否走样由你判断，被引段落附在材料里。
+"""
 
+_JUDGE = _RULES + _JUDGE_ROLE + """
 严格按以下格式，每条一行：
 
 [裁决 1] 成立　（理由）
 [裁决 2] 不成立　（理由）
+
+挑战的「原文」若对不上编了句号的正文里的某一句，会在材料里单独标出；这样的挑战判「成立」时，
+在理由里写出句号，格式 `句：S12`（或 `句：S3,S7`）。能对上的不必写。
 """
 
 
@@ -296,6 +311,8 @@ def run_debate(
     raw = _ask(client, head + challenger + ctx, catalog, max_attempts, allowed)
     result.transcript.append(("质疑者", raw))
     result.challenges = parse_challenges(raw)
+    for c in result.challenges:
+        c.sentences = tuple(S.locate(draft, c.passage))
     result.rounds = 1
     if not result.challenges:
         return result
@@ -308,8 +325,14 @@ def run_debate(
                 catalog, max_attempts, allowed)
     result.transcript.append(("分析师", resp))
 
+    lost = [c for c in result.challenges if not c.sentences]
+    numbered = ""
+    if lost:     # 片段对不上句子的挑战：给裁决者编了句号的正文，成立时请他补写句号
+        numbered = ("\n**待评审正文（已编句号）**\n" + S.numbered(draft)
+                    + "\n**原文对不上句子的挑战**：" + "、".join(f"[挑战 {c.index}]" for c in lost)
+                    + "（这几条判「成立」时请在理由里补写句号）\n")
     verdicts = _ask(client, head + _JUDGE + ctx + f"\n**挑战**\n{listed}\n"
-                    f"\n**分析师回应**\n{resp}\n", catalog, max_attempts,
+                    f"\n**分析师回应**\n{resp}\n{numbered}", catalog, max_attempts,
                     allowed)
     result.transcript.append(("研究总监", verdicts))
 
@@ -319,5 +342,12 @@ def run_debate(
         if m:
             c.response = resp
             c.verdict = m.group("stand")
-            c.rationale = m.group("why").strip()
+            why = m.group("why")
+            sm = _VERDICT_SENTS.search(why)
+            if sm:
+                why = why[:sm.start()] + why[sm.end():]
+                if not c.sentences:      # locate 已映射的不被覆盖
+                    nums = tuple(dict.fromkeys(int(x) for x in re.findall(r"\d+", sm.group(1))))
+                    c.sentences = nums
+            c.rationale = why.strip()
     return result

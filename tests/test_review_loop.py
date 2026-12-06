@@ -293,3 +293,53 @@ def test_升级稿读不出_退回第3稿时仍在稿里的致命项成为争议
     assert res.escalation["[论点] 甲"]["final"] == E.FINAL_FATAL
     assert E.mark(res.draft, res.disputes, "测试").endswith("#甲】")
     assert len({d.anchor for d in res.disputes}) == len(res.disputes)
+
+
+# ── Task 14：start_fatal（辩论回写的第 1 轮钩子）──────────────────────
+
+def test_start_fatal_第一轮撰写者直接出补丁_不先出全稿():
+    seed = [Verdict("挑战", "第 1 项", "致命", "此句有误", suggest="改成乙", sentences=(2,))]
+    w = Writer(["改 S2: 乙。"])
+    res = RL.run(w, Judge({}), stage(), start_draft="甲。丙。", start_fatal=seed)
+    assert res.draft == "甲。乙。" and len(res.rounds) == 1
+    assert "[S2] 丙。" in w.prompts[0] and "此句有误" in w.prompts[0] and "改 S12" in w.prompts[0]
+    assert res.rounds[0].patches and res.rounds[0].review is not None
+
+
+def test_start_fatal_补丁改到未点名句_被拒_进入第二轮():
+    seed = [Verdict("挑战", "第 1 项", "致命", "此句有误", suggest="改成乙", sentences=(2,))]
+    w = Writer(["改 S1: 戊。", "改 S2: 乙。"])
+    res = RL.run(w, Judge({}), stage(), start_draft="甲。丙。", start_fatal=seed)
+    assert res.draft == "甲。乙。" and len(res.rounds) == 2
+    assert res.rounds[0].rejected and "补丁格式" in res.rounds[0].code[0].subject
+
+
+def test_start_fatal_逐轮检查拿到改前稿_改后稿_点名句号():
+    got = []
+    seed = [Verdict("挑战", "第 1 项", "致命", "x", sentences=(2,))]
+    st = stage()
+    st.round_check = lambda old, new, named: got.append((old, new, set(named))) or []
+    RL.run(Writer(["改 S2: 乙。"]), Judge({}), st, start_draft="甲。丙。", start_fatal=seed)
+    assert got == [("甲。丙。", "甲。乙。", {2})]
+
+
+def test_逐轮检查的致命项并入代码致命_整稿重写轮点名句号为空():
+    """读不出 → 下一轮整稿重写；整稿重写轮点名句号是空集，检查可据此判「删了不该删的」。"""
+    seen = []
+
+    def check(old, new, named):
+        seen.append((old, new, set(named)))
+        return [Verdict("代码", "删除过多", "致命", "删多了", origin="code")] if len(S.split(new)) < len(S.split(old)) else []
+
+    st = stage()
+    st.round_check = check
+    w = Writer(["甲。乙。丙。坏", "甲。"])
+    res = RL.run(w, Judge({}), st, max_rounds=2)
+    assert seen and seen[0][2] == set(), "整稿重写轮点名句号为空"
+    assert any(v.subject == "删除过多" for v in res.rounds[1].code)
+
+
+def test_start_draft不带start_fatal_行为不变_仍跳过撰写者():
+    w = Writer(["不该被调用"])
+    res = RL.run(w, Judge({}), stage(), start_draft="甲。出货 77 万台。")
+    assert w.prompts == [] and res.draft == "甲。出货 77 万台。"
