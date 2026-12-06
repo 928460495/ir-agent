@@ -89,6 +89,30 @@ def test_macro_summary_has_track_section(monkeypatch):
     assert "证伪0" in s and "已证伪" not in s and "未证伪" not in s
 
 
+def _res(**kw):
+    return MT.TrackResult(items=[MT.TrackItem("指标甲", "传导甲", "证伪甲", **kw)])
+
+
+_WARN = "⚠ 无已打开出处（读数仅为模型陈述，未核对）"
+
+
+def test_summary_有读数无出处_标警告():
+    s = MT.summary(_res(conclusion="11 月为 2.79%"))
+    lines = s.splitlines()
+    i = next(n for n, x in enumerate(lines) if "11 月为 2.79%" in x)
+    assert lines[i + 1] == "      " + _WARN
+
+
+def test_summary_有读数有出处_不标警告():
+    s = MT.summary(_res(conclusion="11 月为 2.79%", sources=["https://a.b/c"]))
+    assert "无已打开出处" not in s and "出处：https://a.b/c" in s
+
+
+def test_summary_无读数_仍写未取到且不标警告():
+    s = MT.summary(_res())
+    assert "未取到" in s and "无已打开出处" not in s
+
+
 # ── 接线 ──────────────────────────────────────────────────────
 
 from ir_agent import full   # noqa: E402

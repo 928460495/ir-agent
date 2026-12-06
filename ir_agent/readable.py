@@ -249,6 +249,8 @@ def _track_section(out: Path) -> str:
     for i in res.items:
         lines += [f"### {i.indicator}", "", f"**对应传导**：{i.driver}", "", f"**证伪条件**：{i.falsifier}", "",
                   f"**最新读数**：{i.conclusion or '未取到'}", ""]
+        if i.conclusion and not i.sources:
+            lines += ["⚠ 无已打开出处（读数仅为模型陈述，未核对）", ""]
         for u in i.sources:
             lines.append(f"- 出处：{u}" + (f"（发布 {d}）" if (d := i.published.get(u)) else ""))
         lines.append("")

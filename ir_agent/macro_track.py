@@ -109,6 +109,8 @@ def summary(res: TrackResult) -> str:
     for i in res.items:
         lines.append(f"    · {i.indicator}（对应「{i.driver}」；证伪条件：{i.falsifier}）："
                      + (i.conclusion or "未取到"))
+        if i.conclusion and not i.sources:
+            lines.append("      ⚠ 无已打开出处（读数仅为模型陈述，未核对）")
         for u in i.sources:
             d = i.published.get(u)
             lines.append(f"      出处：{u}" + (f"（发布 {d}）" if d else ""))

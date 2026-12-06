@@ -196,6 +196,37 @@ def test_宏观跟踪读数进阅读版(out):
         assert x in t
 
 
+def _track_view(out, items):
+    _write(out, "macro_view.md", "政策取向: 收紧 | 甲\n跟踪: 实际利率 | 加息 | 回落则不成立")
+    (out / "macro_track.json").write_text(json.dumps({"items": items, "truncated": [], "failed": [],
+                                                      "removed": [], "docs": []}, ensure_ascii=False), encoding="utf-8")
+    readable.write_readables(out, _ledger(), AS_OF)
+    return _view(out, "macro_view")
+
+
+_NOSRC = "⚠ 无已打开出处（读数仅为模型陈述，未核对）"
+
+
+def test_跟踪读数有读数无出处_标警告(out):
+    t = _track_view(out, [{"indicator": "实际利率", "driver": "加息", "falsifier": "f", "conclusion": "11 月为 2.79%",
+                           "sources": [], "published": {}}])
+    lines = [x for x in t.splitlines() if x.strip()]
+    i = next(n for n, x in enumerate(lines) if "**最新读数**：11 月为 2.79%" in x)
+    assert lines[i + 1].strip() == _NOSRC
+
+
+def test_跟踪读数有出处_不标警告(out):
+    t = _track_view(out, [{"indicator": "实际利率", "driver": "加息", "falsifier": "f", "conclusion": "11 月为 2.79%",
+                           "sources": ["https://a.b/c"], "published": {}}])
+    assert "无已打开出处" not in t and "https://a.b/c" in t
+
+
+def test_跟踪读数无读数_写未取到不标警告(out):
+    t = _track_view(out, [{"indicator": "另一个", "driver": "d", "falsifier": "f", "conclusion": "",
+                           "sources": [], "published": {}}])
+    assert "未取到" in t and "无已打开出处" not in t
+
+
 def test_跟踪文件坏了不影响宏观阅读版(out):
     _write(out, "macro_view.md", "政策取向: 收紧 | 甲")
     _write(out, "macro_track.json", "{坏")
