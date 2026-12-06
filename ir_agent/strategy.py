@@ -285,7 +285,7 @@ def annual_text(sections) -> str:
 
 
 def for_prompt(ledger: FactLedger, period: str, as_of: date,
-               sections, spot: str | None = None, corpus=None) -> str:
+               sections, spot: str | None = None, corpus=None, annual_tag: str = "年报") -> str:
     """给模型的战略分析口径: 年报摘录 + 外部资料 + 可用的量化锚点。
 
     定性证据有两个来源，且**都必须是代码实际取回的**: 年报摘录与外部
@@ -302,7 +302,7 @@ def for_prompt(ledger: FactLedger, period: str, as_of: date,
     lines = ["战略分析的证据基础"]
     if sections is not None:
         for s in sections.sections.values():
-            lines.append(f"  【{s.label}】原文第 {s.page} 页")
+            lines.append(f"  【{s.label}】〔{annual_tag}·{s.label}〕 原文第 {s.page} 页")
             lines.append("  " + s.text.replace("\n", "\n  "))
         for k in sections.missing:
             lines.append(f"  【{SECTION_LABELS.get(k, k)}】年报未设此节 —— "
@@ -344,7 +344,7 @@ def for_prompt(ledger: FactLedger, period: str, as_of: date,
         # 紧邻的 `seen_tiers` 仍读 `corpus.docs` —— 它算的是「本轮语料库
         # 涉及哪几个分级」，那是语料库的属性，不是提示词给了哪几篇的属性。
         for d in corpus.prompt_docs(module="strategy"):       # 共用 + 本模块采集的（spec 2026-11-21 §6）
-            lines.append(f"  ——【{TIER_LABEL[d.tier]}】{d.cite()}")
+            lines.append(f"  ——【{TIER_LABEL[d.tier]}】〔{corpus.ref_of(d)}〕 {d.cite()}")
             if d.scope:
                 lines.append(f"  口径（采集时自述，未核验）：{d.scope}")
             lines.append("  " + d.for_prompt().replace("\n", "\n  "))
@@ -554,14 +554,15 @@ RULES = Q.make_rules("战略分析", """\
 
 def assess(client, ledger: FactLedger, period: str, as_of: date,
            sections, spot: str | None = None, *, judge, catalog: str = "",
-           corpus=None, max_rounds: int = Q.MAX_ROUNDS) -> tuple[StrategyView, str]:
+           corpus=None, max_rounds: int = Q.MAX_ROUNDS,
+           annual_tag: str = "年报") -> tuple[StrategyView, str]:
     """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核者答不全抛
     `qual_review.ReviewStop`；三轮仍有致命项不抛，争议在 `view.disputes`；模型接口错误原样抛出。"""
-    evidence = for_prompt(ledger, period, as_of, sections, spot, corpus)
+    evidence = for_prompt(ledger, period, as_of, sections, spot, corpus, annual_tag)
     annual = annual_text(sections)
     prompt = PROMPT.format(drivers="、".join(MAPPABLE_DRIVERS),
                            forces="|".join(f.value for f in Force),
-                           evidence=evidence, events=events_block(corpus), basis_rules=Q.WRITER_RULES,
+                           evidence=evidence, events=events_block(corpus), basis_rules=Q.writer_rules(annual_tag),
                            review_note=Q.REVIEW_NOTE)
     block = events_block(corpus)
     materials = evidence + ("\n\n" + block if block else "")      # 审核者看得到同一批公告正文

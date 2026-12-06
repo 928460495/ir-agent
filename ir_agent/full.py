@@ -690,6 +690,12 @@ def _annual_cache_dir() -> Path:
     return Path("snapshots") / "pdf"
 
 
+def _annual_tag(r) -> str:
+    """年报编号的标签 `〔年报·…〕`（spec 2026-12-06 出处编号）。本仓只做 A 股，恒为「年报」；
+    与 us-ir-agent 保持同名入口（那边美股返回「10-K」），调用处两仓一致。"""
+    return "年报"
+
+
 def _load_sections(r):
     """年报叙述章节 —— 战略与产业链分析的证据基础。"""
     from ir_agent.sources.annual_sections import extract
@@ -809,7 +815,8 @@ def _load_macro_view(r, as_of: date, client, macro_pr: str, *, industry: str = "
         return MV.assess(client, r.corpus, r.ledger, as_of, macro_pr,
                          judge=client, catalog=catalog,
                          sensitivity=MV.sensitivity_block(r.ledger, r.period, as_of),
-                         industry=MV.industry_block(industry, us=False))[0]
+                         industry=MV.industry_block(industry, us=False),
+                         annual_tag=_annual_tag(r))[0]
     if out is None:
         view = run()
     else:
@@ -834,7 +841,8 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
 
     def run():
         return strategy.assess(client, r.ledger, r.period, as_of, sections, spot,
-                               judge=client, catalog=catalog, corpus=r.corpus)[0]
+                               judge=client, catalog=catalog, corpus=r.corpus,
+                               annual_tag=_annual_tag(r))[0]
     if out is None:
         view = run()
     else:
@@ -865,7 +873,8 @@ def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
 
     def run():
         return VC.analyse(client, r.corpus, r.ledger, r.period, as_of, sections,
-                          judge=client, catalog=catalog)[0]
+                          judge=client, catalog=catalog,
+                          annual_tag=_annual_tag(r))[0]
     if out is None:
         view = run()
     else:

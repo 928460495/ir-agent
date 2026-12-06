@@ -733,7 +733,7 @@ class TestFixRound1:
 
     def test_辩手规则要求写成引文加出处(self):
         from ir_agent import stance
-        assert "——公告《标题》" in stance._RULES_COMMON
+        assert "`「原文」〔编号〕`" in stance._RULES_COMMON
 
     # 3 readable 在 test_readable_gates.py
 

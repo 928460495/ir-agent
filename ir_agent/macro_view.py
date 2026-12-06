@@ -485,7 +485,7 @@ def for_prompt(corpus, macro_prompt: str = "") -> str:
         # 紧邻的 `seen_tiers` 仍读 `corpus.docs` —— 它算的是「本轮语料库
         # 涉及哪几个分级」，那是语料库的属性，不是提示词给了哪几篇的属性。
         for d in corpus.prompt_docs(module="macro"):       # 共用 + 本模块采集的（spec 2026-11-21 §6）
-            lines.append(f"  ——【{TIER_LABEL[d.tier]}】{d.cite()}")
+            lines.append(f"  ——【{TIER_LABEL[d.tier]}】〔{corpus.ref_of(d)}〕 {d.cite()}")
             if d.scope:
                 lines.append(f"  口径（采集时自述，未核验）：{d.scope}")
             lines.append("  " + d.for_prompt().replace("\n", "\n  "))
@@ -501,7 +501,8 @@ def for_prompt(corpus, macro_prompt: str = "") -> str:
 
 def assess(client, corpus, ledger: FactLedger, as_of: date,
            macro_prompt: str = "", *, judge, catalog: str = "",
-           max_rounds: int = Q.MAX_ROUNDS, sensitivity: str = "", industry: str = ""):
+           max_rounds: int = Q.MAX_ROUNDS, sensitivity: str = "", industry: str = "",
+           annual_tag: str = "年报"):
     """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核者答不全抛
     `qual_review.ReviewStop`；三轮仍有致命项不抛，争议在 `view.disputes`；模型接口错误原样抛出。"""
     evidence = for_prompt(corpus, macro_prompt)
@@ -509,7 +510,7 @@ def assess(client, corpus, ledger: FactLedger, as_of: date,
         evidence = industry + "\n\n" + evidence           # 审核者看到与撰写者相同的行业资料
     if sensitivity:
         evidence = sensitivity + "\n\n" + evidence        # 审核者看到与撰写者相同的敏感度段
-    prompt = PROMPT.format(evidence=evidence, basis_rules=Q.WRITER_RULES,
+    prompt = PROMPT.format(evidence=evidence, basis_rules=Q.writer_rules(annual_tag),
                            review_note=Q.REVIEW_NOTE, sensitivity="")
     view, res, rounds, disputes = Q.run(
         client, judge, name="宏观定性", prompt=prompt, materials=evidence,
