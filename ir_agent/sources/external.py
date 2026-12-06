@@ -151,6 +151,27 @@ _TRUNCATED = ("\n\n[系统提示：以上为该文档因长度限制被截断后
              "引用范围须限于以上部分]")
 
 
+# 资料编号（spec 2026-12-06 出处编号）：撰写者写 `〔D:0e344a〕`，代码按编号精确查表。
+# 取 doc_id 去掉来源前缀「xx_」后的前 REF_LEN 位（`ow_0e344a608a8b` → `D:0e344a`）；
+# 同一 Corpus 内冲突时由 `Corpus.ref_ids` 对冲突的几篇加长到唯一。
+REF_LEN = 6
+_REF_PREFIX = re.compile(r"^[A-Za-z0-9]+_")
+
+
+def ref_body(doc_id: str) -> str:
+    """doc_id 里参与编号的一段：去掉来源前缀（`ow_`、`ann_`…）；没有前缀就是整个 doc_id。"""
+    return _REF_PREFIX.sub("", doc_id or "", count=1) or (doc_id or "")
+
+
+def _lcp(a: str, b: str) -> int:
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
 @dataclass(frozen=True)
 class Document:
     doc_id: str
@@ -186,6 +207,11 @@ class Document:
     scope: str = ""
     # 开放网络资料属于本模块的哪个主题（如「竞争格局与份额」）；门① 清单按它标注。非开放网络文档为空
     slot: str = ""
+
+    @property
+    def ref_id(self) -> str:
+        """本篇的短编号（不考虑同库冲突）；进提示词、核对时用 `Corpus.ref_of`，它会加长冲突的编号。"""
+        return "D:" + ref_body(self.doc_id)[:REF_LEN]
 
     def cite(self) -> str:
         return (f"{self.publisher}《{self.title}》"
@@ -315,6 +341,31 @@ class Corpus:
         keep = {id(d) for d in company}
         return [d for d in pool
                 if d.tier is not Tier.COMPANY or id(d) in keep]
+
+    def _ref_table(self) -> dict[str, str]:
+        """编号段 → 编号。排序后与相邻项比公共前缀即得「与任何其他编号段的最长公共前缀」，
+        编号取到比它多一位（至少 REF_LEN 位）即唯一；编号段本身更短时取整段，仍与他篇不同。"""
+        bodies = sorted({ref_body(d.doc_id) for d in self.docs})
+        out = {}
+        for i, b in enumerate(bodies):
+            n = REF_LEN
+            for j in (i - 1, i + 1):
+                if 0 <= j < len(bodies):
+                    n = max(n, _lcp(b, bodies[j]) + 1)
+            out[b] = "D:" + b[:n]
+        return out
+
+    def ref_ids(self) -> dict[str, Document]:
+        """本 Corpus 全部文档的编号表（编号 → 文档）。doc_id 重复的文档共用一个编号，表里取第一篇。"""
+        table = self._ref_table()
+        out: dict[str, Document] = {}
+        for d in self.docs:
+            out.setdefault(table[ref_body(d.doc_id)], d)
+        return out
+
+    def ref_of(self, doc: Document) -> str:
+        """该文档在编号表里的编号（含冲突加长）；不在本库里时退回 `doc.ref_id`。"""
+        return self._ref_table().get(ref_body(doc.doc_id), doc.ref_id)
 
     def by_tier(self, tier: Tier) -> list[Document]:
         return [d for d in self.docs if d.tier is tier]

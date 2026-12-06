@@ -291,3 +291,33 @@ def test_MEDIA计数记在URL对应文档_而非find先命中的文档():
     assert c.verify("共同的一句话在此", url="https://m.example.com/x") == ""
     assert len(c.media_cited) == 1
     assert c._media_cited_seen == {("M1", "共同的一句话在此")}
+
+
+# ── 资料编号〔D:…〕（spec 2026-12-06 出处编号）──────────────────
+
+def _with_id(doc_id: str) -> Document:
+    from dataclasses import replace
+    return replace(_doc(), doc_id=doc_id)
+
+
+def test_ref_id_取哈希段前6位():
+    assert _with_id("ow_0e344a608a8b").ref_id == "D:0e344a"
+    assert _with_id("ann_7b21c9d0aa11").ref_id == "D:7b21c9"
+    assert _with_id("A1B2C3D4E5").ref_id == "D:A1B2C3"      # 无「xx_」前缀：直接取前 6 位
+
+
+def test_ref_ids_冲突加长到唯一():
+    a, b, c = (_with_id("ow_0e344a608a8b"), _with_id("ann_0e344a7f0000"),
+               _with_id("ow_123456abcdef"))
+    corpus = Corpus(as_of=AS_OF)
+    corpus.docs.extend([a, b, c])
+    ids = corpus.ref_ids()
+    assert set(ids) == {"D:0e344a6", "D:0e344a7", "D:123456"}
+    assert ids["D:0e344a6"] is a and ids["D:0e344a7"] is b and ids["D:123456"] is c
+    assert [corpus.ref_of(d) for d in (a, b, c)] == ["D:0e344a6", "D:0e344a7", "D:123456"]
+    # 一篇的哈希段是另一篇的前缀：两者仍各有唯一编号
+    p, q = _with_id("x_abcdef"), _with_id("y_abcdef12")
+    corpus2 = Corpus(as_of=AS_OF)
+    corpus2.docs.extend([p, q])
+    assert corpus2.ref_of(p) != corpus2.ref_of(q)
+    assert corpus2.ref_ids()[corpus2.ref_of(p)] is p and corpus2.ref_ids()[corpus2.ref_of(q)] is q
