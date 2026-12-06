@@ -2916,6 +2916,9 @@ def test_本分支新增的清单生产者逐个断言渲染标记(monkeypatch, 
                          "是对的；读数本身写进宏观产物、不进清单。行为断言在 tests/test_macro_track.py"),
         "_method_review_lines": ("不是终端清单的生产者：返回 review.md 与 "
                                  "assumptions.md 的「方法论审核」行，不进 skipped"),
+        "_unresolved_factor_marks": ("拒签消息里列出的标记，不是门清单条目；"
+                                     "拒签行为另有测试：tests/test_conclusions_review.py 的"
+                                     "「仍有待人工裁决的因子结论」断言"),
         "_review_factor_lines": ("不是终端清单的生产者：返回 review.md 的 markdown "
                                  "行，不进 skipped；渲染断言在 test_待核清单_快照"
                                  "一节逐条_因子结论一节警示在前"),
@@ -3534,7 +3537,10 @@ def test_第一阶段之二的五个环节按新顺序跑(tmp_path, monkeypatch)
 
 def test_下游提示词含争议说明_辩论一的ctx(tmp_path, monkeypatch):
     """定性稿里的 `【待人工裁决：…】` 句子尚未定论：下游（辩论①②、方法论、撰写）的材料里
-    交代清楚不得作为依据（spec 5.5）。这里截获辩论①拿到的 ctx。"""
+    交代清楚不得作为依据（spec 5.5）。这里截获辩论①拿到的 ctx。
+
+    门① 在 state 仍带标记时拒签（由门①拒签的测试覆盖），所以带标记的 state 到不了辩论①；
+    这里的 state 不带标记，只断言争议说明始终出现在下游 ctx 里。"""
     from ir_agent import full
     from ir_agent import review_prompts
 
@@ -3546,11 +3552,10 @@ def test_下游提示词含争议说明_辩论一的ctx(tmp_path, monkeypatch):
         ctxs.append((round_, ctx))
         return _Bal(note="平衡结论")
     monkeypatch.setattr(full, "_stance_round", stance_round)
-    monkeypatch.setattr(full, "_restore_state", lambda out: ({"战略": "乙存疑。【待人工裁决：争议记录_战略分析.md#x】"}, {}))
+    monkeypatch.setattr(full, "_restore_state", lambda out: ({"战略": "乙存疑。"}, {}))
     full.run_brief("600183", _PhaseR(), date(2026, 10, 12), tmp_path, "xhl")
     ctx_a = dict(ctxs)["A"]
-    assert "【待人工裁决：争议记录_战略分析.md#x】" in ctx_a
-    assert review_prompts.DISPUTE_NOTE.strip() in ctx_a and "待人工裁决" in ctx_a
+    assert review_prompts.DISPUTE_NOTE.strip() in ctx_a
     assert review_prompts.DISPUTE_NOTE.strip() in dict(ctxs)["B"]
 
 

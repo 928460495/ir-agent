@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from types import SimpleNamespace
 
-from ir_agent import analyst, debate, full, materials
+from ir_agent import analyst, debate, full, materials, review_prompts
 from ir_agent.debate import Challenge, ChallengeKind, DebateResult
 from ir_agent.ledger import FactLedger
 
@@ -46,14 +46,16 @@ def _call(tmp_path):
 def test_writer_context_is_writer_pack(monkeypatch, tmp_path):
     seen = _wire(monkeypatch)
     _call(tmp_path)
-    assert seen["context"] == "W-PACK"
+    assert seen["context"].startswith("W-PACK")
+    assert review_prompts.DISPUTE_NOTE.strip() in seen["context"]
     assert seen["materials"] == "D-PACK" and seen["notes"] == ["超长说明"]
 
 
 def test_writer_pack_empty_falls_back_to_brief(monkeypatch, tmp_path):
     seen = _wire(monkeypatch, pack=("", ""), notes=())
     _call(tmp_path)
-    assert seen["context"] == "**已完成的分析简报**\n\n简报原文"
+    assert seen["context"].startswith("**已完成的分析简报**\n\n简报原文")
+    assert review_prompts.DISPUTE_NOTE.strip() in seen["context"]
 
 
 def test_pack_failure_does_not_kill_report(monkeypatch, tmp_path):
@@ -63,7 +65,9 @@ def test_pack_failure_does_not_kill_report(monkeypatch, tmp_path):
         raise OSError("读不到")
     monkeypatch.setattr(materials, "build_pack", boom)
     _call(tmp_path)
-    assert seen["context"] == "**已完成的分析简报**\n\n简报原文" and seen["materials"] == ""
+    assert seen["context"].startswith("**已完成的分析简报**\n\n简报原文")
+    assert review_prompts.DISPUTE_NOTE.strip() in seen["context"]
+    assert seen["materials"] == ""
     assert any("前序材料包未生成（OSError）" in n for n in seen["notes"])
 
 
