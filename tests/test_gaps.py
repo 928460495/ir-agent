@@ -5,7 +5,13 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
+import sys
+from pathlib import Path
+
 import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from judge_stub import Judge  # noqa: E402
 
 from ir_agent.drivers import Decomposition, Factor, Op
 from ir_agent.gaps import FactorData, collect, identify, summary
@@ -397,7 +403,7 @@ def test_MEDIA语料不产生研报测算命中(monkeypatch):
     ok = ("文章: 1 | https://semi.org/x | SEMI | 2026-07-01\n"
           "结论: utilization | 平均稼动率约78% | 依据 1\n")
     data = collect(_Client(ok, ""), [_rev()], _led("capacity", "asp"),
-                   corpus, "封测", AS_OF)
+                   corpus, "封测", AS_OF, judge=Judge())      # 联网结论现在有审核者
     fd = data["utilization"]
     assert fd.status != "研报测算"
     assert fd.status == "外部来源"
@@ -972,12 +978,13 @@ def _pages(pages: dict, degraded=False):
     return f
 
 
-def _one(client, corpus=None):
+def _one(client, corpus=None, judge=None):
     d = Decomposition(target="revenue_growth", op=Op.MULTIPLY,
                       factors=[Factor(key="capacity", label="名义产能",
                                       unit="变化率", source_hint="")])
     return collect(client, [d], FactLedger(), corpus or Corpus(as_of=AS_OF),
-                   "电子/元件", AS_OF, sections=None, annual_url="")
+                   "电子/元件", AS_OF, sections=None, annual_url="",
+                   judge=judge if judge is not None else Judge())    # 联网结论现在有审核者
 
 
 class TestExternalConclusions:
@@ -1014,9 +1021,10 @@ class TestExternalConclusions:
         assert fd.source_url == ""
 
     def test_一篇打不开不牵连同结论的其余文章(self, monkeypatch):
+        """文章 2 打不开，「3」只在文章 2 里 —— 现在是代码致命，第 2 轮撰写者去掉这个数字后通过。"""
         monkeypatch.setattr(_CC, "fetch", _pages(
             {"https://www.stats.gov.cn/a": "名义产能约120万吨。"}))
-        fd = _one(_Client(_REPLY))["capacity"]
+        fd = _one(_Client(_REPLY, "改 S3: 结论: capacity | 名义产能约120万吨 | 依据 1,2"))["capacity"]
         c = fd.findings[0]
         assert fd.status == "外部来源"
         assert c.articles[0].opened and not c.articles[1].opened
@@ -1032,12 +1040,16 @@ class TestExternalConclusions:
         assert all("抓取失败" in a.why_not for a in fd.findings[0].articles)
 
     def test_数字找不到出处时note计数(self, monkeypatch):
+        """改写（Task 12）：找不到出处的数字从「只标 ⚠」变成代码致命；撰写者三轮不改 → 升级后仍
+        不解决 → 结论保留、带待人工裁决标记，⚠ 与计数照旧显示。"""
         monkeypatch.setattr(_CC, "fetch", _pages(
             {"https://www.stats.gov.cn/a": "名义产能约120万吨。",
              "https://news.example.com/b": "同比有所提升。"}))
         fd = _one(_Client(_REPLY))["capacity"]
         assert fd.findings[0].missing_numbers() == ["3"]
         assert "其中 1 条带 ⚠" in fd.note and "待人工复核" in fd.note
+        assert fd.disputes and "待人工裁决" in fd.findings[0].claim
+        assert "仍有争议" in fd.note
 
     def test_引的文章都晚于as_of时落无数据并说明(self, monkeypatch):
         monkeypatch.setattr(_CC, "fetch", _pages(self.PAGES))
@@ -1062,7 +1074,7 @@ class TestFactorsJsonV2:
                           factors=[Factor(key="capacity", label="名义产能",
                                           unit="变化率", source_hint="")])
         return d, collect(_Client(_REPLY), [d], FactLedger(), Corpus(as_of=AS_OF),
-                          "电子/元件", AS_OF)
+                          "电子/元件", AS_OF, judge=Judge())
 
     def test_往返保留结论与文章正文(self, monkeypatch):
         from ir_agent.gaps import from_json, to_json

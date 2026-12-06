@@ -1837,7 +1837,7 @@ def _pending_factors(out: Path, meth) -> frozenset[str]:
 
 def _collect_factors(r, as_of: date, client, md: dict, decomps,
                      industry: str, skipped: list[str],
-                     pending: frozenset[str] = frozenset()) -> dict:
+                     pending: frozenset[str] = frozenset(), judge=None) -> dict:
     """按分解式定向采集因子数据。整段从 `run_analysis` 原样搬出。
 
     **`_refresh_external_md` 必须留在 `finally` 里，不能紧跟在 try 块成功
@@ -1860,7 +1860,7 @@ def _collect_factors(r, as_of: date, client, md: dict, decomps,
             client, decomps, r.ledger, r.corpus or Corpus(as_of=as_of),
             industry, as_of, sections=getattr(r, "sections", None),
             annual_url=getattr(r, "annual_url", ""), pending=pending,
-            base_end=_base_end(r, as_of))
+            base_end=_base_end(r, as_of), judge=judge)
         md["因子数据"] = gaps.summary(factor_data)
     except Exception as e:                                  # noqa: BLE001
         skipped.append(f"因子数据采集（{e.__class__.__name__}: {e}）")
@@ -1875,6 +1875,46 @@ def _collect_factors(r, as_of: date, client, md: dict, decomps,
     # 是「漏了也报不出来」。详见 `_factor_host_check_note` 自己的文档字符串。
     skipped += _factor_host_check_note(factor_data)
     return factor_data
+
+
+def _write_factor_records(out: Path, factor_data: dict) -> list[Path]:
+    """因子联网结论的审核记录（Task 12）：各因子的循环记录合成一份 `factor_conclusions_loop.json`；
+    三轮与升级后仍有争议的条目合成一份 `争议记录_因子联网结论.md`（结论保留，claim 带标记，不停下）。
+    返回写出的文件。"""
+    from ir_agent import review_loop
+    from ir_agent.sources import conclusions_review as CR
+
+    loops = {k: json.loads(review_loop.dump(fd.loop)) for k, fd in factor_data.items()
+             if getattr(fd, "loop", None) is not None}
+    written: list[Path] = []
+    if loops:
+        p = out / "factor_conclusions_loop.json"
+        p.write_text(json.dumps(loops, ensure_ascii=False, indent=2), encoding="utf-8")
+        written.append(p)
+    disputes = [d for fd in factor_data.values() for d in getattr(fd, "disputes", None) or []]
+    if disputes:
+        written.append(escalation.write_record(out, CR.MODULE, disputes))
+    return written
+
+
+def _unresolved_factor_marks(out: Path) -> list[str]:
+    """`factors.json` 里还带「待人工裁决」标记的因子结论与因子说明（门② 签名前必须清零）。
+    **读不回就拒签**（fail closed）：读不出来就无从知道有没有标记。"""
+    f = out / FACTORS_JSON
+    if not f.exists():
+        return []
+    try:
+        raw = json.loads(f.read_text(encoding="utf-8"))
+        facs = (raw.get("factors") or {}).values()
+        marks: list[str] = []
+        for fd in facs:
+            marks += escalation.MARKER_RE.findall(str((fd or {}).get("note", "")))
+            for c in (fd or {}).get("conclusions") or []:
+                marks += escalation.MARKER_RE.findall(str((c or {}).get("claim", "")))
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise SystemExit(f"{f} 读不回（{e.__class__.__name__}: {str(e)[:100]}），无法确认还有没有待人工裁决的"
+                         "因子结论 —— 修好 factors.json（或重跑 --brief）再签名") from e
+    return marks
 
 
 def _factor_ctx(factor_data: dict | None) -> str:
@@ -3067,7 +3107,9 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     if meth is not None:
         factor_data = _collect_factors(r, as_of, research_client, md,
                                        meth.model, meth.industry,
-                                       skipped, _pending_factors(out, meth))
+                                       skipped, _pending_factors(out, meth),
+                                       judge=client)             # 审核者用不联网的 client
+        _write_factor_records(out, factor_data)
         # 落盘给第三次调用。空字典也写 —— 让「采过、一个都没采到」与「没落盘」
         # 在第三次调用里可区分。
         from ir_agent import gaps
@@ -3149,6 +3191,12 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
                 f"--brief {out} --verified-by <名字>")
     if not reviewed_by.strip():
         raise SystemExit("必须署名审阅人 —— 简报结论要有人审过才谈得上可据以建模。")
+    left = _unresolved_factor_marks(out)
+    if left:
+        raise SystemExit("仍有待人工裁决的因子结论，改 factors.json 后再签名：\n"
+                         + "\n".join(f"- {m}" for m in left)
+                         + "\n（见 争议记录_因子联网结论.md；采用哪一版、或自行修改后，"
+                         "改写或删掉 factors.json 里该结论末尾的标记，即视为已裁决）")
 
     arts: dict[str, str] = {}
     skipped: list[str] = []

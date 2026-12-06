@@ -4,9 +4,15 @@
 from __future__ import annotations
 
 import json
+import re
+import sys
 from datetime import date
+from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from judge_stub import Judge  # noqa: E402
 
 from ir_agent import gaps as G
 from ir_agent.drivers import Factor
@@ -27,22 +33,32 @@ def _corpus():
     return c
 
 
+_STUB: dict = {}
+_URL = "https://t.example/x"
+_REPLY = f"文章: 1 | {_URL} | TrendForce | {AS_OF.isoformat()}\n结论: {{key}} | 合约价环比上涨 10% | 依据 1\n"
+
+
 def _web(monkeypatch, items=1, boom=None):
+    """联网结论的撰写者（开了联网的 client）与文章抓取都脚本化；联网结论现在经审核循环，
+    审核者由 `_collect` 传 `Judge()`（全判通过）。旧版是替换 `conclusions.search`，那条缝已经不在。"""
     calls = []
 
-    def fake(client, label, key, industry, as_of):
-        calls.append(label)
+    def client(prompt):
+        calls.append(re.search(r"要找的因子：\*\*(.+?)\*\*", prompt).group(1))
         if boom:
             raise boom
-        art = Article(no="1", url="https://t.example/x", publisher="TrendForce", published=AS_OF, final_url="https://t.example/x",
-                      opened=True, text="合约价环比上涨 10%")
-        return conclusions.Searched(items=[Conclusion(key, "合约价环比上涨 10%", [art])] * items, dropped=[] if items else ["没搜到"])
-    monkeypatch.setattr(conclusions, "search", fake)
+        key = re.search(r"结论: (\S+) \|", prompt).group(1)
+        return _REPLY.format(key=key) if items else ""
+    from ir_agent.sources.openweb import Fetched
+    monkeypatch.setattr(conclusions, "fetch", lambda url, **k: Fetched(
+        final_url=url, text="合约价环比上涨 10%", meta_published=None))
+    _STUB["client"] = client
     return calls
 
 
 def _collect(factors, pending=()):
-    return G.collect(None, factors, FactLedger(), _corpus(), "x", AS_OF, pending=frozenset(pending))
+    return G.collect(_STUB.get("client"), factors, FactLedger(), _corpus(), "x", AS_OF,
+                     pending=frozenset(pending), judge=Judge())
 
 
 def test_待采集且靠检索词命中_照样联网_线索保留(monkeypatch):
@@ -119,8 +135,8 @@ def test_流程里传了待采集因子():
 def test_联网结论带上基期末_落盘往返(monkeypatch):
     """#5：base_end 由调用方给，写在每条结论上，存进 factors.json。"""
     _web(monkeypatch)
-    data = G.collect(None, [BY_LABEL], FactLedger(), Corpus(as_of=AS_OF), "x", AS_OF,
-                     base_end=date(2025, 12, 31))
+    data = G.collect(_STUB.get("client"), [BY_LABEL], FactLedger(), Corpus(as_of=AS_OF), "x", AS_OF,
+                     base_end=date(2025, 12, 31), judge=Judge())
     assert data["f_b"].findings[0].base_end == date(2025, 12, 31)
     back, _ = G.from_json(json.loads(json.dumps(G.to_json(data))), [BY_LABEL])
     assert back["f_b"].findings[0].base_end == date(2025, 12, 31)
@@ -128,7 +144,7 @@ def test_联网结论带上基期末_落盘往返(monkeypatch):
 
 def test_旧文件没有基期末字段_读回为空(monkeypatch):
     _web(monkeypatch)
-    raw = json.loads(json.dumps(G.to_json(G.collect(None, [BY_LABEL], FactLedger(), Corpus(as_of=AS_OF), "x", AS_OF))))
+    raw = json.loads(json.dumps(G.to_json(G.collect(_STUB.get("client"), [BY_LABEL], FactLedger(), Corpus(as_of=AS_OF), "x", AS_OF, judge=Judge()))))
     for c in raw["factors"]["f_b"]["conclusions"]:
         c.pop("base_end", None)
     back, _ = G.from_json(raw, [BY_LABEL])

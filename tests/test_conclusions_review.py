@@ -1,0 +1,345 @@
+"""因子联网结论的审核者与统一循环（Task 12，spec 5.6、5.5 U9）。
+
+撰写者、审核者、抓取全部脚本化，不联网、不调模型。
+"""
+from __future__ import annotations
+
+import json
+import sys
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from judge_stub import Judge, items  # noqa: E402
+
+from ir_agent import gaps as G  # noqa: E402
+from ir_agent.drivers import Decomposition, Factor, Op  # noqa: E402
+from ir_agent.ledger import FactLedger  # noqa: E402
+from ir_agent.sources import conclusions as C  # noqa: E402
+from ir_agent.sources import conclusions_review as CR  # noqa: E402
+from ir_agent.sources.external import Corpus  # noqa: E402
+from ir_agent.sources.openweb import Fetched, FetchFailed  # noqa: E402
+
+AS_OF = date(2026, 10, 13)
+A1 = "https://www.stats.gov.cn/a"
+A2 = "https://www.stats.gov.cn/b"
+PAGES = {A1: "名义产能约120万吨。", A2: "同比增长35%。"}
+ART1 = f"文章: 1 | {A1} | 国家统计局 | 2026-07-01"
+ART2 = f"文章: 2 | {A2} | 国家统计局 | 2026-07-02"
+BAD = "结论: capacity | 名义产能约120万吨，同比增长35% | 依据 1"      # 35% 不在文章 1 里
+GOOD = "结论: capacity | 名义产能约120万吨 | 依据 1"
+MARK = "【待人工裁决：争议记录_因子联网结论.md#"
+
+
+class Writer:
+    """脚本化撰写者：第 n 次调用给第 n 份回答（用完沿用最后一份）。"""
+
+    def __init__(self, *replies):
+        self.replies, self.prompts = list(replies), []
+
+    def __call__(self, prompt):
+        self.prompts.append(prompt)
+        return self.replies[min(len(self.prompts), len(self.replies)) - 1]
+
+
+@pytest.fixture
+def fetched(monkeypatch):
+    calls: list[str] = []
+
+    def f(url, **k):
+        calls.append(url)
+        if url not in PAGES:
+            raise FetchFailed("404")
+        return Fetched(final_url=url, text=PAGES[url], meta_published=None)
+    monkeypatch.setattr(C, "fetch", f)
+    return calls
+
+
+def _factor():
+    return Factor(key="capacity", label="名义产能", unit="变化率", source_hint="")
+
+
+def _web(writer, judge, **k):
+    return G._from_web(writer, _factor(), Corpus(as_of=AS_OF), "电子/元件", AS_OF,
+                       None, judge=judge, **k)
+
+
+def test_结论数字在引用文章里找不到_代码致命_不再只是标记(fetched):
+    writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + GOOD)
+    judge = Judge()                                   # 审核者全判通过：致命只能来自代码
+    fd = _web(writer, judge)
+    first = fd.loop.rounds[0]
+    fatal = [v for v in first.code if v.level == "致命"]
+    assert fatal and fatal[0].origin == "code" and fatal[0].kind == "代码"
+    assert "35" in fatal[0].why and fatal[0].sentences == (2,)
+    assert len(writer.prompts) == 2, "代码致命必须退回撰写者，而不是只在结论上标 ⚠"
+    assert fd.status == "外部来源" and not fd.disputes
+    assert [c.claim for c in fd.findings] == ["名义产能约120万吨"]
+    assert not fd.findings[0].missing_numbers()
+
+
+def test_第二轮撰写者可补文章_需审核者写句新增(fetched):
+    """补文章 = `增 末尾`，只有审核者写了「句：新增」才收；已打开的文章不重复抓取。"""
+    needs = ("[转述] capacity·结论1：致命　理由：依据单薄　句：S2　建议：补一篇文章并改引\n"
+             "补充：致命　缺第二篇来源　句：新增　建议：补一行文章")
+    ok = ("增 末尾: " + ART2 + "\n"
+          "改 S2: 结论: capacity | 名义产能约120万吨，同比增长35% | 依据 1,2")
+
+    def judge(prompt):
+        judge.n += 1
+        if judge.n == 1:
+            return "\n".join(f"[{k}] {s}：通过" if k != "转述" else needs.split("\n")[0]
+                             for k, s in items(prompt)) + "\n" + needs.split("\n")[1]
+        return "\n".join(f"[{k}] {s}：通过" for k, s in items(prompt))
+    judge.n = 0
+    writer = Writer(f"{ART1}\n{BAD}\n", ok)
+    fd = _web(writer, judge)
+    c = fd.findings[0]
+    assert [a.no for a in c.articles] == ["1", "2"] and not fd.disputes
+    assert not c.missing_numbers()
+    assert fetched.count(A1) == 1, "第二轮重读时不得重新抓取已打开的文章"
+
+
+def test_第二轮未获新增许可时增末尾被拒(fetched):
+    judge = Judge({("转述", "capacity·结论1"): "致命"}, sentences={"转述": (2,)})
+    writer = Writer(f"{ART1}\n{GOOD}\n",
+                    "增 末尾: " + ART2 + "\n改 S2: 结论: capacity | 名义产能约120万吨，同比增长35% | 依据 1,2")
+    fd = _web(writer, judge)
+    rejected = [x for r in fd.loop.rounds for x in r.rejected]
+    assert any("新增" in x for x in rejected)
+
+
+def test_三轮仍致命_结论保留并带标记_写争议记录(fetched, tmp_path):
+    from ir_agent import full
+    writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)       # 撰写者始终不改
+    fd = _web(writer, Judge())
+    assert fd.status == "外部来源", "争议结论保留，不停下"
+    assert fd.disputes and fd.loop.escalated
+    claim = fd.findings[0].claim
+    assert claim.startswith("名义产能约120万吨，同比增长35%") and MARK in claim
+    anchor = fd.disputes[0].anchor
+    assert MARK + anchor + "】" in claim
+    assert fd.findings[0].missing_numbers() == ["35"]      # 标记里的数字不进核对
+    full._write_factor_records(tmp_path, {"capacity": fd})
+    rec = (tmp_path / "争议记录_因子联网结论.md").read_text(encoding="utf-8")
+    assert f"#{anchor}" in rec and "35%" in rec
+    dumped = json.loads((tmp_path / "factor_conclusions_loop.json").read_text(encoding="utf-8"))
+    assert dumped["capacity"]["escalated"] is True
+
+
+def test_规则不含隔离墙行():
+    assert "隔离墙" not in CR.RULES
+    assert "督导分析师" in CR.RULES and "因子联网结论" in CR.RULES
+    for kind in CR.KINDS:
+        assert f"- {kind}：" in CR.RULES
+    assert CR.KINDS == ("转述", "算式", "时效", "分级", "相关")
+
+
+def test_清单每条结论一项_有算式加算式项(fetched):
+    got = C.read(f"{ART1}\n结论: capacity | 增长 25%（算式：15 ÷ 12 − 1） | 依据 1\n{GOOD}\n", AS_OF)
+    assert CR.checklist(got) == [("转述", "capacity·结论1"), ("算式", "capacity·结论1"),
+                                 ("转述", "capacity·结论2")]
+
+
+def test_门二_有标记拒绝签名(tmp_path):
+    from ir_agent import full
+    (tmp_path / full.BRIEF).write_text("简报", encoding="utf-8")
+    (tmp_path / full.STANCE_B).write_text("{}", encoding="utf-8")
+    marker = MARK + "capacity结论1数字核对】"
+    (tmp_path / full.FACTORS_JSON).write_text(json.dumps({"schema": 2, "factors": {"capacity": {
+        "status": "外部来源", "conclusions": [{"claim": "产能 120万吨" + marker, "articles": []}]}}},
+        ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        full.run_assume("600183", None, AS_OF, tmp_path, "xhl")
+    msg = str(e.value)
+    assert "仍有待人工裁决的因子结论，改 factors.json 后再签名：" in msg and marker in msg
+    # 人改写或删掉标记 = 已裁决
+    (tmp_path / full.FACTORS_JSON).write_text(json.dumps({"schema": 2, "factors": {"capacity": {
+        "status": "外部来源", "conclusions": [{"claim": "产能 120万吨", "articles": []}]}}},
+        ensure_ascii=False), encoding="utf-8")
+    assert full._unresolved_factor_marks(tmp_path) == []
+
+
+def test_没有传审核者时用撰写者的client审核_不存在不审核的生产路径(fetched):
+    seen: list[str] = []
+
+    def client(prompt):                             # 同一个 client 既撰写又审核
+        seen.append(prompt)
+        if "必须逐条作答的条目" in prompt:
+            return "\n".join(f"[{k}] {s}：通过" for k, s in items(prompt))
+        return f"{ART1}\n{GOOD}\n"
+    fd = _web(client, None)
+    assert fd.status == "外部来源"
+    assert len(seen) == 2 and "必须逐条作答的条目" in seen[1]
+
+
+def test_结论带标记时汇总提示不得作为依据(fetched):
+    writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)
+    fd = _web(writer, Judge())
+    assert "尚未定论，不得作为依据" in G.summary({"capacity": fd})
+
+
+def test_结论引的文章晚于研究时点_作废是代码致命_撰写者改引后通过(fetched):
+    late = f"文章: 2 | {A2} | 国家统计局 | 2026-12-01"
+    writer = Writer(f"{ART1}\n{late}\n结论: capacity | 名义产能约120万吨 | 依据 2\n",
+                    "改 S3: 结论: capacity | 名义产能约120万吨 | 依据 1")
+    fd = _web(writer, Judge())
+    fatal = [v for v in fd.loop.rounds[0].code if v.level == "致命"]
+    assert fatal and "晚于" in fatal[0].why and fatal[0].sentences == (3,)
+    assert fd.status == "外部来源" and not fd.disputes
+    assert [a.no for a in fd.findings[0].articles] == ["1"]
+
+
+def test_带标记的结论落盘往返_标记保留_标记里的数字不进核对(fetched):
+    writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)
+    fd = _web(writer, Judge())
+    back, _ = G.from_json(json.loads(json.dumps(G.to_json({"capacity": fd}))),
+                          [Decomposition(target="r", op=Op.MULTIPLY, factors=[_factor()])])
+    c = back["capacity"].findings[0]
+    assert c.disputed() and MARK in c.claim
+    assert c.missing_numbers() == ["35"]
+
+
+# ───────── Fix round 1 ─────────
+
+def _fac(key):
+    return Factor(key=key, label=key, unit="变化率", source_hint="")
+
+
+def _web_k(writer, judge, key="capacity", **k):
+    return G._from_web(writer, _fac(key), Corpus(as_of=AS_OF), "电子/元件", AS_OF,
+                       None, judge=judge, **k)
+
+
+def _fake_escalate(monkeypatch, disputes, record, draft=None):
+    from ir_agent import escalation as E
+    from ir_agent import review_loop as RL
+
+    def esc(judge, judge2, stage, rounds, d, fatal):
+        return (d if draft is None else draft), E.Disputes(disputes, record)
+    monkeypatch.setattr(RL, "_escalate", esc)
+
+
+class TestFix1幸存结论里的作废出处:
+    def test_出处晚于研究时点_代码致命(self, fetched):
+        late = f"文章: 2 | {A2} | 国家统计局 | 2026-12-01"
+        w = Writer(f"{ART1}\n{late}\n结论: capacity | 名义产能约120万吨 | 依据 1,2\n",
+                   "改 S3: 结论: capacity | 名义产能约120万吨 | 依据 1")
+        fd = _web(w, Judge())
+        fatal = [v for v in fd.loop.rounds[0].code if v.level == "致命"]
+        assert fatal and "出处晚于研究时点" in fatal[0].why and fatal[0].sentences == (3,)
+        assert len(w.prompts) == 2 and not fd.disputes
+
+    def test_出处未列出_代码致命(self, fetched):
+        w = Writer(f"{ART1}\n结论: capacity | 名义产能约120万吨 | 依据 1,9\n",
+                   "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1")
+        fd = _web(w, Judge())
+        fatal = [v for v in fd.loop.rounds[0].code if v.level == "致命"]
+        assert fatal and "出处不存在" in fatal[0].why and fatal[0].sentences == (2,)
+
+    def test_出处都有效_没有代码致命(self, fetched):
+        w = Writer(f"{ART1}\n{ART2}\n结论: capacity | 名义产能约120万吨，同比增长35% | 依据 1,2\n")
+        fd = _web(w, Judge())
+        assert not [v for v in fd.loop.rounds[0].code if v.level == "致命"]
+        assert len(w.prompts) == 1
+
+
+def test_两个因子各有补充争议_锚点标记各不相同_记录写明因子(fetched, tmp_path):
+    from ir_agent import full
+
+    def judge(prompt):
+        return "\n".join([f"[{k}] {s}：通过" for k, s in items(prompt)]
+                         + ["补充：致命　某问题　句：S2　建议：改一改"])
+    fa = _web_k(Writer(f"{ART1}\n结论: f_a | 名义产能约120万吨 | 依据 1\n"), judge, "f_a")
+    fb = _web_k(Writer(f"{ART1}\n结论: f_b | 名义产能约120万吨 | 依据 1\n"), judge, "f_b")
+    assert fa.disputes and fb.disputes
+    ma, mb = fa.findings[0].disputed(), fb.findings[0].disputed()
+    assert ma and mb and not set(ma) & set(mb)
+    assert len({d.anchor for d in [*fa.disputes, *fb.disputes]}) == len(fa.disputes) + len(fb.disputes)
+    full._write_factor_records(tmp_path, {"f_a": fa, "f_b": fb})
+    rec = (tmp_path / "争议记录_因子联网结论.md").read_text(encoding="utf-8")
+    assert "f_a·" in rec and "f_b·" in rec
+
+
+def test_search不带审核循环说明_循环路径带(monkeypatch):
+    seen = []
+    C.search(lambda p: seen.append(p) or "", "名义产能", "capacity", "电子", AS_OF)
+    assert all("审核" not in p and "最多 3 轮" not in p for p in seen)
+    loop_prompt = C.prompt_for("名义产能", "capacity", "电子", AS_OF)
+    assert "最多 3 轮" in loop_prompt and "数字的写法" in loop_prompt
+
+
+def test_规则保留分级参照里的行业五力一句():
+    assert "把公司自身优势当成行业五力" in CR.RULES
+
+
+def test_混合升级结果_已解决的不再致命_争议的仍致命并记录(fetched, monkeypatch):
+    from ir_agent import escalation as E
+    d = E.Dispute("代码", "capacity·结论1 数字核对", (2,), [], "", "", "capacity结论1数字核对")
+    rec = {"[转述] capacity·结论1": {"final": E.FINAL_RESOLVED},
+           "[代码] capacity·结论1 数字核对": {"final": E.FINAL_FATAL}}
+    _fake_escalate(monkeypatch, [d], rec)
+    w = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)
+    fd = _web(w, Judge({("转述", "capacity·结论1"): "致命"}, sentences={"转述": (2,)}))
+    assert fd.disputes and fd.loop.escalated
+    assert [v.subject for v in fd.review.fatal()] == ["capacity·结论1 数字核对"]
+    assert "转述" not in [v.kind for v in fd.review.fatal()]
+
+
+class TestFix6争议落不到幸存结论:
+    VOID = "结论: capacity | x | 依据 9"
+
+    def _d(self, n):
+        from ir_agent import escalation as E
+        return E.Dispute("代码", "结论作废 x", (n,), [], "", "", "结论作废x")
+
+    def test_作废行上的争议不标到无关结论_仍在记录与note里并挡签名(self, fetched, monkeypatch, tmp_path):
+        from ir_agent import full
+        _fake_escalate(monkeypatch, [self._d(2)], {"[代码] 结论作废 x": {"final": "仍致命（交人工）"}})
+        w = Writer(f"{ART1}\n{self.VOID}\n{GOOD}\n", f"改 S2: {self.VOID}")
+        fd = _web(w, Judge())
+        assert fd.status == "外部来源" and fd.disputes
+        assert not fd.findings[0].disputed(), "不能标到无关的结论上"
+        assert MARK in fd.note
+        (tmp_path / full.FACTORS_JSON).write_text(
+            json.dumps(G.to_json({"capacity": fd}), ensure_ascii=False), encoding="utf-8")
+        assert full._unresolved_factor_marks(tmp_path)
+
+    def test_没有结论幸存_仍返回争议与记录(self, fetched, monkeypatch, tmp_path):
+        from ir_agent import full
+        _fake_escalate(monkeypatch, [self._d(2)], {"[代码] 结论作废 x": {"final": "仍致命（交人工）"}})
+        w = Writer(f"{ART1}\n{self.VOID}\n", f"改 S2: {self.VOID}")
+        fd = _web(w, Judge())
+        assert fd.status == "无数据" and fd.disputes and fd.loop is not None
+        assert MARK in fd.note
+        full._write_factor_records(tmp_path, {"capacity": fd})
+        assert (tmp_path / "争议记录_因子联网结论.md").exists()
+
+
+class TestFix7致命带句号:
+    def test_结论内含句号且数字找不到_补丁而非整稿重写(self, fetched):
+        w = Writer(f"{ART1}\n结论: capacity | 名义产能约120万吨。同比增长35% | 依据 1\n",
+                   "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1\n删 S3")
+        fd = _web(w, Judge())
+        fatal = [v for v in fd.loop.rounds[0].code if v.level == "致命"]
+        assert fatal and fatal[0].sentences == (2, 3)
+        assert "上一稿整体读不出来" not in w.prompts[1] and "当前稿（已编句号）" in w.prompts[1]
+        assert not fd.disputes
+
+    def test_作废行含句号_致命带句号(self, fetched):
+        w = Writer(f"{ART1}\n结论: capacity | 产能。很大\n",
+                   "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1\n删 S3")
+        fd = _web(w, Judge())
+        fatal = [v for v in fd.loop.rounds[0].code if v.level == "致命"]
+        assert fatal and fatal[0].sentences == (2, 3)
+        assert "上一稿整体读不出来" not in w.prompts[1]
+
+
+def test_factors_json读不回_门二拒签(tmp_path):
+    from ir_agent import full
+    (tmp_path / full.FACTORS_JSON).write_text("{坏的", encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        full._unresolved_factor_marks(tmp_path)
+    assert "factors.json" in str(e.value) and "读不回" in str(e.value)
