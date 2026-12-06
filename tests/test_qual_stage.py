@@ -442,3 +442,283 @@ def test_定性模块有争议后重新生成且干净通过_不留旧争议记�
     assert calls == [1] and st["state"] == "审核通过"
     assert not rec.exists(), "干净通过后不得留旧争议记录"
     assert not loop.exists(), "本轮没有循环记录，旧的 strategy_loop.json 不得留下"
+
+
+# ── 出处编号（spec 2026-12-06 Task 4）：定性稿按编号核对出处，sections / annual_tag 接到 code_issues ──
+
+from datetime import date as _date  # noqa: E402
+
+from ir_agent.sources.external import Corpus as _Corpus2, Document as _Document, Tier as _Tier  # noqa: E402
+
+_AS_OF = _date(2026, 6, 30)
+_GREE_SECS = {"核心竞争力分析": "公司拥有精准高效的产能布局与领先的智能制造水平，持续巩固公司制造和成本优势。",
+              "所处行业情况（管理层自述）": "家电行业进入存量竞争阶段"}
+_GREE_S3 = ("护城河: 成本优势 | 窄 | 「精准高效的产能布局与领先的智能制造水平，"
+            "持续巩固公司制造和成本优势」〔年报·核心竞争力分析〕")
+
+
+def _gdoc(doc_id, title, text, publisher="电器杂志"):
+    return _Document(doc_id=doc_id, url=f"https://x.com/{doc_id}", title=title, publisher=publisher,
+                     tier=_Tier.MEDIA, published=_date(2026, 5, 4), retrieved=_AS_OF, text=text)
+
+
+_GD = _gdoc("ow_0e344a608a8b", "空调行业竞争格局", "格力空调市占率保持行业第一，空调销量同比下降8.4%")
+_GK = _gdoc("ow_7c55aa000000", "家电月报", "行业库存同比增长12.5%")
+
+
+def _gcorpus(*docs):
+    c = _Corpus2(as_of=_AS_OF)
+    c.docs.extend(docs)
+    return c
+
+
+def _draft(*lines):
+    return "\n".join(lines)
+
+
+def _k(draft, needle):
+    from ir_agent import sentences as S
+    return next(k for k, s in enumerate(S.split(draft), 1) if needle in s.text)
+
+
+def test_定性稿用年报章节编号_无出处致命():
+    draft = _draft("护城河: 品牌 | 宽 | [[roe@2025FY]]", "五力: 供应商议价 | 中 | 中性 | [[roe@2025FY]]", _GREE_S3)
+    kw = dict(corpus=_gcorpus(_GD), annual="\n".join(_GREE_SECS.values()), as_of=_AS_OF,
+              sections=_GREE_SECS)
+    issues = Q.code_issues_for(draft, ledger=None, **kw)
+    assert not any("出处不存在" in v.why for v in issues), [v.why for v in issues]
+    k = _k(draft, "精准高效")
+    facts = Q.provenance_facts(draft, **kw)
+    assert any(f.startswith(f"S{k} 引文逐字可核") for f in facts), facts
+
+
+def test_定性稿用10K章节编号_美股():
+    draft = _GREE_S3.replace("〔年报·", "〔10-K·")
+    issues = Q.code_issues_for(draft, corpus=_gcorpus(_GD), annual="", ledger=None, as_of=_AS_OF,
+                               sections=_GREE_SECS, annual_tag="10-K")
+    assert not any("出处不存在" in v.why for v in issues), [v.why for v in issues]
+
+
+def test_定性稿编号不存在_判致命并给最接近():
+    draft = _draft("份额: 第一 | 「格力空调市占率保持行业第一」〔D:ffffff〕",
+                   "成本: 优势 | 「精准高效的产能布局与领先的智能制造水平」〔年报·竞争优势〕")
+    issues = Q.code_issues_for(draft, corpus=_gcorpus(_GD), annual="", ledger=None, as_of=_AS_OF,
+                               sections=_GREE_SECS)
+    fatal = [v for v in issues if v.subject.endswith("出处")]
+    assert [v.level for v in fatal] == ["致命", "致命"]
+    assert "出处不存在：〔D:ffffff〕（最接近：〔D:0e344a〕）" in fatal[0].why
+    assert "出处不存在：〔年报·竞争优势〕（最接近：〔年报·核心竞争力分析〕）" in fatal[1].why
+
+
+def test_数字在所引编号文档里找到():
+    ok = "销量: 下滑 | 空调销量同比下降8.4% | 「空调销量同比下降8.4%」〔D:0e344a〕"
+    issues = Q.code_issues_for(ok, corpus=_gcorpus(_GD, _GK), annual="", ledger=None, as_of=_AS_OF)
+    assert not any("数字找不到" in v.why for v in issues), [v.why for v in issues]
+    # 数字只在另一篇未被引用的文档里：照现有规则只对所引出处核，仍报找不到（行为不变）
+    bad = "库存: 上升 | 库存同比增长12.5% | 「空调销量同比下降8.4%」〔D:0e344a〕"
+    issues = Q.code_issues_for(bad, corpus=_gcorpus(_GD, _GK), annual="", ledger=None, as_of=_AS_OF)
+    assert any("数字找不到" in v.why and "12.5" in v.why for v in issues)
+
+
+def test_转述编号的依据_读数不报没写标题():
+    bases, prob, cites = Q.basis("转述〔D:0e344a〕〔D:7c55aa〕", _gcorpus(_GD, _GK))
+    assert prob == "" and bases == []
+    bases, prob, _ = Q.basis("「格力空调市占率保持行业第一」〔D:0e344a〕", _gcorpus(_GD))
+    assert prob == "" and bases and bases[0].quote == "格力空调市占率保持行业第一"
+
+
+def test_战略分析把章节与年报标签传进审核循环(monkeypatch):
+    """full._load_strategy → strategy.assess → Q.run(sections=, annual_tag=) → code_issues 闭包。"""
+    from types import SimpleNamespace
+
+    from ir_agent import strategy
+    from ir_agent.ledger import FactLedger
+    from ir_agent.sources.annual_sections import Section, SectionSet
+
+    seen = {}
+
+    def fake_run(writer, judge, **kw):
+        seen.update(kw)
+        return strategy.StrategyView(), None, [], []
+    monkeypatch.setattr(Q, "run", fake_run)
+    secs = SectionSet(code="000651", pages=200, sections={"core_competency": Section(
+        key="core_competency", label="核心竞争力分析", heading="h", page=11,
+        text=_GREE_SECS["核心竞争力分析"])})
+    strategy.assess(lambda p: "", FactLedger(), "2025FY", _AS_OF, secs, judge=None,
+                    corpus=_gcorpus(_GD), annual_tag="10-K")
+    assert seen["sections"] == {"核心竞争力分析": _GREE_SECS["核心竞争力分析"]}
+    assert seen["annual_tag"] == "10-K"
+
+
+def test_产业链与宏观把章节与年报标签传进审核循环(monkeypatch):
+    from ir_agent import macro_view as MV
+    from ir_agent import value_chain as VC
+    from ir_agent.ledger import FactLedger
+    from ir_agent.sources.annual_sections import Section, SectionSet
+
+    seen = []
+
+    def fake_vc(writer, judge, **kw):
+        seen.append(kw)
+        return VC.ChainView(), None, [], []
+    monkeypatch.setattr(Q, "run", fake_vc)
+    secs = SectionSet(code="000651", pages=200, sections={"core_competency": Section(
+        key="core_competency", label="核心竞争力分析", heading="h", page=11, text="甲")})
+    VC.analyse(lambda p: "", _gcorpus(_GD), FactLedger(), "2025FY", _AS_OF, secs, judge=None,
+               annual_tag="10-K")
+    assert seen[-1]["sections"] == {"核心竞争力分析": "甲"} and seen[-1]["annual_tag"] == "10-K"
+
+    def fake_mv(writer, judge, **kw):
+        seen.append(kw)
+        return MV.MacroView(), None, [], []
+    monkeypatch.setattr(Q, "run", fake_mv)
+    MV.assess(lambda p: "", _gcorpus(_GD), FactLedger(), _AS_OF, judge=None, annual_tag="10-K")
+    assert seen[-1]["annual_tag"] == "10-K"
+
+
+def test_annual_tag_本仓恒为年报():
+    from types import SimpleNamespace
+    assert full._annual_tag(SimpleNamespace(code="000651")) == "年报"
+    assert full._annual_tag(SimpleNamespace()) == "年报"
+
+
+def test_门一清单定性审核一节不出现裸编号():
+    from types import SimpleNamespace
+    r = SimpleNamespace(code="000651", corpus=_gcorpus(_GD), sections=None)
+    st = {"label": "战略分析", "state": "审核通过", "rounds": 1, "note": "", "escalation": {},
+          "flagged": ["[护城河] 第1条 成本优势：提醒 —— 「格力空调市占率保持行业第一」〔D:0e344a〕"
+                      "只说份额；〔年报·核心竞争力分析〕是自述"]}
+    t = full._qual_section([st], r=r)
+    assert "〔D:" not in t and "〔年报·" not in t
+    assert "电器杂志《空调行业竞争格局》（2026-05-04）" in t and "年报·核心竞争力分析" in t
+
+
+def test_旧目录旧写法_code_issues_传章节不新增致命():
+    """Review Focus 4：旧写法稿（「…」——标题 / ——年报）读回再核，传了章节也不多出致命项。"""
+    draft = _draft("份额: 第一 | 「格力空调市占率保持行业第一」——电器杂志《空调行业竞争格局》",
+                   "成本: 优势 | 「精准高效的产能布局与领先的智能制造水平」——年报",
+                   "库存: 「凭空捏造的一句话」——《不存在的刊》")
+    kw = dict(corpus=_gcorpus(_GD, _GK), annual=_GREE_SECS["核心竞争力分析"], ledger=None, as_of=_AS_OF)
+    old = Q.code_issues_for(draft, **kw)
+    new = Q.code_issues_for(draft, sections=_GREE_SECS, **kw)
+    assert [(v.subject, v.level) for v in new] == [(v.subject, v.level) for v in old]
+    assert [v.subject for v in new] == ["S3 出处"]
+
+
+# ── Task 4 fix round 1：争议记录渲染编号（Finding A）、后续阶段章节页码（Finding B）──
+
+_ID_ITEM = "第1条 成本优势〔D:0e344a〕"
+
+
+def _id_disputed_view():
+    """争议条目、各轮记录、亲改稿都带资料编号的交人工稿。"""
+    from ir_agent import escalation as E
+    from ir_agent import review_loop as RL
+    d = E.Dispute("护城河", _ID_ITEM, (2,),
+                  history=["第1轮：S2 「精准高效」〔年报·核心竞争力分析〕 致命：出处不存在：《不存在的刊》"
+                           "（最接近：〔D:0e344a〕）"],
+                  self_edit="护城河: 成本优势 | 窄 | 「格力空调市占率保持行业第一」〔D:0e344a〕",
+                  second="仍致命", anchor=E.anchor_of(_ID_ITEM))
+    res = ReviewResult(verdicts=[Verdict("护城河", _ID_ITEM, "致命", "论据不足", sentences=(2,))],
+                       rounds=3, fingerprint=Q.fingerprint(FINAL))
+    rounds = [RL.LoopRound(1, "撰写者第一稿原文。", "撰写者第一稿原文。"),
+              RL.LoopRound(3, "撰写者第三轮补丁原文", FINAL)]
+    loop = RL.LoopResult(view=None, draft=FINAL, review=res, rounds=list(rounds),
+                         disputes=[d], escalated=True, escalation={_ID_ITEM: "仍致命"})
+    v = _View(FINAL)
+    v.review, v.disputes, v.loop = res, [d], loop
+    v.rounds = [rounds[0], RL.LoopRound(3, FINAL, FINAL)]
+    return v
+
+
+def test_争议记录渲染编号_读回不受影响(tmp_path):
+    from types import SimpleNamespace
+
+    from ir_agent import escalation as E
+    from ir_agent import round_digest
+
+    r = SimpleNamespace(code="000651", corpus=_gcorpus(_GD), section_pages={"核心竞争力分析": 11})
+    full._qual_module(tmp_path, prefix="strategy", label="战略分析", corpus=_gcorpus(_GD),
+                      parse=lambda raw: _View(raw), facts=lambda v: [], run=_id_disputed_view,
+                      render=lambda t: full._render_ids(r, t))
+    rec = (tmp_path / "争议记录_战略分析.md").read_text(encoding="utf-8")
+    assert "〔D:" not in rec and "〔年报·" not in rec
+    assert "电器杂志《空调行业竞争格局》（2026-05-04）" in rec
+    assert "年报·核心竞争力分析（原文第 11 页）" in rec
+    # 读回一：门② 的 _RECORD_HEAD —— 锚点与稿子里标记的锚点一致
+    heads = full._RECORD_HEAD.findall(rec)
+    anchor = E.anchor_of(_ID_ITEM)
+    assert [(k, a) for k, _it, a in heads] == [("护城河", anchor)]
+    # 读回二：稿子里的 MARKER_RE（稿子本身保留编号写法，不渲染）
+    marks = E.unresolved([tmp_path / "strategy.md"])
+    assert marks and full._marker_anchor(marks[0]) == anchor
+    # 读回三：「请选择」勾选（材料包与 round_digest）
+    (tmp_path / "争议记录_战略分析.md").write_text(rec.replace("- [ ] 采用撰写者稿", "- [x] 采用撰写者稿"),
+                                                 encoding="utf-8")
+    dig = round_digest.dispute_digest((tmp_path / "争议记录_战略分析.md").read_text(encoding="utf-8"))
+    assert dig.rstrip().endswith("人工裁决（整份记录）：采用撰写者稿")
+    # 结构化记录（程序读回的 json）保留编号原样
+    loop = json.loads((tmp_path / "strategy_loop.json").read_text(encoding="utf-8"))
+    assert loop["disputes"][0]["item"] == _ID_ITEM
+
+
+def test_定性与分解式的争议记录都接上渲染():
+    import inspect
+    for f in (full._load_macro_view, full._load_strategy, full._load_value_chain):
+        assert "render=" in inspect.getsource(f), f.__name__
+    assert "render=" in inspect.getsource(full._research_methodology)
+
+
+def _secs11():
+    from ir_agent.sources.annual_sections import Section, SectionSet
+    return SectionSet(code="000651", pages=200, sections={"core_competency": Section(
+        key="core_competency", label="核心竞争力分析", heading="h", page=11, text="精准")})
+
+
+def test_章节页码存进state_后续阶段读回(tmp_path):
+    from types import SimpleNamespace
+
+    r1 = SimpleNamespace(code="000651", period="2025FY", sections=_secs11())
+    full._save_state(tmp_path, "000651", r1, _AS_OF, {}, {})
+    st = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert st["section_pages"] == {"核心竞争力分析": 11}
+    r2 = SimpleNamespace(code="000651", sections=None, corpus=None)       # 后续阶段：不重读年报
+    full._restore_section_pages(r2, tmp_path)
+    assert full._id_kw(r2)["sections_pages"] == {"核心竞争力分析": 11}
+    assert full._render_ids(r2, "〔年报·核心竞争力分析〕") == "年报·核心竞争力分析（原文第 11 页）"
+
+
+def test_旧目录没有页码表_照常渲染不带页码(tmp_path):
+    from types import SimpleNamespace
+
+    r = SimpleNamespace(code="000651", sections=None, corpus=None)
+    full._restore_section_pages(r, tmp_path)                              # 没有 state.json
+    assert full._render_ids(r, "〔年报·核心竞争力分析〕") == "年报·核心竞争力分析"
+    (tmp_path / "state.json").write_text(json.dumps({"md": {}, "section_pages": "坏"}), encoding="utf-8")
+    full._restore_section_pages(r, tmp_path)
+    assert full._render_ids(r, "〔年报·核心竞争力分析〕") == "年报·核心竞争力分析"
+    (tmp_path / "state.json").write_text("{坏", encoding="utf-8")
+    full._restore_section_pages(r, tmp_path)
+    assert full._render_ids(r, "〔年报·核心竞争力分析〕") == "年报·核心竞争力分析"
+
+
+def test_后续阶段重出阅读版与研报材料包带页码(tmp_path):
+    """run_views / run_assume（_restore_corpus sections=False）与 run_valuation 不重读年报：读回页码表。"""
+    import inspect
+    from types import SimpleNamespace
+
+    from ir_agent import materials
+    from ir_agent.ledger import FactLedger
+
+    full._save_state(tmp_path, "000651", SimpleNamespace(code="000651", period="2025FY", sections=_secs11()),
+                     _AS_OF, {}, {})
+    (tmp_path / "strategy.md").write_text("护城河: 成本优势 | 窄 | 「精准」〔年报·核心竞争力分析〕", encoding="utf-8")
+    r = SimpleNamespace(code="000651", ledger=FactLedger(), as_of=_AS_OF, corpus=None, sections=None)
+    full._restore_section_pages(r, tmp_path)
+    full._readable_views(r, tmp_path, {}, {}, [])
+    t = (tmp_path / "strategy_阅读版.md").read_text(encoding="utf-8")
+    assert "年报·核心竞争力分析（原文第 11 页）" in t
+    pack, _ = materials.build_pack(tmp_path, r.ledger, _AS_OF, stage="report", **full._id_kw(r))
+    assert "年报·核心竞争力分析（原文第 11 页）" in pack
+    assert "_restore_section_pages(" in inspect.getsource(full._restore_corpus)
+    assert "_restore_section_pages(" in inspect.getsource(full.run_valuation)

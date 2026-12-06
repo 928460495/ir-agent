@@ -469,8 +469,12 @@ def settle(res, record: dict):
 HOWTO_QUAL = "处理后删掉稿子里对应的标记，再重跑 --analyse（不调模型）刷新门①清单；修改并签名即为确认。"
 
 
-def write_record(out: Path, module: str, disputes: list, *, howto: str) -> Path:
-    """`howto`：记录页脚的处理办法 —— 各模块不同，要与该模块的停下 / 拒签消息说同一件事。"""
+def write_record(out: Path, module: str, disputes: list, *, howto: str, render=None) -> Path:
+    """`howto`：记录页脚的处理办法 —— 各模块不同，要与该模块的停下 / 拒签消息说同一件事。
+
+    `render`（text → text）：人读前的渲染，如把资料编号换回标题（spec 2026-12-06）。程序读回本文件只认
+    标题行 `## [类别] 条目　#锚点`、「请选择」勾选，二者都不依赖编号；锚点由条目原文算出、与稿子里
+    的标记一致，渲染改不到它（锚点已去掉标点，没有编号括号）。结构化记录（`*_loop.json`）保留原文。"""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"争议记录_{module}.md"
@@ -492,7 +496,8 @@ def write_record(out: Path, module: str, disputes: list, *, howto: str) -> Path:
     parts.append("## 请选择\n")
     parts += ["- [ ] 采用撰写者稿", "- [ ] 采用审核者亲改稿", "- [ ] 自行修改",
               "", howto, ""]
-    path.write_text("\n".join(parts), encoding="utf-8")
+    text = "\n".join(parts)
+    path.write_text(render(text) if render is not None else text, encoding="utf-8")
     return path
 
 

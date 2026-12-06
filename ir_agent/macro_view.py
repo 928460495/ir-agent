@@ -518,7 +518,7 @@ def assess(client, corpus, ledger: FactLedger, as_of: date,
         facts=lambda v: facts(v, ledger, as_of, corpus),
         checklist=checklist, kinds=KINDS, rules=RULES, catalog=catalog,
         hay=evidence, ledger=ledger, as_of=as_of, max_rounds=max_rounds,
-        corpus=corpus)
+        corpus=corpus, annual_tag=annual_tag)          # 宏观不看年报章节：只传标签
     view.conflicts = cross_check(view, ledger, as_of)
     # view.review / .rounds / .disputes / .loop 由 Q.run 挂上（full._qual_module 读 rounds[-1].raw）
     return view, evidence

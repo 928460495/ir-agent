@@ -33,6 +33,7 @@ from ir_agent.lineparse import keyed, pick
 from ir_agent.ledger import FactLedger, LookAheadError
 from ir_agent.sources.external import attribute
 from ir_agent.basis import Basis, validate
+from ir_agent import provenance
 from ir_agent import qual_review as Q
 
 
@@ -572,7 +573,8 @@ def assess(client, ledger: FactLedger, period: str, as_of: date,
         facts=lambda v: facts(v, ledger, annual, as_of, corpus),
         checklist=checklist, kinds=KINDS, rules=RULES, catalog=catalog,
         hay=materials, ledger=ledger, as_of=as_of, max_rounds=max_rounds,
-        corpus=corpus, annual=annual)
+        corpus=corpus, annual=annual,
+        sections=provenance.section_texts(sections), annual_tag=annual_tag)
     view.unquantified = [f for f in Force
                          if f not in anchors(ledger, period, as_of, spot)]
     # view.review / .rounds / .disputes / .loop 由 Q.run 挂上（full._qual_module 读 rounds[-1].raw）

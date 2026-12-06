@@ -327,3 +327,45 @@ def test_简报阶段不收后续阶段的争议记录(tmp_path):
     assert "争议记录_DCF判断项.md" not in b
     r, _ = materials.build_pack(d, _ledger(), AS_OF, stage="report")
     assert "争议记录_DCF判断项.md（人工裁决）" in r
+
+
+# ── 出处编号（spec 2026-12-06 Task 4）：材料包与门清单不出现裸编号 ──
+
+def _id_corpus():
+    from ir_agent.sources.external import Corpus, Document, Tier
+    c = Corpus(as_of=AS_OF)
+    c.docs.append(Document(doc_id="ow_0e344a608a8b", url="https://x.com/g", title="空调行业竞争格局",
+                           publisher="电器杂志", tier=Tier.MEDIA, published=date(2026, 5, 4),
+                           retrieved=AS_OF, text="格力空调市占率保持行业第一"))
+    return c
+
+
+def test_材料包与门清单不出现裸编号(tmp_path):
+    from types import SimpleNamespace
+
+    from ir_agent import full
+    d = _run_dir(tmp_path, report=True)
+    _w(d, "strategy.md", "护城河: 品牌 | 宽 | 「格力空调市占率保持行业第一」〔D:0e344a〕；「精准」〔年报·核心竞争力分析〕")
+    _w(d, "stance_a.md", "  ⚠ [空方] 需求：出处不存在：〔D:ffffff〕（最接近：〔D:0e344a〕）")
+    text, _ = materials.build_pack(d, _ledger(), AS_OF, stage="report", corpus=_id_corpus(),
+                                   sections_pages={"核心竞争力分析": 11})
+    assert "〔D:0e344a〕" not in text and "〔年报·" not in text
+    assert "电器杂志《空调行业竞争格局》（2026-05-04）" in text
+    assert "年报·核心竞争力分析（原文第 11 页）" in text
+    # 门② review.md
+    ev = Evidence(side="空方", subject="需求", claim="需求走弱", bases=[],
+                  unverified="出处不存在：〔D:ffffff〕（最接近：〔D:0e344a〕）")
+    r = SimpleNamespace(code="000651", corpus=_id_corpus(), sections=None)
+    full._write_review(tmp_path, StanceResult(round_="A", evidence=[ev]), None, (), None, r=r)
+    rv = (tmp_path / "review.md").read_text(encoding="utf-8")
+    assert "〔D:0e344a〕" not in rv and "最接近：电器杂志《空调行业竞争格局》" in rv
+
+
+def test_旧目录旧写法材料包_渲染不变(tmp_path):
+    """Review Focus 4：旧目录里全是「——标题」旧写法，传语料库与否，材料包逐字相同。"""
+    d = _run_dir(tmp_path, report=True)
+    _w(d, "strategy.md", "护城河: 品牌 | 宽 | 「格力空调市占率保持行业第一」——电器杂志《空调行业竞争格局》")
+    old, _ = materials.build_pack(d, _ledger(), AS_OF, stage="report")
+    new, _ = materials.build_pack(d, _ledger(), AS_OF, stage="report", corpus=_id_corpus(),
+                                  sections_pages={"核心竞争力分析": 11})
+    assert new == old

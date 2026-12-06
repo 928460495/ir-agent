@@ -141,8 +141,14 @@ def parse_evidence(raw: str, *, corpus=None,
             continue
         bases, prob = _basis(basis_raw)
         if prob:
+            from ir_agent.provenance import ID_RE
+
             doc = _cited_doc(basis_raw, corpus)
-            if doc is not None:
+            if ID_RE.search(basis_raw or ""):
+                # `转述〔D:…〕〔D:…〕`（spec 2026-12-06）：编号存在与否、是否晚于研究时点、论点数字，
+                # 都交 `annotate` 按编号核（那里有 as_of 与年报章节）
+                note, src = "", ""
+            elif doc is not None:
                 # spec 5.7（U12）：转述一篇确实存在的文档不再因「没给逐字原文」而标注；
                 # 出处是否晚于研究时点、数字找不找得到，留给 `annotate`（那里才有 as_of）
                 note = ""
@@ -335,12 +341,17 @@ def _num_problems(claim: str, texts: list[str], ledger, as_of, refs: str = "") -
 
 
 def _doc_cite(d) -> str:
+    """门② 的人据此点开原文：语料库文档给 `cite()`；年报章节给「年报·章节」，整份年报给「年报原文」。"""
     c = getattr(d, "cite", None)
-    return c() if callable(c) else "年报原文"
+    if callable(c):
+        return c()
+    title = getattr(d, "title", "") or ""
+    return title if "·" in title else "年报原文"
 
 
 def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
-             corpus=None, evidence=None, context: str = "") -> list[Evidence]:
+             corpus=None, evidence=None, context: str = "",
+             sections: dict[str, str] | None = None, annual_tag: str = "年报") -> list[Evidence]:
     """逐条核验证据的依据，**核验不过的打标记，不丢弃、不驳回**。
 
     为什么不阻断: 实测三场辩论被占位符契约杀掉，每次损失一整场。这个项目
@@ -366,6 +377,8 @@ def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
     - 哪里都找不到才说找不到
     - 占位符与外部资料（URL+引文）照旧走 `basis.validate`
     - 依据在解析时就写不成（`bases` 为空）的，保留解析时的标注
+    - 依据带资料编号（`「原文」〔D:…〕`、`转述〔D:…〕`、`〔年报·章节〕`，spec 2026-12-06）：整段依据交
+      `provenance.resolve` 按编号核，不再按《标题》改写；`sections` / `annual_tag`（美股 "10-K"）让章节编号查得到
     """
     from ir_agent import provenance
     from ir_agent.basis import BasisKind, validate
@@ -377,8 +390,17 @@ def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
     corp = corp if corp is not None else corpus
     annual = (getattr(evidence, "annual", "") or "") if evidence is not None else ""
     out: list[Evidence] = []
+
+    def _resolve(sentence):
+        return (provenance.resolve(sentence, corp, annual=annual, as_of=as_of,
+                                   sections=sections, annual_tag=annual_tag)
+                if as_of is not None else provenance.Resolved())
+
     for e in evs:
         if not e.bases:
+            if not e.unverified and provenance.ID_RE.search(e.basis_raw or ""):
+                out.append(_annotate_ids(e, _resolve(e.basis_raw), ledger=ledger, as_of=as_of))
+                continue
             out.append(_annotate_titled(e, corpus=corp, ledger=ledger, as_of=as_of))
             continue
         probs: list[str] = []
@@ -392,15 +414,15 @@ def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
                 continue
             q = norm(b.quote)
             raw = e.basis_raw or ""
-            if provenance._CITE.search(raw) or provenance._URL.search(raw):
-                sentence = raw
+            if (provenance.ID_RE.search(raw) or provenance._CITE.search(raw)
+                    or provenance._URL.search(raw)):
+                sentence = raw              # 有编号时整段交编号路径，不走下面的《标题》改写
             elif provenance._TITLE.search(raw):
                 # 引文后写了《标题》（括号、前置都行）：当作声明的出处，同「——《标题》」
                 sentence = f"「{b.quote}」——《{provenance._TITLE.search(raw).group(1)}》"
             else:
                 sentence = f"「{b.quote}」"
-            r = (provenance.resolve(sentence, corp, annual=annual, as_of=as_of)
-                 if as_of is not None else provenance.Resolved())
+            r = _resolve(sentence)
             hit = evidence.find(b.quote) if evidence is not None else None
             if r.problems:
                 probs += r.problems
@@ -433,6 +455,17 @@ def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
                             basis_raw=e.basis_raw,
                             unverified="；".join(probs)[:300] if probs else ""))
     return out
+
+
+def _annotate_ids(e: Evidence, r, *, ledger, as_of) -> Evidence:
+    """依据只有编号、没有引文（`转述〔D:…〕`）的那条：出处问题照标；出处都在时核论点数字。"""
+    from dataclasses import replace
+
+    probs = list(r.problems)
+    if not probs and as_of is not None:
+        probs = _num_problems(e.claim, [getattr(d, "text", "") or "" for d in r.docs], ledger, as_of)
+    src = _doc_cite(r.docs[0]) if r.docs else ""
+    return replace(e, source=src, verbatim=False, unverified="；".join(probs)[:300] if probs else "")
 
 
 def _annotate_titled(e: Evidence, *, corpus, ledger, as_of) -> Evidence:
@@ -518,6 +551,11 @@ pp 填百分点数字本身，+1.4 个百分点写 1.4 或 1.4pp，不写 0.014�
 平衡值要能用历史基率（本公司近几年的实际、同业的增速分布）解释；明显偏离的，理由里写明为什么。
 理由里的数字只能写语料库原文、可用事实或你自己这一行三档数值里有的数，不要自己估一个。
 """ + RP.NUMBER_RULES
+
+
+def _debater_rules(base: str, annual_tag: str = "年报") -> str:
+    """辩手规则（`_BULL` / `_BEAR`）按年报标签出示例：美股辩手被教 `〔10-K〕`，不教 `〔年报〕`（Task 3 裁定）。"""
+    return base if annual_tag == "年报" else base.replace("〔年报〕", f"〔{annual_tag}〕")
 
 
 def _corpus_block(corpus) -> str:
@@ -702,14 +740,16 @@ def template_json(round_: str, subjects: list[str]) -> dict:
 def run_stance(client, *, round_: str, subjects: list[str], context: str,
                catalog, ledger, as_of, body: str = "", corpus=None,
                max_attempts: int = 3, brief: str = "",
-               units: dict[str, str] | None = None) -> StanceResult:
+               units: dict[str, str] | None = None, annual_tag: str = "年报",
+               sections: dict[str, str] | None = None) -> StanceResult:
     """跑一轮多空辩论：多方采证 → 空方采证 → 裁决平衡点。
 
     `round_` 为 "A" 时裁决只给文字结论（预研之前没有因子）；为 "B" 时给三档
     数值并强制区间校验。
 
     `brief` 是分解式（`factor_brief`），只在 B 轮给，三个角色都看；`units` 用于核对
-    百分点因子的量级。
+    百分点因子的量级。`annual_tag`（美股 "10-K"）定辩手规则里整份年报的编号写法；`sections`
+    （章节名 → 正文）交 `annotate` 核 `〔年报·章节〕` / `〔10-K·章节〕`。
 
     失败抛 `StanceFailed`，`raw` 带最后一次输出 —— 调用方据此落盘，人工补写
     时有底本可改。
@@ -738,14 +778,15 @@ def run_stance(client, *, round_: str, subjects: list[str], context: str,
              f"请引上面的原文或事实）\n{context}\n")
 
     print(f"多空辩论{round_}：多方采证…", file=sys.stderr)
-    bull_raw = client(_BULL + ctx)
+    bull_raw = client(_debater_rules(_BULL, annual_tag) + ctx)
     print(f"多空辩论{round_}：空方采证…", file=sys.stderr)
-    bear_raw = client(_BEAR + ctx)
+    bear_raw = client(_debater_rules(_BEAR, annual_tag) + ctx)
     dropped: list[str] = []
     evs = annotate(parse_evidence(bull_raw + "\n" + bear_raw, corpus=corpus,
                                   dropped=dropped),
                    ledger=ledger, body=body, as_of=as_of, corpus=corpus,
-                   evidence=getattr(catalog, "evidence", None), context=context)
+                   evidence=getattr(catalog, "evidence", None), context=context,
+                   sections=sections, annual_tag=annual_tag)
     # **一方没有任何可用证据，这场辩论就没有意义** —— 裁决者只看到一面之词。
     # 比「总数为零才失败」更严：25 条全是多方的，同样不是辩论。
     for side in SIDES:

@@ -696,6 +696,37 @@ def _annual_tag(r) -> str:
     return "年报"
 
 
+def _id_kw(r) -> dict:
+    """`render_ids` 系列的参数：本次语料库、章节页码（年报叙述章节没读时为 None：章节编号只渲染名称）、年报标签。"""
+    from ir_agent import provenance
+    secs = getattr(r, "sections", None)
+    pages = (provenance.section_pages(secs) if secs is not None
+             else getattr(r, "section_pages", None))      # 后续阶段不重读年报：用 state.json 里存的页码表
+    return dict(corpus=getattr(r, "corpus", None), sections_pages=pages, annual_tag=_annual_tag(r))
+
+
+def _restore_section_pages(r, out: Path) -> None:
+    """读回第一、二次调用存进 `state.json` 的章节页码表（`section_pages`），挂到 `r.section_pages`。
+    后续阶段（重出阅读版、判断项、估值、研报）不重读、不重解析年报 PDF，章节编号照样渲染出「原文第 N 页」。
+    旧目录没有这一项、或读不出来：不挂，章节编号按名称渲染（不带页码），不报错。"""
+    try:
+        got = json.loads((Path(out) / STATE).read_text(encoding="utf-8")).get("section_pages")
+        pages = {str(k): int(v) for k, v in got.items()} if isinstance(got, dict) else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        pages = None
+    if pages is not None:
+        r.section_pages = pages
+
+
+def _render_ids(r, text: str) -> str:
+    """人看的产物（门清单、辩论摘要）里的资料编号 → `出版方《标题》（日期）` / `年报·章节（原文第 N 页）`。
+    `r` 为 None（单元测试直接调用）时原样返回。"""
+    if r is None:
+        return text
+    from ir_agent import provenance
+    return provenance.render_ids_prose(text, **_id_kw(r))
+
+
 def _load_sections(r):
     """年报叙述章节 —— 战略与产业链分析的证据基础。"""
     from ir_agent.sources.annual_sections import extract
@@ -823,7 +854,8 @@ def _load_macro_view(r, as_of: date, client, macro_pr: str, *, industry: str = "
         view, st = _qual_module(
             out, prefix="macro_view", label="宏观定性", corpus=r.corpus,
             parse=lambda raw: MV.parse(raw, r.corpus),
-            facts=lambda v: MV.facts(v, r.ledger, as_of, r.corpus), run=run)
+            facts=lambda v: MV.facts(v, r.ledger, as_of, r.corpus), run=run,
+            render=lambda t: _render_ids(r, t))
         if sink is not None:
             sink.append(st)
     view.conflicts = MV.cross_check(view, r.ledger, as_of)
@@ -843,6 +875,7 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
         return strategy.assess(client, r.ledger, r.period, as_of, sections, spot,
                                judge=client, catalog=catalog, corpus=r.corpus,
                                annual_tag=_annual_tag(r))[0]
+    r.sections = sections           # 先挂上：争议记录渲染章节编号要页码
     if out is None:
         view = run()
     else:
@@ -851,12 +884,11 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
             parse=lambda raw: strategy.parse(raw, r.corpus),
             facts=lambda v: strategy.facts(v, r.ledger, strategy.annual_text(sections),
                                            as_of, r.corpus),
-            run=run)
+            run=run, render=lambda t: _render_ids(r, t))
         if sink is not None:
             sink.append(st)
     view.unquantified = [f for f in strategy.Force
                          if f not in strategy.anchors(r.ledger, r.period, as_of, spot)]
-    r.sections = sections
     r.strategy_view = view          # 情景分析要用它识别出的关键不确定性
     return _marked_summary(view), _marked_summary(view), sec_err
 
@@ -882,7 +914,7 @@ def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
             out, prefix="value_chain", label="产业链", corpus=r.corpus,
             parse=lambda raw: VC.parse(raw, r.corpus),
             facts=lambda v: VC.facts(v, r.ledger, body, as_of, r.corpus, r.period),
-            run=run)
+            run=run, render=lambda t: _render_ids(r, t))
         if sink is not None:
             sink.append(st)
     view.conflicts = VC.cross_check(view, r.ledger, r.period, as_of)
@@ -1651,8 +1683,10 @@ def _marker_anchor(marker: str) -> str:
     return marker.rstrip("】").rpartition("#")[2]
 
 
-def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, run):
+def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, run, render=None):
     """一个定性模块的落盘、沿用与停下（spec 五）。返回 (结论, 审核状态)。
+
+    `render`：写人读的 `争议记录_<模块>.md` 前的渲染（资料编号换回标题）；稿子与 `*_loop.json` 保留原文。
 
     - `<prefix>.md` 已在 → 读回、**不调模型**：指纹与审核记录一致则沿用审核结论（语料库
       若已变，重核依据并标出核对不过的处数）；不一致或没有审核记录 → 「人工修改后未经
@@ -1730,7 +1764,8 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
                 if hasattr(view, k):
                     setattr(marked, k, getattr(view, k))
             view = marked
-        record = escalation.write_record(out, label, disputes, howto=escalation.HOWTO_QUAL)
+        record = escalation.write_record(out, label, disputes, howto=escalation.HOWTO_QUAL,
+                                         render=render)
     res_f.write_text(raw, encoding="utf-8")
     if disputes:
         view.review.fingerprint = Q.fingerprint(raw)    # 对得上带标记的稿子，阅读版才列审核意见
@@ -1758,8 +1793,8 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
     return view, status
 
 
-def _qual_section(statuses: list) -> str:
-    """门① `sources.md` 的「定性分析审核」一节（spec 六）。"""
+def _qual_section(statuses: list, r=None) -> str:
+    """门① `sources.md` 的「定性分析审核」一节（spec 六）。审核意见里的资料编号渲染回标题（给了 `r` 时）。"""
     from ir_agent import mdview
 
     if not statuses:
@@ -1784,7 +1819,7 @@ def _qual_section(statuses: list) -> str:
         for row in escalation.disclosure_lines(s.get("escalation") or {}):
             # 清单里不再起二级标题：标题降成加粗行，缩进挂在本模块下面
             lines.append(f"  **{row[3:]}**" if row.startswith("## ") else (f"  {row}" if row else ""))
-    return "\n".join(lines) + "\n"
+    return _render_ids(r, "\n".join(lines) + "\n")
 
 
 def _restore_state(out: Path) -> tuple[dict, dict]:
@@ -1816,6 +1851,10 @@ def _save_state(out: Path, code: str, r, as_of: date, md: dict, pr: dict,
     old = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     old.update({"code": code, "period": r.period, "as_of": as_of.isoformat(),
                 "md": md, "pr": pr})
+    if getattr(r, "sections", None) is not None:
+        # 章节页码表：后续阶段渲染 `〔年报·章节〕` 要「原文第 N 页」，又不重读年报（`_restore_section_pages`）
+        from ir_agent import provenance
+        old["section_pages"] = provenance.section_pages(r.sections)
     if upheld is not None:
         old["upheld"] = upheld
     # 子项目四：人工修改后未经审核的定性模块，第二阶段写进研报附录。
@@ -1845,6 +1884,7 @@ def _restore_corpus(r, out: Path, md: dict, *, sections: bool) -> list[str]:
     """
     skipped = _restore_openweb(r, out)
     skipped += _restore_announce(r, out)
+    _restore_section_pages(r, out)
     if sections:
         secs, err = _load_sections(r)
         if secs is not None:
@@ -2242,7 +2282,8 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         record = escalation.write_record(
             out, "驱动因子分解", disputes,
             howto="逐项裁决后，" + _DRIVERS_HOWTO.format(disputed=DRIVERS_DISPUTED_MD,
-                                                       drivers=DRIVERS_MD) + "。")
+                                                       drivers=DRIVERS_MD) + "。",
+            render=lambda t: _render_ids(r, t))
         disputed = out / DRIVERS_DISPUTED_MD
         disputed.write_text(methodology.to_markdown(m), encoding="utf-8")
         raise MethodologyStop(
@@ -2725,11 +2766,12 @@ def _readable_views(r, out: Path, md: dict, arts: dict, skipped: list | None = N
     skipped = skipped if skipped is not None else []
     # 阅读版是给人看的附带产物：出不来只记说明，**不能让已经花了钱的这一步崩掉**（终审 C1）
     try:
-        views = readable.render_views(out, r.ledger, r.as_of, title=title, notes=skipped)
+        ids = _id_kw(r)                                     # 稿子里的资料编号渲染回标题（spec 2026-12-06）
+        views = readable.render_views(out, r.ledger, r.as_of, title=title, notes=skipped, **ids)
         keep = _worse_than_existing(out, views, skipped) if keep_better else frozenset()
         for f in readable.write_readables(out, r.ledger, r.as_of, views=views, keep=keep):
             arts[f"{readable.LABELS[f.name[:-len(readable.SUFFIX)]]}（阅读版）"] = str(f)
-        context = {k: readable.render_inline(v, r.ledger, r.as_of) if isinstance(v, str) else v
+        context = {k: readable.render_inline(v, r.ledger, r.as_of, **ids) if isinstance(v, str) else v
                    for k, v in context.items()}
     except Exception as e:                                  # noqa: BLE001
         skipped.append(f"阅读版未生成（{e.__class__.__name__}: {str(e)[:120]}）")
@@ -2903,7 +2945,7 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
         annual=(annual_url, (_annual_cache_dir() / annual_url.rsplit("/", 1)[-1])
                 if annual_url else None))
     (out / SOURCES_MD).write_text(render(rows, _snapshot_gaps(r))
-                                  + _qual_section(statuses), encoding="utf-8")
+                                  + _qual_section(statuses, r=r), encoding="utf-8")
     (out / SOURCES_JSON).write_text(
         json.dumps({"rows": [vars(x) for x in rows], "verified_by": ""},
                    ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2930,7 +2972,7 @@ def _stance_round(client, out, fname, round_, subjects, ctx, cat, r,
     调用全做一遍；而人若手改过 `stance_b.json` 的某个三元组，重抽会把那次
     修改悄悄冲掉，正是 `drivers.md` 当初要堵的洞。要重抽给 `--refresh-stance`。
     """
-    from ir_agent import stance
+    from ir_agent import provenance, stance
 
     path = out / fname
     low = round_.lower()
@@ -2958,14 +3000,15 @@ def _stance_round(client, out, fname, round_, subjects, ctx, cat, r,
         # 旁边那份 `.md` 还是上一轮模型的摘要 —— 两个文件说的不是同一件事，
         # 而人读的是 `.md`。`.json` 是人的输入，不该被 `to_json()` 往返一遍
         # （会把人加的未知字段抹掉）。
-        (out / f"stance_{low}.md").write_text(res.summary(), encoding="utf-8")
+        (out / f"stance_{low}.md").write_text(_render_ids(r, res.summary()), encoding="utf-8")
         return res
 
     try:
         res = stance.run_stance(client, round_=round_, subjects=subjects,
                                 context=ctx, catalog=cat, ledger=r.ledger,
                                 as_of=as_of, corpus=getattr(r, "corpus", None),
-                                brief=brief, units=units)
+                                brief=brief, units=units, annual_tag=_annual_tag(r),
+                                sections=provenance.section_texts(getattr(r, "sections", None)))
     except stance.StanceFailed as e:
         _dump_refused(out, getattr(e, "raw", ""), f"stance_{low}_failed_raw.md")
         (out / f"stance_{low}.template.json").write_text(
@@ -2975,7 +3018,7 @@ def _stance_round(client, out, fname, round_, subjects, ctx, cat, r,
         return None
     path.write_text(json.dumps(res.to_json(), ensure_ascii=False, indent=2),
                     encoding="utf-8")
-    (out / f"stance_{low}.md").write_text(res.summary(), encoding="utf-8")
+    (out / f"stance_{low}.md").write_text(_render_ids(r, res.summary()), encoding="utf-8")
     return res
 
 
@@ -3087,8 +3130,8 @@ def _review_factor_lines(factor_data) -> list[str]:
 
 
 def _write_review(out: Path, sa, sb, missing=(), factor_data=None,
-                  method=None) -> None:
-    """门② 的待核清单：把所有「代码没把握」的东西聚到一处。"""
+                  method=None, r=None) -> None:
+    """门② 的待核清单：把所有「代码没把握」的东西聚到一处。给了 `r` 时资料编号渲染回标题。"""
     from ir_agent.sources.manifest import KNOWN_GAPS
 
     lines = ["# 待核清单（门②：请在批准简报结论前过一遍）", ""]
@@ -3116,7 +3159,7 @@ def _write_review(out: Path, sa, sb, missing=(), factor_data=None,
                       for n in ns] + [""]
     if len(lines) == 2:
         lines.append("本轮没有需要人工复核的标注项。")
-    (out / REVIEW_MD).write_text("\n".join(lines), encoding="utf-8")
+    (out / REVIEW_MD).write_text(_render_ids(r, "\n".join(lines)), encoding="utf-8")
 
 
 def _sign_sources(out: Path, verified_by: str) -> None:
@@ -3304,7 +3347,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         # 材料经 `materials.build_pack` 一个出口（spec 5.8）：门① 全部文件加本阶段已完成的产物。
         # 读不出来退回只给平衡点结论的旧做法，不毙掉简报
         try:
-            pack, pnotes = materials.build_pack(out, r.ledger, as_of, stage="brief")
+            pack, pnotes = materials.build_pack(out, r.ledger, as_of, stage="brief", **_id_kw(r))
             skipped += pnotes                               # 降了什么，让人看得到
         except Exception as e:                              # noqa: BLE001
             pack = ""
@@ -3323,7 +3366,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
             skipped.append(note)
         _write_review(out, sa, sb, _missing_snapshot_notes(r.audit), factor_data,
                       method=(_gate2_method_lines(out, meth)
-                              if meth is not None else None))
+                              if meth is not None else None), r=r)
         arts["待核清单"] = str(out / REVIEW_MD)
 
     _write_dashboard(r, out, md, code, arts, skipped)
@@ -3726,6 +3769,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     # 与 `_restore_announce` 的 docstring。**必须是 `skipped +=`**：
     # 裸调用时文档照样读回，但三种零文档措辞永远进不了产物清单。
     skipped += _restore_announce(r, out)
+    _restore_section_pages(r, out)        # 阅读版、研报材料包里的章节编号要页码（不重读年报）
 
     # 基期毛利率也要在重建之后再取——gross_margin 同样来自派生层。
     # I4：取「最近一个完整年度」，不跟着 r.period 走——同一个理由见
@@ -3981,7 +4025,7 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     # 前序材料包（spec 5.8）：撰写者与辩论三方、回写拿**同一份**（研报阶段：门①②③ 全部文件）。
     # 材料是增益，读不出来不能毙掉研报 —— 退回只给简报的旧行为并如实说明。
     try:
-        pack, dnotes = materials.build_pack(out, r.ledger, r.as_of, stage="report")
+        pack, dnotes = materials.build_pack(out, r.ledger, r.as_of, stage="report", **_id_kw(r))
     except Exception as e:                                  # noqa: BLE001
         pack, dnotes = "", [f"前序材料包未生成（{e.__class__.__name__}: {str(e)[:160]}）"]
     # 退路上辩论三方同样拿到争议说明（与撰写者一致）

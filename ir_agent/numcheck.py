@@ -94,8 +94,11 @@ def _extract_formulas(t: str) -> tuple[str, list[_Formula]]:
 
 
 def _bare(text: str) -> str:
-    """去掉算式、占位符与各类豁免（年份、期间、章节、序号、证券代码等）。"""
-    t, _ = _extract_formulas(page_form(text))
+    """去掉算式、占位符、资料编号与各类豁免（年份、期间、章节、序号、证券代码等）。"""
+    from ir_agent.provenance import ID_RE        # 惰性：provenance → qual_review 链不在导入期成环
+
+    # 〔D:0e344a〕〔10-K·…〕里的 0、344、10 不是正文数字（spec 2026-12-06 出处编号）
+    t, _ = _extract_formulas(page_form(ID_RE.sub(" ", text or "")))
     t = REF_RE.sub(" ", t)
     t = _SENT_ID.sub(" ", t)
     return _LABELS.sub(" ", t)

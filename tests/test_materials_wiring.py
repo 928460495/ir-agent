@@ -24,8 +24,9 @@ def _wire(monkeypatch, pack="PACK", notes=("超长说明",)):
         seen["materials"], seen["notes"] = materials, material_notes
         return body, 0, "", ""
 
-    def fake_pack(out, ledger, as_of, *, stage, budget=None):
+    def fake_pack(out, ledger, as_of, *, stage, budget=None, **ids):
         seen.setdefault("stages", []).append(stage)
+        seen["ids"] = ids                 # 编号渲染参数（spec 2026-12-06）：语料库、章节页码、年报标签
         return pack, list(notes)
 
     monkeypatch.setattr(analyst, "write_body", fake_write_body)
@@ -52,6 +53,7 @@ def test_撰写者与辩论三方拿同一份材料(monkeypatch, tmp_path):
     assert seen["context"] == "PACK" == seen["materials"]
     assert seen["notes"] == ["超长说明"] and set(seen["stages"]) == {"report"}
     assert len(seen["stages"]) == 1, "只建一次，两处逐字相同"
+    assert set(seen["ids"]) == {"corpus", "sections_pages", "annual_tag"} and seen["ids"]["annual_tag"] == "年报"  # 桩 r 没有 code，按 A 股
 
 
 def test_真材料包_撰写与辩论一致_争议说明只出现一次(monkeypatch, tmp_path):

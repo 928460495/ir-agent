@@ -815,3 +815,64 @@ class TestFixRound1:
     def test_标题近似但对不上_给最接近提示(self):
         evs = parse_evidence("多方｜价格｜涨价｜公告《覆铜板（CCL）价格上调公吿》", corpus=self._cp())
         assert "出处不存在：" in evs[0].unverified and "最接近" in evs[0].unverified
+
+
+class TestSourceIds:
+    """出处编号（spec 2026-12-06 Task 4）：辩手照抄编号，annotate 按编号核对；美股教〔10-K〕。"""
+
+    AS_OF = date(2026, 10, 13)
+    SECS = {"可能面对的风险": "Demand for our products may decline sharply in a downturn."}
+
+    def _cp(self):
+        cp = Corpus(as_of=self.AS_OF)
+        cp.docs.append(Document(doc_id="ann_7b21c9d0aa11", url="http://x/a.PDF", title="覆铜板（CCL）价格上调公告",
+                                publisher="生益科技", tier=Tier.COMPANY, published=date(2026, 4, 25),
+                                retrieved=self.AS_OF, text="建滔积层板宣布覆铜板价格上调10%。"))
+        return cp
+
+    def _ann(self, raw, **kw):
+        from ir_agent.attribution import Evidence as Ev
+        from ir_agent.ledger import FactLedger
+        from ir_agent.stance import annotate
+        cp = self._cp()
+        evs = parse_evidence(raw, corpus=cp)
+        return annotate(evs, ledger=FactLedger(), as_of=self.AS_OF, corpus=cp,
+                        evidence=Ev(annual=kw.pop("annual", ""), corpus=cp), **kw)
+
+    def test_多空证据用编号_标逐字可核(self):
+        got = self._ann("多方｜价格｜涨价 10%｜「建滔积层板宣布覆铜板价格上调10%」〔D:7b21c9〕")
+        assert got[0].unverified == "" and got[0].verbatim is True
+        assert "覆铜板（CCL）价格上调公告" in got[0].source and "〔" not in got[0].source
+
+    def test_编号引文非逐字_不算出处不存在(self):
+        got = self._ann("多方｜价格｜建滔提价一成｜「建滔提价一成」〔D:7b21c9〕")
+        assert got[0].unverified == "" and got[0].verbatim is False
+        assert "覆铜板" in got[0].source
+
+    def test_转述编号_解析到文档(self):
+        got = self._ann("多方｜价格｜建滔提价一成｜转述〔D:7b21c9〕")
+        assert got[0].unverified == "" and "覆铜板" in got[0].source and got[0].verbatim is False
+
+    def test_编号不存在_标注出处不存在(self):
+        got = self._ann("多方｜价格｜建滔提价｜「建滔提价」〔D:ffffff〕")
+        assert got[0].unverified.startswith("出处不存在：〔D:ffffff〕")
+
+    def test_美股10K章节编号_解析(self):
+        got = self._ann("空方｜需求｜下行期需求可能大幅下滑｜"
+                        "「Demand for our products may decline sharply」〔10-K·可能面对的风险〕",
+                        sections=self.SECS, annual_tag="10-K")
+        assert got[0].unverified == "" and got[0].verbatim is True
+
+    def test_美股辩手提示词教10K不教年报(self):
+        from ir_agent.stance import run_stance
+        t = TestStanceNumberRules()
+        cat, led = t._setup()
+        c = t._client(t.BULL, t.BEAR, t.BAL_OK)
+        run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat, ledger=led,
+                   as_of=date(2026, 6, 1), units={"销量": "变化率"}, annual_tag="10-K", sections=self.SECS)
+        for p in c.seen[:2]:
+            assert "〔10-K〕" in p and "〔年报〕" not in p
+        c = t._client(t.BULL, t.BEAR, t.BAL_OK)
+        run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat, ledger=led,
+                   as_of=date(2026, 6, 1), units={"销量": "变化率"})
+        assert "〔年报〕" in c.seen[0] and "〔10-K〕" not in c.seen[0]

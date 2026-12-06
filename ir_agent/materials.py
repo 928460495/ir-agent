@@ -10,6 +10,9 @@
 不收：`*_阅读版.md`、`openweb_*.json`、`announce.json`、`dashboard.html`、`model.xlsx`、`run_*.log`、
 `*_failed_raw.md`、`*_rounds.md`（原文）；`state.json` 只取阶段① 各段。
 
+稿子里的资料编号（`〔D:…〕`、`〔年报·…〕`）渲染回标题（`provenance.render_ids`）：材料包给人和下游撰写者看，
+不出现裸编号。
+
 超长按序降级，**第一层永不降**，降了什么如实写进说明：
 1. `factors.json` 只留结论行；2. `review.md` 只留标题与 ⚠ 行；3. 阶段① 各段只留口径说明；
 4. 第二层较早轮次合并成一行。
@@ -316,7 +319,7 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
     return [i for i in items if stage in i.row.stages]
 
 
-def _render(items: list[_Item], notes: list[str], ledger, as_of: date) -> str:
+def _render(items: list[_Item], notes: list[str], ledger, as_of: date, ids=None) -> str:
     tbl = ["| 层 | 文件 | 是什么 | 对你的帮助 | 能不能当依据 |", "|---|---|---|---|---|"]
     for it in items:
         label = it.label + (BRIEF_MARK if it.fresh else "") + (f"（{MISSING}）" if it.body is None else "")
@@ -333,21 +336,29 @@ def _render(items: list[_Item], notes: list[str], ledger, as_of: date) -> str:
             if it.row.tier == tier and it.body is not None:
                 parts.append(f"### {it.label}{BRIEF_MARK if it.fresh else ''}\n"
                              + neutralize_refs(it.body, ledger, as_of))
-    return "\n\n".join(parts)
+    text = "\n\n".join(parts)
+    if ids is None:
+        return text
+    from ir_agent.provenance import render_ids_prose
+    return render_ids_prose(text, *ids)
 
 
 def build_pack(out, ledger, as_of: date, *, stage: str,
-               budget: int = MATERIALS_BUDGET) -> tuple[str, list[str]]:
+               budget: int = MATERIALS_BUDGET, corpus=None,
+               sections_pages: dict[str, int] | None = None,
+               annual_tag: str = "年报") -> tuple[str, list[str]]:
     """返回 (材料文本, 降级说明)。没有运行目录 → ("", [])，调用方保持旧行为。
 
-    `stage`：`"brief"`（简报，门② 之前）或 `"report"`（研报、辩论三方、回写）。"""
+    `stage`：`"brief"`（简报，门② 之前）或 `"report"`（研报、辩论三方、回写）。
+    `corpus` / `sections_pages` / `annual_tag`：资料编号渲染回标题用。"""
     if stage not in (BRIEF, REPORT):
         raise ValueError(f"stage 只能是 brief 或 report：{stage!r}")
     if out is None or not Path(out).is_dir():
         return "", []
     out = Path(out)
     flags, notes = _Flags(), []
-    text = _render(_collect(out, stage, flags), notes, ledger, as_of)
+    ids = (corpus, sections_pages, annual_tag)
+    text = _render(_collect(out, stage, flags), notes, ledger, as_of, ids)
     for attr, val, what in (("factors_claims", True, "factors.json 只保留结论行"),
                             ("review_flags", True, "review.md 只保留标题与 ⚠ 行"),
                             ("pr_caliber", True, "阶段① 各段只保留口径说明"),
@@ -356,5 +367,5 @@ def build_pack(out, ledger, as_of: date, *, stage: str,
             break
         setattr(flags, attr, val)
         notes.append(f"材料包超长（上限 {budget} 字）：{what}")
-        text = _render(_collect(out, stage, flags), notes, ledger, as_of)
+        text = _render(_collect(out, stage, flags), notes, ledger, as_of, ids)
     return text, notes

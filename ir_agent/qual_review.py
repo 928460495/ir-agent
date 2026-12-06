@@ -141,6 +141,8 @@ def basis(raw: str, corpus=None) -> tuple[list[Basis], str, list[str]]:
     - 原文引用 → `Basis.report`（出处由 `attribute` 补）；
     - 什么都没有 → 问题「没有给出依据」。
     """
+    from ir_agent.provenance import ID_RE
+
     raw = (raw or "").strip()
     ref = _REF.search(raw)
     if ref:
@@ -151,6 +153,11 @@ def basis(raw: str, corpus=None) -> tuple[list[Basis], str, list[str]]:
     quote = _QUOTE.search(raw)
     # 转述标记与文章标题只在引号之外找：「综合毛利率」等年报常见词出现在引文里不算转述。
     outside = _QUOTE.sub("", raw)
+    ids = [m.group(0) for m in ID_RE.finditer(outside)]
+    if ids and (quote is None or _PARAPHRASE.search(outside)) and not _TITLE.search(outside):
+        # `转述〔D:…〕〔D:…〕`（spec 2026-12-06）：编号存在与否由 `code_issues_for` 核（出处不存在即致命），
+        # 这里只读数，不再要求《标题》。返回的「转述指向」是编号本身。
+        return [], "", ids
     if _PARAPHRASE.search(outside) or (quote is None and _TITLE.search(outside)):
         titles = _TITLE.findall(outside)
         if not titles:
@@ -205,12 +212,17 @@ def _fmt_refs(sentence: str, ledger, as_of) -> list[str]:
     return out
 
 
-def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of) -> list[Verdict]:
+def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of,
+                    sections: dict[str, str] | None = None,
+                    annual_tag: str = "年报") -> list[Verdict]:
     """逐句的代码致命项（spec 5.6、R3）：出处解析的问题 + 数字核对。
 
     数字的来源 = 本句所引出处的原文 + 本句占位符的渲染值；**本句没有外部出处时来源为空**
     （只挂占位符的句子里写字面数字，视为找不到）。每句每类最多一条，标题带句号，保证同轮
-    内唯一（升级时按标题追踪）。没有研究时点（`as_of` 为空）不核。"""
+    内唯一（升级时按标题追踪）。没有研究时点（`as_of` 为空）不核。
+
+    `sections`（章节名 → 正文）让 `〔年报·章节〕` 查得到；`annual_tag` 美股传 "10-K"。所引编号文档的正文
+    （`Resolved.docs`）就是本句数字的来源。"""
     from ir_agent import numcheck, provenance
     from ir_agent.citation import REF_RE
 
@@ -218,7 +230,8 @@ def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of) -> list[V
         return []
     out: list[Verdict] = []
     for k, sent in enumerate(S.split(draft), 1):
-        r = provenance.resolve(sent.text, corpus, annual=annual, as_of=as_of)
+        r = provenance.resolve(sent.text, corpus, annual=annual, as_of=as_of,
+                               sections=sections, annual_tag=annual_tag)
         if r.problems:
             out.append(Verdict("代码", f"S{k} 出处", "致命", "；".join(r.problems),
                                suggest="改引资料里确实存在、且不晚于研究时点的出处，或删去该引用",
@@ -233,7 +246,7 @@ def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of) -> list[V
             if r.docs:
                 hint = ""
             elif provenance._BARE.search(sent.text):
-                hint = "（引文缺「——出处」，且逐字找不到：请补上「——出处」，或改成资料里的原话）"
+                hint = "（引文缺出处编号，且逐字找不到：请在引文后补上资料编号〔…〕，或改成资料里的原话）"
             elif REF_RE.search(sent.text):
                 hint = "（只挂占位符的句子不能写字面数字）"
             else:
@@ -245,7 +258,8 @@ def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of) -> list[V
     return out
 
 
-def provenance_facts(draft: str, *, corpus, annual: str, as_of) -> list[str]:
+def provenance_facts(draft: str, *, corpus, annual: str, as_of,
+                     sections: dict[str, str] | None = None, annual_tag: str = "年报") -> list[str]:
     """逐句告诉审核者引文是否逐字（spec 5.7）：逐字找到的标「逐字可核」，没找到的作为事实
     交审核者判断转述是否忠实。没有外部出处的句子不列。"""
     from ir_agent import provenance
@@ -254,7 +268,8 @@ def provenance_facts(draft: str, *, corpus, annual: str, as_of) -> list[str]:
         return []
     out = []
     for k, sent in enumerate(S.split(draft), 1):
-        r = provenance.resolve(sent.text, corpus, annual=annual, as_of=as_of)
+        r = provenance.resolve(sent.text, corpus, annual=annual, as_of=as_of,
+                               sections=sections, annual_tag=annual_tag)
         if not r.docs:
             continue
         title = "、".join(dict.fromkeys(getattr(d, "title", "") or "" for d in r.docs))
@@ -266,13 +281,15 @@ def provenance_facts(draft: str, *, corpus, annual: str, as_of) -> list[str]:
 def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
         checklist, kinds: tuple, rules: str, catalog: str = "", hay: str = "",
         ledger=None, as_of=None, max_rounds: int = MAX_ROUNDS, corpus=None,
-        annual: str = "", judge2=None, start_draft: str | None = None):
+        annual: str = "", judge2=None, start_draft: str | None = None,
+        sections: dict[str, str] | None = None, annual_tag: str = "年报"):
     """构造 `Stage`、走统一审核循环。返回 (view, ReviewResult, rounds, disputes)。
 
     `read(raw) -> view`（`view.read_notes` 是读数事实）；`facts(view) -> list[str]`；
     `checklist(view) -> [(类别, 条目)]`。致命项（审核者 + 代码）带建议与句号退回，第 2、3 轮
     只出补丁；三轮仍有致命 → 升级并返回争议（不抛）；审核者答不全 → `ReviewStop`
-    （`last` 为最后一稿）。模型接口错误原样抛出。
+    （`last` 为最后一稿）。模型接口错误原样抛出。`sections` / `annual_tag` 交出处核对
+    （`code_issues_for`、`provenance_facts`），`〔年报·章节〕` / `〔10-K·章节〕` 靠它查得到。
 
     返回的 `view` 另带：`.review`、`.rounds`（每轮一份拷贝，最后一轮的 `raw` 是定稿全文，
     `full._qual_module` 用它落盘）、`.disputes`、`.loop`（完整 `LoopResult`）。"""
@@ -291,12 +308,14 @@ def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
 
     def _facts(view):
         return list(facts(view)) + provenance_facts(
-            seen["draft"], corpus=corpus, annual=annual, as_of=as_of)
+            seen["draft"], corpus=corpus, annual=annual, as_of=as_of,
+            sections=sections, annual_tag=annual_tag)
 
     stage = RL.Stage(
         name=name, prompt=prompt, read=_read, facts=_facts, checklist=checklist,
         code_issues=lambda draft, view: code_issues_for(
-            draft, corpus=corpus, annual=annual, ledger=ledger, as_of=as_of),
+            draft, corpus=corpus, annual=annual, ledger=ledger, as_of=as_of,
+            sections=sections, annual_tag=annual_tag),
         rules=rules, kinds=kinds, materials=materials, catalog=catalog, hay=hay)
     loop = RL.run(writer, judge, stage, max_rounds=max_rounds, judge2=judge2,
                   ledger=ledger, as_of=as_of, start_draft=start_draft)

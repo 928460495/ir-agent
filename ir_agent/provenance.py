@@ -396,6 +396,18 @@ def resolve(sentence: str, corpus, *, annual: str = "", as_of: date,
     return out
 
 
+def section_texts(secs) -> dict[str, str]:
+    """年报 / 10-K 叙述章节（`SectionSet`）→ `resolve(sections=…)` 用的 {章节名: 正文}；没有 → {}。
+    键与提示词里标的 `〔年报·<s.label>〕` 同一个名字，正文是撰写者看到的那段摘录。"""
+    return {s.label: s.text or "" for s in (secs.sections.values() if secs is not None else ())}
+
+
+def section_pages(secs) -> dict[str, int] | None:
+    """`render_ids(sections_pages=…)` 用的 {章节名: 原文页码}；没有章节对象 → None（按写的名称渲染）。
+    10-K 是 HTML、页码为 0，渲染时不写页码。"""
+    return None if secs is None else {s.label: s.page for s in secs.sections.values()}
+
+
 def render_ids(text: str, corpus, sections_pages: dict[str, int] | None = None,
                annual_tag: str = "年报") -> str:
     """编号 → 人读的出处：`出版方《标题》（日期）`、`年报·章节（原文第 N 页）`；认不出的编号原样保留。
@@ -422,3 +434,25 @@ def render_ids(text: str, corpus, sections_pages: dict[str, int] | None = None,
         return f"{annual_tag}·{hit[0]}" + (f"（原文第 {page} 页）" if page else "")
 
     return ID_RE.sub(sub, text or "")
+
+
+def render_ids_prose(text: str, corpus, sections_pages: dict[str, int] | None = None,
+                     annual_tag: str = "年报") -> str:
+    """人读产物用的 `render_ids`：编号换回出处前补上分隔，读起来同旧写法 ——
+    `「原文」〔D:…〕` → `「原文」——出版方《标题》（日期）`；`转述〔D:a〕〔D:b〕` → `转述：A、B`。
+    认不出的编号原样保留；没有编号的文本逐字不变。"""
+    t = text or ""
+    if not ID_RE.search(t):
+        return t
+    marks = []
+
+    def mark(m: re.Match) -> str:
+        marks.append(m.group(0))
+        return f"\x00{len(marks) - 1}\x00"
+    t = ID_RE.sub(mark, t)                                   # 先占位，分隔只按编号的位置补
+    t = re.sub(r"」[ \t]*(?=\x00)", "」——", t)
+    t = re.sub(r"(转述)[ \t]*(?=\x00)", r"\1：", t)
+    t = re.sub(r"(\x00\d+\x00)[ \t]*(?=\x00)", r"\1、", t)
+    t = re.sub(r"\x00(\d+)\x00", lambda m: marks[int(m.group(1))], t)
+    return render_ids(t, corpus, sections_pages, annual_tag)
+

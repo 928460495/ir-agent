@@ -247,3 +247,69 @@ def test_多空证据逐条标逐字可核与转述():
     assert "—— 某报《题》（逐字可核）" in t and "—— 某报《题》（转述）" in t
     old = t.split("旧稿")[1]
     assert "（逐字可核）" not in old and "（转述）" not in old, "旧 JSON 没有该字段时不贴标签"
+
+
+# ── 出处编号（spec 2026-12-06 Task 4）：人读产物把编号渲染回标题 ──
+
+from ir_agent.sources.external import Corpus, Document, Tier  # noqa: E402
+
+_G = Document(doc_id="ow_0e344a608a8b", url="https://x.com/g", title="空调行业竞争格局", publisher="电器杂志",
+              tier=Tier.MEDIA, published=date(2026, 5, 4), retrieved=AS_OF, text="格力空调市占率保持行业第一")
+_PAGES = {"核心竞争力分析": 11}
+
+
+def _cp():
+    c = Corpus(as_of=AS_OF)
+    c.docs.append(_G)
+    return c
+
+
+def test_阅读版不出现裸编号(out):
+    _write(out, "strategy.md", "护城河: 品牌 | 宽 | 「格力空调市占率保持行业第一」〔D:0e344a〕\n"
+                               "护城河: 成本优势 | 窄 | 「精准高效」〔年报·核心竞争力分析〕")
+    _write(out, "stance_a.json", json.dumps({**STANCE, "evidence": [
+        {"side": "空方", "subject": "需求", "claim": "需求走弱", "bases": [""], "quotes": ["原文一句"],
+         "unverified": "出处不存在：〔D:ffffff〕（最接近：〔D:0e344a〕）", "source": ""}]}, ensure_ascii=False))
+    readable.write_readables(out, _ledger(), AS_OF, corpus=_cp(), sections_pages=_PAGES)
+    t = _view(out, "strategy")
+    assert "〔D:" not in t and "〔年报·" not in t
+    assert "电器杂志《空调行业竞争格局》（2026-05-04）" in t and "年报·核心竞争力分析（原文第 11 页）" in t
+    assert "」——电器杂志《空调行业竞争格局》" in t, "编号换回出处时补「——」，读起来同旧写法"
+    s = _view(out, "stance_a")
+    assert "最接近：电器杂志《空调行业竞争格局》" in s
+
+
+def test_看板上下文不出现裸编号():
+    t = readable.render_inline("护城河 「甲」〔D:0e344a〕", _ledger(), AS_OF, corpus=_cp())
+    assert t == "护城河 「甲」——电器杂志《空调行业竞争格局》（2026-05-04）"
+
+
+def test_旧目录旧写法读回_不新增致命_渲染不变(out):
+    """Review Focus 4：旧运行目录（全是「——标题」旧写法）读回生成阅读版，不崩、与不传语料库时逐字相同。"""
+    _write(out, "strategy.md", "护城河: 品牌 | 宽 | 「格力空调市占率保持行业第一」——电器杂志《空调行业竞争格局》\n"
+                               "护城河: 成本优势 | 窄 | 「精准高效」——年报·核心竞争力分析")
+    old = readable.render_views(out, _ledger(), AS_OF)
+    new = readable.render_views(out, _ledger(), AS_OF, corpus=_cp(), sections_pages=_PAGES)
+    assert new == old and "电器杂志《空调行业竞争格局》" in new["strategy"][0]
+
+
+def test_full阅读版接上语料库与章节页码(tmp_path):
+    from types import SimpleNamespace
+
+    from ir_agent import full
+    from ir_agent.sources.annual_sections import Section, SectionSet
+
+    _write(tmp_path, "strategy.md", "护城河: 品牌 | 宽 | 「格力」〔D:0e344a〕；「精准」〔年报·核心竞争力分析〕")
+    secs = SectionSet(code="000651", pages=200, sections={"core_competency": Section(
+        key="core_competency", label="核心竞争力分析", heading="h", page=11, text="精准")})
+    r = SimpleNamespace(code="000651", ledger=_ledger(), as_of=AS_OF, corpus=_cp(), sections=secs)
+    kw = full._readable_views(r, tmp_path, {"战略": "护城河 〔D:0e344a〕"}, {}, [])
+    t = _view(tmp_path, "strategy")
+    assert "〔D:" not in t and "年报·核心竞争力分析（原文第 11 页）" in t
+    assert "〔D:" not in kw["context"]["战略"]
+
+
+def test_转述多个编号渲染成顿号分隔():
+    t = readable.render_inline("转述〔D:0e344a〕〔年报·核心竞争力分析〕", _ledger(), AS_OF, corpus=_cp(),
+                               sections_pages=_PAGES)
+    assert t == "转述：电器杂志《空调行业竞争格局》（2026-05-04）、年报·核心竞争力分析（原文第 11 页）"

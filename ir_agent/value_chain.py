@@ -35,6 +35,7 @@ from ir_agent.lineparse import keyed, pick
 from ir_agent.ledger import Fact, FactLedger, LookAheadError, Method
 from ir_agent.sources.external import attribute
 from ir_agent.basis import Basis, validate
+from ir_agent import provenance
 from ir_agent import qual_review as Q
 
 
@@ -377,7 +378,8 @@ def analyse(client, corpus, ledger: FactLedger, period: str, as_of: date,
         facts=lambda v: facts(v, ledger, body, as_of, corpus, period),
         checklist=checklist, kinds=KINDS, rules=RULES, catalog=catalog,
         hay=evidence, ledger=ledger, as_of=as_of, max_rounds=max_rounds,
-        corpus=corpus, annual=body)
+        corpus=corpus, annual=body,
+        sections=provenance.section_texts(sections), annual_tag=annual_tag)
     view.conflicts = cross_check(view, ledger, period, as_of)
     # view.review / .rounds / .disputes / .loop 由 Q.run 挂上（full._qual_module 读 rounds[-1].raw）
     return view, evidence

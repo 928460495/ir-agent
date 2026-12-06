@@ -378,7 +378,7 @@ class TestCitationForms:
 
     def test_提示_引文缺出处且逐字找不到(self):
         out = _issues("规模 | 「营业收入9999亿元」", corpus=self.DOCS)
-        assert "引文缺「——出处」，且逐字找不到" in out[0].why
+        assert "引文缺出处编号，且逐字找不到" in out[0].why
         assert "本句没有外部出处" not in out[0].why
 
     def test_提示_只挂占位符(self):
