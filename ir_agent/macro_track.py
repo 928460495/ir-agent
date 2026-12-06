@@ -123,10 +123,13 @@ def summary(res: TrackResult) -> str:
     return "\n".join(lines)
 
 
+WRITER_HEAD = "  跟踪指标（读数原文见已入库资料，引用请照原文）"
+
+
 def writer_summary(res: TrackResult) -> str:
     """进撰写提示词的版本：只列指标、对应传导与出处篇数，**不带网页结论原文与网址** —— 原文里的数字
     不在账本里，会触发裸数字审计；撰写要用读数时引用已入库的原文。"""
-    lines = ["  跟踪指标（读数原文见已入库资料，引用请照原文）"]
+    lines = [WRITER_HEAD]
     for i in res.items:
         lines.append(f"    · {i.indicator}（对应「{i.driver}」）："
                      + (f"最新读数已入库，见标题为「{i.indicator}（…）」的资料" if i.sources else "未取到"))

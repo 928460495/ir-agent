@@ -3038,7 +3038,7 @@ def _run_full_report_stage(boom: Exception | None = None):
          mock.patch.object(full, "revise_in_loop",
                            lambda *a, **kw: ("回写后的完整研报", [], [], [])):
         body, cost, err, debate_md, note = full._write_full_report(
-            "600183", _R(), "简报正文", None, _Dcf(), {})
+            "600183", _R(), "简报正文", None, _Dcf())
     return dict(body=body, cost=cost, err=err, debate_md=debate_md, note=note)
 
 

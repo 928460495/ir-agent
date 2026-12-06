@@ -1345,9 +1345,11 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
         # 挑战者确实写了东西而它不合规，断流什么都没说明。调用方最外层那个
         # except 要留着 —— 撰写本身断流时手里根本没有正文可保。
         print(f"辩论未完成，保留正文：{str(e)[:80]}", file=sys.stderr)
-        return body, 0, "", (
+        # 材料包未生成 / 降级的说明不能跟着丢：辩论没跑成时它们没有辩论记录可进，就进这条说明
+        return body, 0, "", "\n".join([
             f"多空辩论未完成（{str(e)[:160]}）—— "
-            "正文**未经证伪环节**，其结论未被交叉质疑过，阅读时请留意")
+            "正文**未经证伪环节**，其结论未被交叉质疑过，阅读时请留意",
+            *(material_notes or [])])
 
     # 材料包降级 / 未生成的说明与放宽审计同一通道，进辩论记录（spec 2026-12-03 a-4）
     if material_notes:
@@ -2338,18 +2340,6 @@ def _catalog_periods(r) -> tuple[str, ...]:
     return _macro_periods(r) + tuple(extra) + ((spot,) if spot else ())
 
 
-def _prompt_bundle(pr: dict) -> dict:
-    """分析结论 → 撰写用的各段摘要。"""
-    return dict(
-        comps_summary=pr.get("可比", ""),
-        macro_summary=(pr.get("宏观", "")
-                       + ("\n\n" + pr["宏观定性"] if pr.get("宏观定性") else "")),
-        industry_summary=pr.get("行业", ""),
-        strategy_summary=pr.get("战略", ""),
-        chain_summary=pr.get("产业链", ""),
-        consensus_summary=pr.get("外部资料", ""))
-
-
 # 判断项产出后登记的产物名——`_propose_assumptions` 写成功才登记，
 # 因此它就是"判断项到底写出来没有"唯一可信的信号。
 ASSUMPTIONS_ART = "DCF 判断项（待核实）"
@@ -3139,7 +3129,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     """
     # `assume` 必须在这里导入：`full.py` 顶部没有它（全仓库都在函数内导），
     # 下面 `list(assume.DRIVERS)` 不导就是 NameError。
-    from ir_agent import assume, stance
+    from ir_agent import assume, materials, stance
 
     if not verified_by.strip():
         raise SystemExit("必须署名核验人 —— 资料来源要有人核验过才谈得上可用。")
@@ -3249,10 +3239,16 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     print(f"撰写研究简报（{len(cat.entries)} 条可引用事实）…", file=sys.stderr)
     body = None
     try:
+        # 材料经 `materials.build_pack` 一个出口（spec 5.8）：门① 全部文件加本阶段已完成的产物。
+        # 读不出来退回只给平衡点结论的旧做法，不毙掉简报
+        try:
+            pack, pnotes = materials.build_pack(out, r.ledger, as_of, stage="brief")
+            skipped += pnotes                               # 降了什么，让人看得到
+        except Exception as e:                              # noqa: BLE001
+            pack = ""
+            skipped.append(f"前序材料包未生成（{e.__class__.__name__}: {str(e)[:160]}）")
         body, _ = write_body(cat, client, code=code, period=r.period, brief=True,
-                             context=_with_dispute_note(_balance_context(sb)),
-                             **{k: v or None
-                                for k, v in _prompt_bundle(pr).items()})
+                             context=pack or _with_dispute_note(_balance_context(sb)))
     except (AnalystRefused, ClaudeCliError) as e:
         dumped = _dump_refused(out, getattr(e, "raw", ""), WRITE_FAILED_BRIEF)
         skipped.append(f"研究简报（{e.__class__.__name__}: {str(e)[:160]}）"
@@ -3771,7 +3767,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         anchor_rule=(dcf_res.anchor_rule if dcf_res is not None else ""))
     if dcf_res is not None:
         full, cost, ferr, debate_md, dnote = _write_full_report(
-            code, r, body, model, dcf_res, _prompt_bundle(pr), out,
+            code, r, body, model, dcf_res, out,
             caveat=caveat,
             relval_summary=(rel_res.summary() if rel_res is not None else ""))
         if ferr:
@@ -3894,23 +3890,24 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
     return res, skipped
 
 
-def _write_full_report(code, r, brief, model, dcf_res, bundle, out=None, caveat="",
+def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
                        relval_summary=""):
     """在简报之上补出完整研报 —— 第 8 节要拿估值结果与前面各节对账。"""
-    from ir_agent import materials
+    from ir_agent import materials, review_prompts
     from ir_agent.analyst import FactCatalog, write_body
 
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
                                   extra_periods=_catalog_periods(r))
     cat.evidence = _build_evidence(r, code)
     client = make_client(model=model)
-    # 前序材料包（spec 2026-12-03）：撰写版不含阶段① 摘要（已走 bundle），辩论 / 回写版含。
+    # 前序材料包（spec 5.8）：撰写者与辩论三方、回写拿**同一份**（研报阶段：门①②③ 全部文件）。
     # 材料是增益，读不出来不能毙掉研报 —— 退回只给简报的旧行为并如实说明。
     try:
-        wpack, _ = materials.build_pack(out, r.ledger, r.as_of, for_writer=True)
-        dpack, dnotes = materials.build_pack(out, r.ledger, r.as_of, for_writer=False)
+        pack, dnotes = materials.build_pack(out, r.ledger, r.as_of, stage="report")
     except Exception as e:                                  # noqa: BLE001
-        wpack, dpack, dnotes = "", "", [f"前序材料包未生成（{e.__class__.__name__}）"]
+        pack, dnotes = "", [f"前序材料包未生成（{e.__class__.__name__}: {str(e)[:160]}）"]
+    # 退路上辩论三方同样拿到争议说明（与撰写者一致）
+    dmat = pack or review_prompts.DISPUTE_NOTE
     try:
         print("撰写完整研报（含估值一节）…", file=sys.stderr)
         full, _ = write_body(cat, client, code=code, period=r.period,
@@ -3918,8 +3915,8 @@ def _write_full_report(code, r, brief, model, dcf_res, bundle, out=None, caveat=
                                                 + ("\n\n" + relval_summary
                                                    if relval_summary else "")
                                                 + ("\n\n" + caveat if caveat else "")),
-                             context=_with_dispute_note(wpack or f"**已完成的分析简报**\n\n{brief}"),
-                             **{k: v or None for k, v in bundle.items()})
+                             # 争议说明在材料包里（规则之后），退回简报时才在这里补
+                             context=pack or _with_dispute_note(f"**已完成的分析简报**\n\n{brief}"))
         # **估值结论同样要过证伪环节。** 辩论此前只跑在第一阶段的简报上，
         # 而第二阶段把 DCF 结果写进第 8 节就直接产出 —— 整条链上最需要被
         # 质疑的一层反而没有质疑者。实测代价（生益科技）: 总股本错一个数量
@@ -3928,13 +3925,13 @@ def _write_full_report(code, r, brief, model, dcf_res, bundle, out=None, caveat=
         # 它们都在模型内部查一致性。质疑者是唯一被要求「找出站不住的地方」
         # 的角色，荒谬的量级恰恰是最容易被看出来的那种站不住。
         full, _upheld, debate_md, dnote = _debate_and_revise(
-            cat, full, client, r.period, materials=dpack, material_notes=dnotes, out=out)
+            cat, full, client, r.period, materials=dmat, material_notes=dnotes, out=out)
         return full, client.total_cost_usd, "", debate_md, dnote
     except (AnalystRefused, ClaudeCliError) as e:
         dumped = _dump_refused(out, getattr(e, "raw", ""), WRITE_FAILED_REPORT) if out else ""
         tail = f"（最后一稿已落盘：{dumped}）" if dumped else ""
         return None, client.total_cost_usd, \
-            f"完整研报（{e.__class__.__name__}: {str(e)[:160]}）{tail}", "", ""
+            f"完整研报（{e.__class__.__name__}: {str(e)[:160]}）{tail}", "", "\n".join(dnotes)
 
 
 def report(outcome: ResearchOutcome, out_dir: str | None = None,

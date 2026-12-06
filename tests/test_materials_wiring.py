@@ -1,4 +1,4 @@
-"""材料包接进第二阶段研报：撰写拿撰写版、辩论与回写拿辩论版（spec 2026-12-03-debate-materials）。"""
+"""材料包是唯一出口（spec 5.8、R21）：简报撰写、研报撰写、辩论三方、回写看同一份材料。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from ir_agent.ledger import FactLedger
 AS_OF = date(2026, 12, 3)
 
 
-def _wire(monkeypatch, pack=("W-PACK", "D-PACK"), notes=("超长说明",)):
+def _wire(monkeypatch, pack="PACK", notes=("超长说明",)):
+    """`pack=None` 时不打 build_pack 的桩，走真的材料包。"""
     seen = {}
 
     def fake_write_body(cat, client, **kw):
@@ -23,8 +24,9 @@ def _wire(monkeypatch, pack=("W-PACK", "D-PACK"), notes=("超长说明",)):
         seen["materials"], seen["notes"] = materials, material_notes
         return body, 0, "", ""
 
-    def fake_pack(out, ledger, as_of, *, for_writer, budget=None):
-        return (pack[0], []) if for_writer else (pack[1], list(notes))
+    def fake_pack(out, ledger, as_of, *, stage, budget=None):
+        seen.setdefault("stages", []).append(stage)
+        return pack, list(notes)
 
     monkeypatch.setattr(analyst, "write_body", fake_write_body)
     monkeypatch.setattr(analyst.FactCatalog, "from_ledger",
@@ -33,26 +35,38 @@ def _wire(monkeypatch, pack=("W-PACK", "D-PACK"), notes=("超长说明",)):
     monkeypatch.setattr(full, "_build_evidence", lambda r, code: None)
     monkeypatch.setattr(full, "make_client", lambda model=None: SimpleNamespace(total_cost_usd=0.0))
     monkeypatch.setattr(full, "_debate_and_revise", fake_debate)
-    monkeypatch.setattr(materials, "build_pack", fake_pack)
+    if pack is not None:
+        monkeypatch.setattr(materials, "build_pack", fake_pack)
     return seen
 
 
 def _call(tmp_path):
     r = SimpleNamespace(ledger=FactLedger(), period="2026FY", as_of=AS_OF)
-    full._write_full_report("NVDA", r, "简报原文", None, SimpleNamespace(summary=lambda: "DCF"), {},
+    full._write_full_report("NVDA", r, "简报原文", None, SimpleNamespace(summary=lambda: "DCF"),
                             out=tmp_path)
 
 
-def test_writer_context_is_writer_pack(monkeypatch, tmp_path):
+def test_撰写者与辩论三方拿同一份材料(monkeypatch, tmp_path):
     seen = _wire(monkeypatch)
     _call(tmp_path)
-    assert seen["context"].startswith("W-PACK")
-    assert review_prompts.DISPUTE_NOTE.strip() in seen["context"]
-    assert seen["materials"] == "D-PACK" and seen["notes"] == ["超长说明"]
+    assert seen["context"] == "PACK" == seen["materials"]
+    assert seen["notes"] == ["超长说明"] and set(seen["stages"]) == {"report"}
+    assert len(seen["stages"]) == 1, "只建一次，两处逐字相同"
+
+
+def test_真材料包_撰写与辩论一致_争议说明只出现一次(monkeypatch, tmp_path):
+    """T9 的断言（context 以原 context 开头并含 DISPUTE_NOTE）随统一出口改为：说明随规则放在材料包里，
+    撰写者与辩论三方各拿到一次，write_body 不再另拼。"""
+    seen = _wire(monkeypatch, pack=None)
+    (tmp_path / "strategy.md").write_text("战略定稿", encoding="utf-8")
+    _call(tmp_path)
+    assert seen["context"] == seen["materials"] and "战略定稿" in seen["context"]
+    assert seen["context"].count(review_prompts.DISPUTE_NOTE.strip()) == 1
+    assert seen["context"].startswith(materials.HEAD)
 
 
 def test_writer_pack_empty_falls_back_to_brief(monkeypatch, tmp_path):
-    seen = _wire(monkeypatch, pack=("", ""), notes=())
+    seen = _wire(monkeypatch, pack="", notes=())
     _call(tmp_path)
     assert seen["context"].startswith("**已完成的分析简报**\n\n简报原文")
     assert review_prompts.DISPUTE_NOTE.strip() in seen["context"]
@@ -67,8 +81,8 @@ def test_pack_failure_does_not_kill_report(monkeypatch, tmp_path):
     _call(tmp_path)
     assert seen["context"].startswith("**已完成的分析简报**\n\n简报原文")
     assert review_prompts.DISPUTE_NOTE.strip() in seen["context"]
-    assert seen["materials"] == ""
-    assert any("前序材料包未生成（OSError）" in n for n in seen["notes"])
+    assert review_prompts.DISPUTE_NOTE.strip() in seen["materials"], "退路上辩论三方同样拿到争议说明"
+    assert any("前序材料包未生成（OSError: 读不到）" in n for n in seen["notes"])
 
 
 def _cat():
@@ -140,3 +154,86 @@ def test_回写把out交给回写_并清掉上次的争议记录(monkeypatch, tm
     assert got["out"] == tmp_path
     assert not (tmp_path / "争议记录_研报正文.md").exists(), "过期的争议记录不能留给这次的产物清单"
     assert not (tmp_path / "report_loop.json").exists()
+
+
+# ── run_brief：提示词截获（spec 5.8 第 7 条；本仓只做 A 股，美股一遍不移植）──────────
+
+def _brief_run(monkeypatch, tmp_path, code):
+    import json
+
+    from tests.test_full_context import _offline, _PhaseR, _stub_brief
+    seq = _offline(monkeypatch, full)
+    _stub_brief(monkeypatch, full, seq)
+    seen = {}
+
+    def fake_write(cat, client, **kw):
+        seen.update(kw)
+        return "", None
+    monkeypatch.setattr(full, "write_body", fake_write)
+    for f in ("macro_view.md", "strategy.md", "value_chain.md", "drivers.md", "stance_a.md", "stance_b.md"):
+        (tmp_path / f).write_text(f"{f}-BODY", encoding="utf-8")
+    (tmp_path / "state.json").write_text(json.dumps(
+        {"pr": {"商业周期": "周期 CYCLE-TEXT", "分部": "分部 SEG-TEXT"}}, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "争议记录_战略.md").write_text(
+        "# 争议记录：战略\n\n## 请选择\n\n- [x] 采用撰写者稿\n", encoding="utf-8")
+    seen["outcome"] = full.run_brief(code, _PhaseR(), date(2026, 10, 12), tmp_path, "xhl")
+    return seen
+
+
+def _check_brief_prompt(seen):
+    ctx = seen["context"]
+    assert ctx.startswith(materials.HEAD) and "## 文件说明" in ctx
+    assert "CYCLE-TEXT" in ctx and "SEG-TEXT" in ctx, "简报要看到商业周期与分部"
+    assert "drivers.md-BODY" in ctx and "本阶段产物，尚未经人审" in ctx
+    assert "人工裁决：采用撰写者稿" in ctx
+    assert ctx.count(review_prompts.DISPUTE_NOTE.strip()) == 1
+    for k in ("comps_summary", "macro_summary", "industry_summary", "strategy_summary",
+              "chain_summary", "consensus_summary"):
+        assert not seen.get(k), f"{k} 不再单独传，材料全在 context 里"
+
+
+def test_run_brief_A股_提示词里是分层材料包(monkeypatch, tmp_path):
+    _check_brief_prompt(_brief_run(monkeypatch, tmp_path, "600183"))
+
+
+def test_简报的降级说明与退路说明进skipped(monkeypatch, tmp_path):
+    monkeypatch.setattr(materials, "build_pack", lambda *a, **k: ("PACK", ["降级-X"]))
+    seen = _brief_run(monkeypatch, tmp_path, "600183")
+    assert seen["context"] == "PACK" and "降级-X" in "\n".join(seen["outcome"].skipped)
+
+
+def test_简报材料包失败_说明带异常原文且进skipped(monkeypatch, tmp_path):
+    def boom(*a, **k):
+        raise OSError("读不到")
+    monkeypatch.setattr(materials, "build_pack", boom)
+    seen = _brief_run(monkeypatch, tmp_path, "600183")
+    assert review_prompts.DISPUTE_NOTE.strip() in seen["context"]
+    assert any("前序材料包未生成（OSError: 读不到）" in x for x in seen["outcome"].skipped)
+
+
+def test_研报撰写失败时材料包说明仍被返回(monkeypatch, tmp_path):
+    from ir_agent.analyst import AnalystRefused
+    _wire(monkeypatch)
+
+    def boom_pack(*a, **k):
+        raise OSError("读不到")
+
+    def refuse(cat, client, **kw):
+        raise AnalystRefused("拒绝", raw="")
+    monkeypatch.setattr(materials, "build_pack", boom_pack)
+    monkeypatch.setattr(analyst, "write_body", refuse)
+    r = SimpleNamespace(ledger=FactLedger(), period="2026FY", as_of=AS_OF)
+    res = full._write_full_report("NVDA", r, "简报", None, SimpleNamespace(summary=lambda: "DCF"), out=tmp_path)
+    assert "前序材料包未生成（OSError: 读不到）" in res[4]
+
+
+def test_辩论失败时材料包说明仍在返回的说明里(monkeypatch):
+    for exc in (debate.DebateRefused("拒绝"), full.ClaudeCliError("断流")):
+        def boom(*a, **k):
+            raise exc
+        monkeypatch.setattr(full, "run_debate", boom)
+        body, n, md, note = full._debate_and_revise(
+            _cat(), "正文", None, "2026FY", materials="X",
+            material_notes=["前序材料包未生成（OSError: 读不到）", "材料包超长：降级-X"])
+        assert body == "正文" and "多空辩论未完成" in note
+        assert "前序材料包未生成（OSError: 读不到）" in note and "降级-X" in note

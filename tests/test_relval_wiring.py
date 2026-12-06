@@ -72,7 +72,7 @@ def test_相对估值摘要进了估值结果(monkeypatch):
     monkeypatch.setattr(full, "_debate_and_revise", lambda cat, body, client, period, **kw: (body, 0, "", ""))
     r = SimpleNamespace(ledger=FactLedger(), period="2025FY", as_of=AS_OF)
     dcf_res = SimpleNamespace(summary=lambda: "DCF_SUMMARY")
-    full._write_full_report("600183", r, "简报", None, dcf_res, {}, caveat="CAVEAT",
+    full._write_full_report("600183", r, "简报", None, dcf_res, caveat="CAVEAT",
                             relval_summary="SENTINEL_RELVAL")
     vs = captured["valuation_summary"]
     assert vs.index("DCF_SUMMARY") < vs.index("SENTINEL_RELVAL") < vs.index("CAVEAT")
