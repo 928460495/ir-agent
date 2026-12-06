@@ -381,3 +381,51 @@ def test_短名撞名时不按短名认():
     exp = [("取值", "增速（商业）"), ("取值", "增速（政府）")]
     with pytest.raises(ReviewIncomplete):
         parse("[取值] 增速：通过", exp, kinds=("取值",))
+
+
+def test_解析句号与新增():
+    exp = [("因子", "出货量"), ("常量", "税率")]
+    raw = ("[因子] 出货量：致命　口径不一　句：S3,S7　建议：改口径\n"
+           "[常量] 税率：待采集　缺数据　句：新增")
+    v = R.parse(raw, exp, require_sentences=True)
+    assert v[0].sentences == (3, 7) and v[0].suggest == "改口径" and v[0].why == "口径不一"
+    assert v[1].new and v[1].sentences == ()
+
+
+def test_致命缺句号_要求补答():
+    with pytest.raises(R.ReviewIncomplete, match="没写句号"):
+        R.parse("[因子] 出货量：致命　口径不一　建议：改", [("因子", "出货量")], require_sentences=True)
+
+
+def test_不要求句号时旧格式照旧():
+    assert R.parse("[因子] 出货量：致命　口径不一　建议：改", [("因子", "出货量")])[0].sentences == ()
+
+
+def test_旧json无句号字段可读():
+    r = R.ReviewResult.from_json({"verdicts": [{"kind": "因子", "subject": "x", "level": "通过"}]})
+    assert r.verdicts[0].sentences == () and r.verdicts[0].origin == "judge"
+
+
+def test_line_带句号():
+    v = R.Verdict("因子", "x", "致命", "理由", suggest="改", sentences=(2,))
+    assert v.line() == "[因子] x：致命　理由　句：S2　建议：改"
+
+
+def test_line_新增_与json往返():
+    v = R.Verdict("常量", "x", "待采集", "缺", new=True, origin="code")
+    assert v.line() == "[常量] x：待采集　缺　句：新增"
+    r = R.ReviewResult([v, R.Verdict("因子", "y", "致命", "r", suggest="s", sentences=(1, 4))])
+    r2 = R.ReviewResult.from_json(r.to_json())
+    assert r2.verdicts == r.verdicts and r2.verdicts[1].sentences == (1, 4)
+
+
+def test_句号全角冒号与顿号():
+    v = R.parse("[因子] a：致命　理由　句：S1、S2，S5　建议：改", [("因子", "a")])[0]
+    assert v.sentences == (1, 2, 5) and v.why == "理由"
+
+
+def test_judge_stub_致命写句号():
+    j = Judge({"因子": "致命"}, sentences={("因子", "a"): (2, 5)})
+    out = j("**必须逐条作答的条目**\n- [因子] a\n- [因子] b\n\n**x**")
+    assert "[因子] a：致命　理由：因子a　句：S2,S5　建议：改因子a" in out
+    assert "[因子] b：致命　理由：因子b　建议：改因子b" in out

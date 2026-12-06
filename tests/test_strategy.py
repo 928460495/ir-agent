@@ -112,9 +112,10 @@ def test_不确定性少于两条记进事实():
 
 # ── 校验 ─────────────────────────────────────────────────────
 
-def test_引文必须逐字出自年报摘录():
+def test_引文不逐字出自年报摘录不再记核验不过():
+    """spec 5.7：逐字找不到不驳回、也不当成事实项，转述忠不忠实交模型审核者。"""
     v = strategy.parse(_out(moats=["护城河: 无形资产 | 宽 | 「公司品牌力极强」"]))
-    assert any("核验不过" in x for x in strategy.facts(v, _led(), EVIDENCE, AS_OF))
+    assert not any("核验不过" in x for x in strategy.facts(v, _led(), EVIDENCE, AS_OF))
 
 
 def test_五力必须五条都给():
@@ -200,11 +201,11 @@ def test_提示词列出可调参数():
     assert "revenue_growth" in c.prompts[0] and "gross_margin" in c.prompts[0]
 
 
-def test_无年报摘录时引文核验不过_记进事实():
-    """年报摘录缺失时，年报引文无处可核验 —— 现在作为事实交审核者。"""
+def test_无年报摘录时引文不再记核验不过():
+    """年报摘录缺失时年报引文无处逐字核验 —— spec 5.7 起不再记为问题。"""
     j = Judge()
     strategy.assess(_Client(_out()), _led(), P, AS_OF, None, judge=j)
-    assert "核验不过" in j.prompts[0]
+    assert "核验不过" not in j.prompts[0]
 
 
 # ── 端到端 ───────────────────────────────────────────────────
@@ -286,9 +287,9 @@ def test_年报引文不会被改标为外部():
     assert v.moats[0].bases[0].kind is BasisKind.REPORT
 
 
-def test_两处都找不到记进事实():
+def test_两处都找不到不再记核验不过():
     v = strategy.parse(_out(moats=["护城河: 无形资产 | 宽 | 「行业景气显著回升」"]))
-    assert any("核验不过" in x for x in strategy.facts(v, _led(), QUOTE, AS_OF, corpus=_corpus()))
+    assert not any("核验不过" in x for x in strategy.facts(v, _led(), QUOTE, AS_OF, corpus=_corpus()))
 
 
 def test_提示词带上外部资料与其可引用范围():

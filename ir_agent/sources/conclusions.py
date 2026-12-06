@@ -21,10 +21,10 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 
+from ir_agent import numcheck
 from ir_agent.lineparse import keyed
 from ir_agent.sources import web
 from ir_agent.sources.external import Tier
@@ -34,7 +34,6 @@ _ART = keyed("文章")
 _CON = keyed("结论")
 _URL = re.compile(r"https?://\S+")
 _CITE = re.compile(r"\d+")
-_NUM = re.compile(r"\d+(?:\.\d+)?")
 _CJK = re.compile(r"[一-鿿]")
 _WORD = re.compile(r"(?<![^\s(\"'“‘])[A-Za-z][A-Za-z'’-]{1,20}(?=[\s.,;:!?)\"'”’]|$)")   # 空白隔开的单词
 MIN_WORDS = 20
@@ -42,8 +41,6 @@ BLOCK_PAGE_MAX = 2500           # 反爬校验页很短；长正文里偶然出�
 _BLOCKED = re.compile(r"enable javascript and cookies|checking your browser|access denied|verify (?:that )?you are (?:a )?human"
                       r"|attention required|unusual traffic|you(?:'re| are) (?:not )?a (?:robot|human)|are you a robot"
                       r"|(?<!re)captcha|ddos protection|enable js and disable|undeclared automated tool", re.I)
-_CN = "零一二三四五六七八九"
-_CN_ALL = "零一二三四五六七八九十百千万亿两"
 
 PROMPT = """为一份 A 股研究报告采集一个因子的数据。
 
@@ -199,39 +196,13 @@ def parse(text: str, as_of: date) -> Searched:
     return Searched(items=items, dropped=dropped)
 
 
-def _cn_forms(n: int) -> list[str]:
-    """1–99 的中文写法（实验里「第五轮」↔「第5轮」）。"""
-    if not 1 <= n <= 99:
-        return []
-    t, u = divmod(n, 10)
-    if t == 0:
-        return [_CN[u]]
-    return [("十" if t == 1 else _CN[t] + "十") + (_CN[u] if u else "")]
-
-
-def _page_form(text: str) -> str:
-    """只在数字比对这一步做的归一：全角→半角、去千分位逗号。
-    **不改共用的 `external.norm`**（spec ②「不做」）。"""
-    t = unicodedata.normalize("NFKC", text or "")
-    return re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", t)
-
-
-def _has_number(page: str, n: str) -> bool:
-    if re.search(rf"(?<![\d.]){re.escape(n)}(?!\d|\.\d)", page):
-        return True
-    if "." not in n:
-        for c in _cn_forms(int(n)):
-            if re.search(rf"(?<![{_CN_ALL}]){c}(?![{_CN_ALL}])", page):
-                return True
-    return False
-
-
 def number_marks(claim: str, articles: list[Article]) -> list[NumberMark]:
     """结论里每个数字，在它引用的（打开了的）文章里有没有出处。"""
-    # 结论与原页同样去千分位：否则「1,099」被拆成 1 和 099，099 报找不到（NVDA-1203b）
-    nums = list(dict.fromkeys(_NUM.findall(_page_form(claim))))
-    pages = [(a.no, _page_form(a.text)) for a in articles if a.opened]
-    return [NumberMark(n, tuple(no for no, pg in pages if _has_number(pg, n)))
+    # 结论与原页同样去千分位：否则「1,099」被拆成 1 和 099，099 报找不到（NVDA-1203b）。
+    # 抽数与豁免（年份、占位符、章节序号、算式）统一走 numcheck（spec 5.1）
+    nums = numcheck.numbers(claim)
+    pages = [(a.no, numcheck.page_form(a.text)) for a in articles if a.opened]
+    return [NumberMark(n, tuple(no for no, pg in pages if numcheck.has_number(pg, n)))
             for n in nums]
 
 

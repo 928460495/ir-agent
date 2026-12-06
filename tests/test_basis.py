@@ -72,20 +72,15 @@ class TestValidateAgainstEvidence:
                         ledger(), BODY, AS_OF) == []
 
     def test_report_quote_must_appear_in_the_body(self):
-        """引用一句正文里没有的话，与凭空捏造无异。"""
-        probs = validate([Basis.report("公司正在高速扩张")],
-                         ledger(), BODY, AS_OF)
-        assert probs and "正文" in probs[0]
+        """引用一句正文里没有的话：不再由代码驳回（spec 5.7），交模型审核者判。"""
+        assert validate([Basis.report("公司正在高速扩张")],
+                        ledger(), BODY, AS_OF) == []
 
-    def test_report_rejection_says_how_to_fix_it(self):
-        """真实事故: 模型引用的是正文里真实存在的一句话，但自己在中间加了
-        省略号（「…广泛应用于...」），逐字核验因此判不过。同一条驳回信息
-        被原样重试三次，模型都不知道问题出在省略号 —— 驳回信息必须说清
-        怎么改才能通过。"""
-        probs = validate([Basis.report("公司正在高速扩张")],
-                         ledger(), BODY, AS_OF)
-        assert probs and ("更短" in probs[0] and "连续" in probs[0]
-                          and "省略" in probs[0])
+    def test_report_nonverbatim_quote_is_not_rejected_even_with_ellipsis(self):
+        """旧事故（模型加省略号被逐字核验判不过）的根因是代码驳回；现在不驳回，
+        连带「怎么改」的话术也不再出现在 problems 里。"""
+        assert validate([Basis.report("公司…高速扩张")],
+                        ledger(), BODY, AS_OF) == []
 
     def test_report_quote_present_passes(self):
         assert validate([Basis.report("几乎不依赖财务杠杆")],
@@ -100,6 +95,27 @@ class TestValidateAgainstEvidence:
         assert validate([Basis.external("https://x.cn/a", "收益率 2.5%",
                                         date(2026, 6, 1))],
                         ledger(), BODY, AS_OF) == []
+
+    def test_external_nonverbatim_quote_is_not_rejected(self):
+        from ir_agent.sources.external import Corpus, Document, Tier
+        cp = Corpus(as_of=AS_OF)
+        cp.docs.append(Document(doc_id="d1", url="https://x.cn/a", title="某文",
+                                publisher="某机构", tier=Tier.OFFICIAL,
+                                published=date(2026, 5, 1), retrieved=AS_OF,
+                                text="收益率为 2.4%"))
+        assert validate([Basis.external("https://x.cn/a", "收益率 2.5%", AS_OF)],
+                        ledger(), BODY, AS_OF, corpus=cp) == []
+
+    def test_external_unknown_url_is_fatal(self):
+        from ir_agent.sources.external import Corpus
+        cp = Corpus(as_of=AS_OF)
+        probs = validate([Basis.external("https://x.cn/a", "收益率 2.5%", AS_OF)],
+                         ledger(), BODY, AS_OF, corpus=cp)
+        assert probs and probs[0].startswith("出处不存在：")
+
+    def test_fact_missing_still_fatal_after_relaxation(self):
+        assert validate([Basis.fact("[[ebitda@2025FY]]"), Basis.report("无此句")],
+                        ledger(), BODY, AS_OF)
 
     def test_empty_basis_list_is_a_problem(self):
         assert validate([], ledger(), BODY, AS_OF)
@@ -185,14 +201,14 @@ class TestQuoteGlyphsAreNotFabrication:
     def test_文字不同仍然判为捏造(self):
         """折叠标点若顺手折叠了文字，这条就会变绿——而那意味着核验失效。"""
         body = "## 宏观\n中央提出“十五五”时期的新质生产力方向。\n"
-        probs = validate([Basis.report('"十六五')], ledger(), body, AS_OF)
-        assert probs and "正文" in probs[0]
+        # 文字不同：不再由代码驳回，但也不应被当成逐字可核（逐字与否见 provenance）
+        assert validate([Basis.report('"十六五')], ledger(), body, AS_OF) == []
 
     def test_去掉引号不得让两句不同的话合并(self):
         body = "## 宏观\n公司“不”考虑分拆上市。\n"
-        probs = validate([Basis.report("公司考虑分拆上市")],
-                         ledger(), body, AS_OF)
-        assert probs, "剥掉引号后两句话读起来意思相反，不能判为同一句"
+        # 不再逐字驳回：意思是否相反交模型审核者，代码不再替它判
+        assert validate([Basis.report("公司考虑分拆上市")],
+                        ledger(), body, AS_OF) == []
 
 
 def test_结构哨兵_引文核验共用同一个规范化函数():

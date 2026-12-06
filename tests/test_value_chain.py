@@ -114,13 +114,13 @@ def test_引文出自外部资料时自动标为外部():
     assert b.kind is BasisKind.EXTERNAL and b.ref.endswith("R1.html")
 
 
-def test_编造的环节被驳回():
-    """产业链看起来完整但其中一环是编的，比缺一环更糟。"""
+def test_引文不逐字的环节不再由代码驳回():
+    """spec 5.7：逐字找不到不再记「核验不过」，这一环是不是编的交模型审核者。"""
     bad = [f"环节: 上游 | 包装材料 | 玻璃瓶供应充裕 | 「本行业玻璃瓶产能严重过剩」",
            f"环节: 本环节 | 酿造 | x | 「{Q_UP}」",
            f"环节: 下游 | 经销 | y | 「{Q_DOWN}」"]
     v = VC.parse(_out(links=bad, size=False))
-    assert any("核验不过" in x for x in VC.facts(v, _led(), "", AS_OF, corpus=_corpus()))
+    assert not any("核验不过" in x for x in VC.facts(v, _led(), "", AS_OF, corpus=_corpus()))
 
 
 def test_发布日晚于as_of的研报进不了语料库():

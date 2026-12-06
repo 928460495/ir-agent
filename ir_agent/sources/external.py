@@ -332,8 +332,8 @@ class Corpus:
     def verify(self, quote: str, url: str = "") -> str:
         """核验一条外部引文，返回问题描述；空串 = 通过。
 
-        URL 也要对上: 引文确实存在、却挂在另一篇文章名下，读者顺着 URL
-        去查会查不到，等同于错误归因。
+        URL 必须对应已取回的文档，否则「出处不存在」；URL 对得上但引文不逐字
+        不驳回（spec 5.7）。
 
         **引文出自 Tier.MEDIA 文档时仍然通过，但要记下来。**
         `TIER_RULE[Tier.MEDIA]` 写死「仅作线索，不得作为依据」——这是
@@ -344,13 +344,22 @@ class Corpus:
         所以仍然返回空串，只是顺带记一笔，交给 full.py 在产物清单里
         统一汇总。
         """
-        d = self.find(quote)
-        if d is None:
-            return (f"外部引文「{quote[:30]}」在已抓取的资料中找不到 —— "
-                    "外部依据只能引用本次实际取回的文档，不得凭印象或记忆撰写。")
-        if url and norm(url) != norm(d.url):
-            return (f"外部引文「{quote[:20]}」实际出自 {d.cite()}，"
-                    f"但依据标注的 URL 是 {url} —— 归因错误。")
+        ud = None
+        if url:
+            u = norm(url).rstrip("/")
+            ud = next((x for x in self.docs
+                       if x.url and norm(x.url).rstrip("/") == u), None)
+            if ud is None:
+                return f"出处不存在：{url}"
+        if ud is not None:
+            # 引了 URL：只认该 URL 对应的文档；引文不在其中就不计 MEDIA（也不驳回）
+            if norm(quote) not in norm(ud.text):
+                return ""
+            d = ud
+        else:
+            d = self.find(quote)
+            if d is None:
+                return ""      # 逐字找不到不再驳回（spec 5.7）：交给模型审核者
         if d.tier is Tier.MEDIA:
             # **去重，按 (文档, 规范化引文) 计数——"处" 数的是不同的引用，
             # 不是不同的文档，也不是 verify() 被调用的次数。**

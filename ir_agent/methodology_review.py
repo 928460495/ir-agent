@@ -59,6 +59,18 @@ _KEY_DECL = re.compile(r"\[\[([A-Za-z_][\w.]*)(?:@[^\]]*)?\]\]")
 # [账本] 条目照提出者原文列（带不带 @期间 原样保留）：审核者照它看到的原文作答。
 _KEY_AS_WRITTEN = re.compile(r"\[\[([A-Za-z_][\w.]*(?:@[^\]]*)?)\]\]")
 _SUGGEST = re.compile(r"\s*建议\s*[:：]\s*")
+_SENT = re.compile(r"\s*句\s*[:：]\s*(新增|S\d+(?:\s*[,，、]\s*S\d+)*)")
+
+
+def split_sentences(why: str) -> tuple[str, tuple[int, ...], bool]:
+    """从理由段取出「句：S3,S7」/「句：新增」，返回（去掉句号的理由, 句号, 是否新增）。"""
+    m = _SENT.search(why)
+    if not m:
+        return why, (), False
+    rest = why[:m.start()] + why[m.end():]
+    if m.group(1) == "新增":
+        return rest, (), True
+    return rest, tuple(int(n) for n in re.findall(r"S(\d+)", m.group(1))), False
 
 
 class ReviewIncomplete(Exception):
@@ -81,11 +93,18 @@ class Verdict:
     why: str
     quote_note: str = ""     # 引文核验不过时的标注（只标注，不改结论）
     suggest: str = ""        # 审核者给提出者的修改建议（致命必写，其余可选）
+    sentences: tuple = ()    # 意见涉及的句号（S3 → 3）；后续轮次按句号打补丁
+    new: bool = False        # 「句：新增」—— 意见针对要新增的内容，不对应现有句子
+    origin: str = "judge"    # "judge" 审核者给的 / "code" 代码检查给的
 
     def line(self) -> str:
         tail = f"（⚠ {self.quote_note}）" if self.quote_note else ""
         sug = f"　建议：{self.suggest}" if self.suggest else ""
-        return f"[{self.kind}] {self.subject}：{self.level}　{self.why}{tail}{sug}"
+        if self.sentences:
+            sent = "　句：" + ",".join(f"S{n}" for n in self.sentences)
+        else:
+            sent = "　句：新增" if self.new else ""
+        return f"[{self.kind}] {self.subject}：{self.level}　{self.why}{tail}{sent}{sug}"
 
 
 @dataclass
@@ -110,14 +129,19 @@ class ReviewResult:
         return {"fingerprint": self.fingerprint, "rounds": self.rounds,
                 "verdicts": [{"kind": v.kind, "subject": v.subject,
                               "level": v.level, "why": v.why,
-                              "quote_note": v.quote_note, "suggest": v.suggest}
+                              "quote_note": v.quote_note, "suggest": v.suggest,
+                              "sentences": list(v.sentences), "new": v.new,
+                              "origin": v.origin}
                              for v in self.verdicts]}
 
     @classmethod
     def from_json(cls, d: dict) -> "ReviewResult":
         return cls(verdicts=[Verdict(x["kind"], x["subject"], x["level"],
                                      x.get("why", ""), x.get("quote_note", ""),
-                                     x.get("suggest", ""))
+                                     x.get("suggest", ""),
+                                     tuple(x.get("sentences") or ()),
+                                     bool(x.get("new", False)),
+                                     x.get("origin", "judge"))
                              for x in d.get("verdicts") or []],
                    rounds=int(d.get("rounds", 1)),
                    fingerprint=d.get("fingerprint", ""))
@@ -189,7 +213,7 @@ def _subject_rx(kind: str, subject: str) -> re.Pattern[str]:
 
 
 def parse(raw: str, expected: list[tuple[str, str]],
-          kinds: tuple = KINDS) -> list[Verdict]:
+          kinds: tuple = KINDS, *, require_sentences: bool = False) -> list[Verdict]:
     """解析审核者的回答。**按预期条目名匹配**，不靠正则切条目名 —— 完整名里
     可能带冒号、括号。缺条目、或提醒/致命/待采集没写理由 → ReviewIncomplete。"""
     by_kind: dict[str, list[str]] = {}
@@ -236,12 +260,16 @@ def parse(raw: str, expected: list[tuple[str, str]],
         if level is None:
             continue
         why, sug = (_SUGGEST.split(tail[len(level):], 1) + [""])[:2]
+        why, sents, new = split_sentences(why)
         why, sug = (" ".join(x.strip(" 　\t*：:").split()) for x in (why, sug))
-        got[(kind, subj)] = Verdict(kind, subj, level, why, suggest=sug)
+        got[(kind, subj)] = Verdict(kind, subj, level, why, suggest=sug,
+                                    sentences=sents, new=new)
     missing = [e for e in expected if e not in got]
     no_reason = [v for v in got.values() if v.level != "通过" and not v.why]
     no_suggest = [v for v in got.values() if v.level == "致命" and v.why and not v.suggest]
-    if missing or no_reason or no_suggest:
+    no_sent = ([v for v in got.values() if v.level == "致命" and v.why
+                and not v.sentences and not v.new] if require_sentences else [])
+    if missing or no_reason or no_suggest or no_sent:
         parts = []
         if missing:
             parts.append("以下条目没有给出结论（每一条都必须回答，沉默不等于通过）："
@@ -252,6 +280,9 @@ def parse(raw: str, expected: list[tuple[str, str]],
         if no_suggest:
             parts.append("以下条目判为致命却没给修改建议（理由之后写「建议：…」）："
                          + "、".join(f"[{v.kind}] {v.subject}" for v in no_suggest[:10]))
+        if no_sent:
+            parts.append("以下条目判为致命却没写句号（理由之后写「句：S3」）："
+                         + "、".join(f"[{v.kind}] {v.subject}" for v in no_sent[:10]))
         raise ReviewIncomplete("；".join(parts))
     return [got[e] for e in expected]
 

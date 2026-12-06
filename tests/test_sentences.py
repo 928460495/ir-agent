@@ -1,0 +1,146 @@
+from ir_agent import sentences as S
+
+def _texts(t): return [s.text for s in S.split(t)]
+
+def test_往返不变():
+    t = "第一句。第二句！\n\n格式行: 无句号\n最后一句？ "
+    assert "".join(s.text + s.sep for s in S.split(t)) == t
+
+def test_中文句末与换行():
+    assert _texts("甲。乙！丙？\n丁") == ["甲。", "乙！", "丙？", "丁"]
+
+def test_不切引号占位符URL小数缩写():
+    t = "「收入增长。利润下滑。」——年报 [[industry.revenue_yoy@2025FY]] 达 3.5%，见 https://a.com/x.html 。U.S. market grew. Next."
+    assert _texts(t) == ["「收入增长。利润下滑。」——年报 [[industry.revenue_yoy@2025FY]] 达 3.5%，见 https://a.com/x.html 。",
+                         "U.S. market grew.", "Next."]
+
+def test_格式行无句末标点整行一句():
+    assert _texts("因子: 出货量 | 万台\n常量: 0.3") == ["因子: 出货量 | 万台", "常量: 0.3"]
+
+def test_编号与剥号():
+    n = S.numbered("甲。乙。")
+    assert n == "[S1] 甲。[S2] 乙。" and S.strip_labels(n) == "甲。乙。"
+
+def test_补丁解析_含分组():
+    ps, bad = S.parse_patches("[五力·买方]\n改 S2: 新乙。\n删 S3\n增 S1后: 插入。\n增 末尾: 尾。\n乱写一行")
+    assert [(p.op, p.target, p.group) for p in ps] == [("改", 2, "五力·买方"), ("删", 3, "五力·买方"),
+                                                     ("增", 1, "五力·买方"), ("增", None, "五力·买方")]
+    assert bad == ["无法识别的补丁行：乱写一行"]
+
+def test_补丁解析_全角冒号与空行():
+    ps, bad = S.parse_patches("\n改 S2：新乙。\n\n")
+    assert ps == [S.Patch("改", 2, "新乙。")] and bad == []
+
+def test_只改点名句_其余一字不变():
+    a = S.apply("甲。乙。丙。", [S.Patch("改", 2, "新乙。")], named={2}, allow_append=False)
+    assert a.text == "甲。新乙。丙。" and a.rejected == [] and a.touched == {2}
+
+def test_改未点名的句子被拒():
+    a = S.apply("甲。乙。", [S.Patch("改", 1, "新甲。")], named={2}, allow_append=False)
+    assert a.text == "甲。乙。" and "S1 未被点名" in a.rejected[0]
+
+def test_越界句号被拒():
+    a = S.apply("甲。", [S.Patch("删", 9)], named={9}, allow_append=False)
+    assert a.text == "甲。" and "S9 不存在" in a.rejected[0]
+
+def test_增末尾需要新增许可():
+    assert S.apply("甲。", [S.Patch("增", None, "尾。")], named=set(), allow_append=False).rejected
+    assert S.apply("甲。", [S.Patch("增", None, "尾。")], named=set(), allow_append=True).text == "甲。尾。"
+
+def test_同句多次以最后一条为准_改出两句按两句():
+    a = S.apply("甲。乙。", [S.Patch("改", 2, "错。"), S.Patch("改", 2, "新一。新二。")], named={2}, allow_append=False)
+    assert _texts(a.text) == ["甲。", "新一。", "新二。"] and a.old_to_new[2] == [2, 3]
+
+def test_删除后重新编号():
+    a = S.apply("甲。乙。丙。", [S.Patch("删", 2)], named={2}, allow_append=False)
+    assert a.text == "甲。丙。" and a.old_to_new == {1: [1], 2: [], 3: [2]}
+
+def test_增在某句后_保留换行():
+    a = S.apply("甲。\n乙。\n", [S.Patch("增", 1, "插。")], named={1}, allow_append=False)
+    assert a.text == "甲。\n插。\n乙。\n" and a.old_to_new == {1: [1], 2: [3]}
+
+def test_片段定位():
+    assert S.locate("毛利率上升。份额扩大。", "「份额扩大」") == [2]
+    assert S.locate("毛利率上升。", "完全无关") == []
+
+def test_改前改后对照():
+    old = "甲。乙。丙。"
+    a = S.apply(old, [S.Patch("改", 2, "新乙。"), S.Patch("删", 3)], named={2, 3}, allow_append=False)
+    out = S.before_after(old, a)
+    assert "改前" in out and "改后" in out
+    assert "乙。" in out and "新乙。" in out
+    assert "S3→" in out and "S1→S1" in out
+
+
+def _unnamed_kept(old, a, unnamed):
+    o = S.split(old)
+    n = [s.text for s in S.split(a.text)]
+    for k in unnamed:
+        assert len(a.old_to_new[k]) == 1
+        assert n[a.old_to_new[k][0] - 1] == o[k - 1].text
+
+
+def test_改写无句末标点补句号_未点名句不被吞():
+    old = "甲。乙。丙。"
+    a = S.apply(old, [S.Patch("改", 2, "新乙")], named={2}, allow_append=False)
+    assert a.text == "甲。新乙。丙。" and a.old_to_new == {1: [1], 2: [2], 3: [3]}
+    _unnamed_kept(old, a, [1, 3])
+
+
+def test_增在某句后无句末标点补句号():
+    old = "甲。乙。丙。"
+    a = S.apply(old, [S.Patch("增", 1, "插入")], named={1}, allow_append=False)
+    assert a.text == "甲。插入。乙。丙。" and a.old_to_new == {1: [1], 2: [3], 3: [4]}
+    _unnamed_kept(old, a, [1, 2, 3])
+
+
+def test_增末尾接在无句号格式行后另起一行():
+    old = "因子: 出货量\n常量: 0.3"
+    a = S.apply(old, [S.Patch("增", None, "尾。")], named=set(), allow_append=True)
+    assert a.text == "因子: 出货量\n常量: 0.3\n尾。" and a.old_to_new == {1: [1], 2: [2]}
+    _unnamed_kept(old, a, [1, 2])
+
+
+def test_URL后紧跟中文标点仍断句():
+    ss = S.split("详见https://a.com/x.html。下一句。再一句。")
+    assert [s.text for s in ss] == ["详见https://a.com/x.html。", "下一句。", "再一句。"]
+
+
+def test_未闭合双方括号不吞后文():
+    t = "甲。[[a.b 乙。\n丙。丁。"
+    ss = S.split(t)
+    assert [s.text for s in ss] == ["甲。", "[[a.b 乙。", "丙。", "丁。"]
+    assert "".join(s.text + s.sep for s in ss) == t
+
+
+# ---- 待人工裁决标记（Task 7 fix 1）----
+MK = "【待人工裁决：争议记录_m.md#乙】"
+
+
+def test_标记紧跟句末_留在前一句():
+    t = f"甲。乙。{MK}丙。"
+    ss = S.split(t)
+    assert [s.text for s in ss] == ["甲。", f"乙。{MK}", "丙。"]
+    assert "".join(s.text + s.sep for s in ss) == t
+
+
+def test_标记在全稿末尾_留在最后一句():
+    t = f"甲。乙。{MK}"
+    ss = S.split(t)
+    assert [s.text for s in ss] == ["甲。", f"乙。{MK}"]
+    assert "".join(s.text + s.sep for s in ss) == t
+
+
+def test_删除带标记的句子_被拒():
+    t = f"甲。乙。{MK}丙。"
+    a = S.apply(t, [S.Patch("删", 2)], named={2}, allow_append=False)
+    assert a.text == t
+    assert any("待人工裁决标记，不得删除" in r for r in a.rejected)
+
+
+def test_改带标记的句子_补回原标记():
+    t = f"甲。乙。{MK}丙。"
+    a = S.apply(t, [S.Patch("改", 2, "乙改。")], named={2}, allow_append=False)
+    assert a.text == f"甲。乙改。{MK}丙。" and not a.rejected
+    b = S.apply(t, [S.Patch("改", 2, f"乙改。{MK}")], named={2}, allow_append=False)
+    assert b.text == a.text

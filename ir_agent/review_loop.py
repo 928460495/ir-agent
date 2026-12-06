@@ -1,0 +1,274 @@
+"""统一审核循环（spec 5.3、5.6a）：撰写者写稿，代码核对、审核者判断，第 2、3 轮只按句补丁。
+
+循环规则（测试逐条覆盖）：
+1. 第 1 轮：撰写者出全稿（`start_draft` 给出时跳过撰写者，直接进入代码核对 → 审核）。
+2. 第 2、3 轮：给撰写者的提示词 = 第 1 轮提示词 + `numbered(当前稿)` + 上一轮反馈（审核致命项
+   与代码致命项都带句号，另有提醒与待采集）。撰写者输出补丁；`named` = 上一轮所有致命项句号
+   之并，`allow_append` = 任一致命项 `new`。
+3. 被拒的补丁与解析失败的补丁行，以 `Verdict(kind="代码", subject="补丁格式", level="致命",
+   origin="code")` 并入本轮代码致命项，不额外调用模型。
+4. `read` 抛 `Unreadable`：本轮记为一轮，代码致命项写「无法读数：<原因>」，**不调用审核者**；
+   下一轮提示词附 `FULL_REDRAFT`，撰写者的输出整体作为新稿（唯一允许整稿重写的情形）。
+5. 审核者看到 `numbered(稿)`；第 2 轮起附 `REVIEW_ROUND2`、上一轮结论和 `before_after`。
+6. 每轮通过的条件：审核致命项和代码致命项都为零。
+7. 审核者答不全（`ReviewIncomplete`，补答 `JUDGE_TRIES` 次仍不全）：抛 `AR.ReviewStop`。
+8. `max_rounds` 轮后仍有致命项：升级（`_escalate` → `escalation.escalate`），`escalated=True`。
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from ir_agent import assume_review as AR
+from ir_agent import methodology_review as MR
+from ir_agent import review_prompts as RP
+from ir_agent import sentences as S
+from ir_agent.methodology_review import ReviewIncomplete, ReviewResult, Verdict
+
+JUDGE_TRIES = MR.JUDGE_TRIES
+MAX_ROUNDS = 3
+FORMAT = "补丁格式"
+
+
+class Unreadable(Exception):
+    """`read()` 读不出稿子；`str(e)` 是原因。"""
+
+
+@dataclass
+class Stage:
+    name: str
+    prompt: str
+    read: Callable[[str], Any]
+    facts: Callable[[Any], list]
+    checklist: Callable[[Any], list]
+    code_issues: Callable[[str, Any], list]
+    rules: str
+    kinds: tuple
+    materials: str
+    catalog: str = ""
+    hay: str = ""
+    extra_kinds: tuple = ("代码",)
+
+
+@dataclass
+class LoopRound:
+    n: int
+    raw: str
+    draft: str
+    patches: list = field(default_factory=list)
+    rejected: list = field(default_factory=list)
+    code: list = field(default_factory=list)
+    review: ReviewResult | None = None
+    incomplete: str = ""
+    attempts: list = field(default_factory=list)   # 审核者每次作答的原文
+
+
+@dataclass
+class LoopResult:
+    view: Any
+    draft: str
+    review: ReviewResult
+    rounds: list = field(default_factory=list)
+    disputes: list = field(default_factory=list)
+    escalated: bool = False
+    escalation: dict = field(default_factory=dict)
+
+
+def _escalate(judge, judge2, stage, rounds, draft, fatal):
+    from ir_agent import escalation
+    return escalation.escalate(judge, judge2, stage, rounds, draft, fatal)
+
+
+def _code_v(subject: str, why: str) -> Verdict:
+    return Verdict("代码", subject, "致命", why, origin="code")
+
+
+def _feedback(n: int, verdicts: list) -> str:
+    fatal = [v for v in verdicts if v.level == "致命"]
+    note = [v for v in verdicts if v.level == "提醒"]
+    todo = [v for v in verdicts if v.level == "待采集"]
+    lines = [f"**上一轮审核结果（第 {n} 轮）**：以下为致命项，必须修改"
+             "（每条带句号与审核者的修改建议）："]
+    lines += [f"- {v.line()}" for v in fatal]
+    if note:
+        lines += ["以下为提醒（可改可不改）："] + [f"- {v.line()}" for v in note]
+    if todo:
+        lines += ["以下为待采集："] + [f"- {v.line()}" for v in todo]
+    return "\n".join(lines)
+
+
+def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
+            ledger, as_of) -> ReviewResult:
+    expected = stage.checklist(view)
+    items = "\n".join(f"- [{k}] {s}" for k, s in expected)
+    rules = stage.rules if RP.REVIEW_FORMAT in stage.rules else f"{stage.rules}\n{RP.REVIEW_FORMAT}"
+    base = (f"{rules}\n{stage.materials}\n\n"
+            f"**必须逐条作答的条目**\n{items}\n\n"
+            f"**撰写者交的稿子（已编句号）**\n{S.numbered(draft)}\n\n"
+            f"**代码核对出的事实**\n{facts_txt}\n\n"
+            f"**账本事实目录**（可引用的占位符）\n{stage.catalog or '（无）'}\n"
+            f"{extra}")
+    prompt, last, attempts = base, "", []
+    kinds = tuple(stage.kinds) + tuple(stage.extra_kinds)
+    for _ in range(JUDGE_TRIES):
+        raw = judge(prompt)
+        try:
+            verdicts = AR.parse(raw, expected, kinds=kinds, require_sentences=True)
+        except ReviewIncomplete as e:
+            last = str(e)
+            attempts.append((raw, last))
+            prompt = f"{base}\n---\n**上一次回答不完整**：{last}\n请补全后重新输出全部条目。\n"
+            continue
+        attempts.append((raw, ""))
+        return ReviewResult(verdicts=MR.annotate_quotes(verdicts, hay=stage.hay, ledger=ledger,
+                                                        as_of=as_of, draft=draft),
+                            attempts=attempts)
+    err = ReviewIncomplete(last)
+    err.attempts = attempts
+    raise err
+
+
+def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=None,
+        ledger=None, as_of=None, start_draft: str | None = None) -> LoopResult:
+    judge2 = judge2 if judge2 is not None else judge
+    rounds: list[LoopRound] = []
+    draft = ""
+    prev_verdicts: list = []     # 上一轮全部结论（审核者 + 代码）
+    prev_fatal: list = []
+    prev_unreadable = ""
+    prev_named: set = set()
+    prev_append = False
+    view = None
+    last_ok = None               # (稿, 读数)：最后一次读得出的稿
+    res = ReviewResult()
+    for n in range(1, max_rounds + 1):
+        old = draft
+        applied = None
+        patches: list = []
+        rejected: list = []
+        code: list = []
+        if n == 1 and start_draft is not None:
+            raw, draft = "", start_draft
+        else:
+            full = n == 1 or bool(prev_unreadable)
+            named: set = set()
+            append = False
+            if n > 1 and not full:
+                for v in prev_fatal:
+                    named |= set(v.sentences)
+                    append = append or v.new
+                if not named and not append:
+                    if prev_fatal and all(v.subject == FORMAT for v in prev_fatal):
+                        named, append = set(prev_named), prev_append   # 只是格式不对：重来一次
+                    else:
+                        full = True      # 致命项都没有句号：整稿重写
+            if n == 1:
+                wp = stage.prompt
+            elif full:
+                reason = prev_unreadable or "致命项没有对应的句号"
+                wp = (f"{stage.prompt}\n\n{RP.FULL_REDRAFT.format(reason=reason)}\n"
+                      f"{_feedback(n - 1, prev_verdicts)}\n")
+            else:
+                wp = (f"{stage.prompt}\n\n{RP.REVIEW_NOTE}\n**当前稿（已编句号）**\n"
+                      f"{S.numbered(draft)}\n\n{_feedback(n - 1, prev_verdicts)}\n")
+            raw = writer(wp)
+            if n == 1 or full:
+                draft = raw
+            else:
+                patches, bad = S.parse_patches(S.strip_labels(raw))
+                applied = S.apply(draft, patches, named=named, allow_append=append)
+                draft = applied.text
+                rejected = list(applied.rejected) + bad
+                if not patches and not bad:
+                    rejected.append("没有可识别的补丁")
+                code += [_code_v(FORMAT, r) for r in rejected]
+                prev_named, prev_append = named, append
+        try:
+            view = stage.read(draft)
+        except Unreadable as e:
+            prev_unreadable = str(e)
+            code.append(_code_v("读数", f"无法读数：{e}"))
+            rounds.append(LoopRound(n, raw, draft, patches, rejected, code))
+            prev_verdicts = list(code)
+            prev_fatal = list(code)
+            res = ReviewResult(verdicts=list(code), rounds=n)
+            continue
+        prev_unreadable = ""
+        last_ok = (draft, view)
+        code += list(stage.code_issues(draft, view))
+        notes = list(getattr(view, "read_notes", []) or []) + list(stage.facts(view))
+        notes += [v.line() for v in code]
+        facts_txt = "\n".join(f"- {x}" for x in notes) or "（代码读数与核对没有发现问题）"
+        extra = ""
+        if n > 1 and applied is not None:
+            prev_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)
+            extra = (f"\n{RP.REVIEW_ROUND2.format(n=n)}\n**你上一轮的结论**\n{prev_lines}\n\n"
+                     f"**本轮改动（改前 / 改后）**\n{S.before_after(old, applied)}\n")
+        elif n > 1:
+            prev_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)
+            extra = (f"\n{RP.REVIEW_ROUND2.format(n=n)}\n**你上一轮的结论**\n{prev_lines}\n")
+        try:
+            jr = _review(judge, stage, view, draft, facts_txt, extra, ledger, as_of)
+        except ReviewIncomplete as e:
+            rounds.append(LoopRound(n, raw, draft, patches, rejected, code,
+                                    incomplete=str(e), attempts=[a for a, _ in getattr(e, "attempts", [])]))
+            raise AR.ReviewStop(f"{stage.name}审核未完成：审核者补答 {JUDGE_TRIES - 1} 次仍不全"
+                                f"（{str(e)[:120]}）", rounds, last=draft) from e
+        jr.rounds = n
+        rounds.append(LoopRound(n, raw, draft, patches, rejected, code, review=jr,
+                                attempts=[a for a, _ in jr.attempts]))
+        allv = list(jr.verdicts) + code
+        res = ReviewResult(verdicts=allv, rounds=n, attempts=jr.attempts)
+        prev_verdicts = allv
+        prev_fatal = [v for v in allv if v.level == "致命"]
+        if not prev_fatal:
+            return LoopResult(view, draft, res, rounds)
+    if last_ok is None:
+        raise AR.ReviewStop(f"三轮均读不出：{prev_unreadable}", rounds, last=draft)
+    final, disputes = _escalate(judge, judge2, stage, rounds, draft, prev_fatal)
+    escalation: dict = dict(getattr(disputes, "record", None) or {})
+    try:
+        fview = stage.read(final)
+    except Unreadable as e:       # 合成稿读不出：弃用升级的改动，退回最后可读稿
+        escalation["合成稿读不出"] = str(e)
+        final, fview = last_ok
+    return LoopResult(fview, final, res, rounds, list(disputes), True, escalation)
+
+
+def _vj(v: Verdict) -> dict:
+    """结论的存档形式：不含建议。"""
+    return {"kind": v.kind, "subject": v.subject, "level": v.level, "why": v.why,
+            "sentences": list(v.sentences), "new": v.new, "origin": v.origin}
+
+
+def _dispute_json(d) -> dict:
+    """交人工条目的存档形式：不含 history（其中有审核者的建议）。"""
+    return {"kind": d.kind, "item": d.item, "sentences": list(d.sentences),
+            "anchor": d.anchor, "second": d.second}
+
+
+def dump(result: LoopResult) -> str:
+    """`*_loop.json`：每轮的致命、一般、通过条目（含句号、理由，不含建议）、补丁的操作与
+    句号、轮末剩余致命项。"""
+    out_rounds = []
+    for r in result.rounds:
+        vs = (list(r.review.verdicts) if r.review else []) + list(r.code)
+        fatal = [v for v in vs if v.level == "致命"]
+        out_rounds.append({
+            "n": r.n,
+            "patches": [{"op": p.op, "target": p.target} for p in r.patches],
+            "rejected": list(r.rejected),
+            "incomplete": r.incomplete,
+            "fatal": [_vj(v) for v in fatal],
+            "general": [_vj(v) for v in vs if v.level in ("提醒", "待采集")],
+            "passed": [_vj(v) for v in vs if v.level == "通过"],
+            "remaining_fatal": [{"kind": v.kind, "subject": v.subject,
+                                 "sentences": list(v.sentences), "new": v.new}
+                                for v in fatal],
+        })
+    return json.dumps({"rounds": out_rounds, "escalated": result.escalated,
+                       "disputes": [_dispute_json(d) for d in result.disputes],
+                       "escalation": result.escalation},
+                      ensure_ascii=False, indent=2)

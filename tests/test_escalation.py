@@ -1,0 +1,367 @@
+"""升级流程与争议记录（spec 5.4、5.5）。"""
+from pathlib import Path
+
+from ir_agent import escalation as E
+from ir_agent import numcheck, review_loop as RL
+from ir_agent import review_prompts as RP
+from ir_agent import sentences as S
+from ir_agent.methodology_review import JUDGE_TRIES, ReviewResult, Verdict
+
+SOURCE = "出货 77 万台"
+
+
+def _read(raw):
+    return raw
+
+
+def _code(draft, view):
+    out = []
+    for k, s in enumerate(S.split(draft), 1):
+        for i in numcheck.check(s.text, [SOURCE], sentence_id=k):
+            out.append(Verdict("代码", "数字核对", "致命", i.detail + "。",
+                               sentences=(k,), origin="code"))
+    return out
+
+
+def stage():
+    return RL.Stage(name="测试", prompt="请写稿。", read=_read, facts=lambda v: [],
+                    checklist=lambda v: [], code_issues=_code, rules="审核规则。",
+                    kinds=("五力", "论点"), materials="资料：出货 77 万台")
+
+
+class Script:
+    """按调用顺序依次返回；用完沿用最后一份。"""
+    def __init__(self, *outs):
+        self.outs = list(outs)
+        self.prompts = []
+
+    def __call__(self, prompt):
+        self.prompts.append(prompt)
+        return self.outs[min(len(self.prompts), len(self.outs)) - 1]
+
+
+def fv(subject, sents, kind="五力", suggest="按建议改", origin="judge", why="理由"):
+    return Verdict(kind, subject, "致命", why, suggest=suggest, sentences=tuple(sents),
+                   origin=origin)
+
+
+def rounds_for(draft, fatal):
+    out = []
+    for n in (1, 2, 3):
+        out.append(RL.LoopRound(n, "改 S2: x" if n > 1 else draft, draft,
+                                review=ReviewResult(verdicts=list(fatal), rounds=n)))
+    return out
+
+
+def second(subject, first, now, kind="五力", why="理由"):
+    return f"[{kind}] {subject}：原判定 {first}　修改稿 {now}　{why}"
+
+
+DRAFT = "甲。乙。丙。"
+
+
+def run_escalate(judge, judge2, fatal, draft=DRAFT, st=None):
+    return E.escalate(judge, judge2, st or stage(), rounds_for(draft, fatal), draft, fatal)
+
+
+# ---- 判定表 ----
+
+def test_不成立_撤销致命_保留撰写者版本():
+    f = [fv("买方议价", [2])]
+    final, disputes = run_escalate(Script("[五力] 买方议价\n改 S2: 乙改。"),
+                                   Script(second("买方议价", "不成立", "—")), f)
+    assert final == DRAFT
+    assert list(disputes) == []
+    assert disputes.record["[五力] 买方议价"]["final"] == E.FINAL_DISMISSED
+
+
+def test_成立且已解决_采用亲改稿():
+    f = [fv("买方议价", [2])]
+    final, disputes = run_escalate(Script("[五力] 买方议价\n改 S2: 乙改。"),
+                                   Script(second("买方议价", "成立", "已解决")), f)
+    assert final == "甲。乙改。丙。"
+    assert list(disputes) == []
+    rec = disputes.record["[五力] 买方议价"]
+    assert rec["final"] == E.FINAL_RESOLVED and rec["self_edit"] == "改 S2: 乙改。"
+    assert "原判定 成立" in rec["second"]
+
+
+def test_成立且仍致命_交人工_不删句():
+    f = [fv("买方议价", [2])]
+    line = second("买方议价", "成立", "仍致命", why="改了也不对")
+    final, disputes = run_escalate(Script("[五力] 买方议价\n改 S2: 乙改。"), Script(line), f)
+    assert final == DRAFT                       # 原句仍在
+    assert len(disputes) == 1
+    d = disputes[0]
+    assert (d.kind, d.item, d.sentences, d.anchor) == ("五力", "买方议价", (2,), "买方议价")
+    assert d.second == line and d.self_edit == "改 S2: 乙改。"
+    assert len(d.history) == 3 and "乙。" in d.history[0] and "按建议改" in d.history[0]
+    assert disputes.record["[五力] 买方议价"]["final"] == E.FINAL_FATAL
+
+
+def test_第二审核者漏答_视为仍致命():
+    f = [fv("买方议价", [2])]
+    j2 = Script("")
+    final, disputes = run_escalate(Script("[五力] 买方议价\n改 S2: 乙改。"), j2, f)
+    assert len(j2.prompts) == JUDGE_TRIES
+    assert "上一次回答不完整" in j2.prompts[1]
+    assert final == DRAFT and len(disputes) == 1
+    assert disputes[0].second == E.UNANSWERED
+
+
+def test_第二审核者补答后接受():
+    f = [fv("买方议价", [2])]
+    j2 = Script("", second("买方议价", "成立", "已解决"))
+    final, disputes = run_escalate(Script("[五力] 买方议价\n改 S2: 乙改。"), j2, f)
+    assert len(j2.prompts) == 2 and final == "甲。乙改。丙。" and not disputes
+
+
+def test_代码致命_亲改后仍核不过_复核者说已解决也交人工():
+    d = "甲。出货 78 万台。丙。"
+    f = [fv("数字核对", [2], kind="代码", origin="code", why="78 在资料里找不到。")]
+    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 79 万台。"),
+                                   Script(second("数字核对", "成立", "已解决", kind="代码")), f, draft=d)
+    assert final == d
+    assert [(x.kind, x.item) for x in disputes] == [("代码", "数字核对")]
+
+
+def test_代码致命_亲改后核过_复核者撤销无效但已解决则采用():
+    d = "甲。出货 78 万台。丙。"
+    f = [fv("数字核对", [2], kind="代码", origin="code", why="78 在资料里找不到。")]
+    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 77 万台。"),
+                                   Script(second("数字核对", "成立", "已解决", kind="代码")), f, draft=d)
+    assert final == "甲。出货 77 万台。丙。" and not disputes
+
+
+def test_两组已解决改同一句_取最后一组_记录注明():
+    f = [fv("买方议价", [2]), fv("供应商议价", [2])]
+    j = Script("[五力] 买方议价\n改 S2: 乙一。\n[五力] 供应商议价\n改 S2: 乙二。")
+    j2 = Script(second("买方议价", "成立", "已解决") + "\n" + second("供应商议价", "成立", "已解决"))
+    final, disputes = run_escalate(j, j2, f)
+    assert final == "甲。乙二。丙。" and not disputes
+    for key in ("[五力] 买方议价", "[五力] 供应商议价"):
+        note = disputes.record[key]["note"]
+        assert "S2" in note and "供应商议价" in note
+
+
+def test_已解决与不成立改同一句_只应用已解决():
+    f = [fv("买方议价", [2]), fv("供应商议价", [2])]
+    j = Script("[五力] 买方议价\n改 S2: 乙一。\n[五力] 供应商议价\n改 S2: 乙二。")
+    j2 = Script(second("买方议价", "成立", "已解决") + "\n" + second("供应商议价", "不成立", "—"))
+    final, _ = run_escalate(j, j2, f)
+    assert final == "甲。乙一。丙。"
+
+
+def test_合成后新出现代码致命_直接交人工():
+    f = [fv("买方议价", [1])]
+    j = Script("[五力] 买方议价\n改 S1: 出货 99 万台。")
+    j2 = Script(second("买方议价", "成立", "已解决"))
+    final, disputes = run_escalate(j, j2, f)
+    assert final == "出货 99 万台。乙。丙。"
+    assert [(d.kind, d.item, d.sentences) for d in disputes] == [("代码", "数字核对", (1,))]
+    assert len(j2.prompts) == 1                      # 不再循环
+
+
+def test_回到撰写者版本后仍有代码致命_交人工():
+    d = "甲。出货 78 万台。丙。"
+    f = [fv("数字核对", [2], kind="代码", origin="code")]
+    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 77 万台。"),
+                                   Script(second("数字核对", "不成立", "—", kind="代码")), f, draft=d)
+    assert final == d and [x.item for x in disputes] == ["数字核对"]
+
+
+def test_争议句号按终稿重映射():
+    f = [fv("买方议价", [3]), fv("供应商议价", [1])]
+    j = Script("[五力] 买方议价\n改 S3: 丙改。\n[五力] 供应商议价\n增 S1后: 新句。")
+    j2 = Script(second("买方议价", "成立", "仍致命") + "\n" + second("供应商议价", "成立", "已解决"))
+    final, disputes = run_escalate(j, j2, f)
+    assert final == "甲。新句。乙。丙。"
+    assert disputes[0].sentences == (4,)
+
+
+# ---- 亲改 ----
+
+def test_亲改补丁不合法_重答一次():
+    f = [fv("买方议价", [2])]
+    j = Script("[五力] 买方议价\n改 S3: 越界。", "[五力] 买方议价\n改 S2: 乙改。")
+    final, disputes = run_escalate(j, Script(second("买方议价", "成立", "已解决")), f)
+    assert len(j.prompts) == 2 and "上一次的补丁不合法" in j.prompts[1]
+    assert final == "甲。乙改。丙。"
+
+
+def test_亲改两次都不合法_视为未亲改_交人工():
+    f = [fv("买方议价", [2])]
+    j = Script("[五力] 买方议价\n改 S3: 越界。")
+    final, disputes = run_escalate(j, Script(second("买方议价", "成立", "已解决")), f)
+    assert len(j.prompts) == 2 and final == DRAFT and len(disputes) == 1
+
+
+def test_没有对应组_视为未亲改():
+    f = [fv("买方议价", [2]), fv("供应商议价", [3])]
+    j = Script("[五力] 买方议价\n改 S2: 乙改。")
+    j2 = Script(second("买方议价", "成立", "已解决") + "\n" + second("供应商议价", "成立", "已解决"))
+    final, disputes = run_escalate(j, j2, f)
+    assert final == "甲。乙改。丙。"
+    assert [d.item for d in disputes] == ["供应商议价"] and disputes[0].self_edit == ""
+
+
+def test_亲改提示词内容():
+    f = [fv("买方议价", [2], suggest="把乙改成更稳妥的说法")]
+    j = Script("[五力] 买方议价\n改 S2: 乙改。")
+    run_escalate(j, Script(second("买方议价", "成立", "已解决")), f)
+    p = j.prompts[0]
+    assert RP.SELF_EDIT in p and RP.REVIEW_NOTE in p
+    assert "[S2] 乙。" in p and "把乙改成更稳妥的说法" in p and "S2" in p
+    assert "增 末尾" in p
+
+
+def test_亲改只能改本条目的句子():
+    f = [fv("买方议价", [2])]
+    j = Script("[五力] 买方议价\n改 S1: 偷改。")
+    final, _ = run_escalate(j, Script(second("买方议价", "成立", "已解决")), f)
+    assert final == DRAFT
+
+
+def test_新增类条目亲改用增末尾():
+    v = Verdict("五力", "新进入者", "致命", "缺", suggest="补一句", new=True)
+    j = Script("[五力] 新进入者\n增 末尾: 补充句。")
+    final, disputes = run_escalate(j, Script(second("新进入者", "成立", "已解决")), [v])
+    assert final == "甲。乙。丙。补充句。" and not disputes
+
+
+# ---- 第二审核者 ----
+
+def test_第二审核者提示词独立_带资料_含亲改稿与记录():
+    f = [fv("买方议价", [2])]
+    j = Script("[五力] 买方议价\n改 S2: 乙改。")
+    j2 = Script(second("买方议价", "成立", "已解决"))
+    run_escalate(j, j2, f)
+    p = j2.prompts[0]
+    assert RP.SECOND_REVIEW in p and "资料：出货 77 万台" in p
+    assert "[S2] 乙改。" in p                        # 含亲改
+    assert "第1轮" in p and "第3轮" in p and "按建议改" in p
+    assert RP.SELF_EDIT not in p                     # 不带前序对话
+
+
+def test_第二审核者看到仍存在的代码问题():
+    d = "甲。出货 78 万台。丙。"
+    f = [fv("数字核对", [2], kind="代码", origin="code")]
+    j2 = Script(second("数字核对", "成立", "已解决", kind="代码"))
+    run_escalate(Script("[代码] 数字核对\n改 S2: 出货 79 万台。"), j2, f, draft=d)
+    assert "仍存在的代码核出问题" in j2.prompts[0] and "79" in j2.prompts[0]
+
+
+def test_parse_second():
+    items = [("五力", "买方议价"), ("五力", "供应商议价（美国）"), ("论点", "甲")]
+    raw = (second("买方议价", "成立", "仍致命", why="理由甲") + "\n"
+           "- [五力] 供应商议价（美国）：原判定 不成立　修改稿 —　理由乙\n"
+           "[论点] 乙：原判定 成立　修改稿 已解决　不在清单\n乱写一行")
+    got = E.parse_second(raw, items)
+    assert got == {("五力", "买方议价"): ("成立", "仍致命", "理由甲"),
+                   ("五力", "供应商议价（美国）"): ("不成立", "—", "理由乙")}
+
+
+# ---- 规则 2：无句号条目 ----
+
+def test_补丁格式致命_不升级_不调模型():
+    f = [fv("补丁格式", [], kind="代码", origin="code")]
+    j, j2 = Script("x"), Script("x")
+    final, disputes = run_escalate(j, j2, f)
+    assert final == DRAFT and list(disputes) == []
+    assert j.prompts == [] and j2.prompts == []
+
+
+def test_无法读数_直接成为争议_标记在全稿末尾():
+    f = [fv("读数", [], kind="代码", origin="code", why="无法读数：坏")]
+    j, j2 = Script("x"), Script("x")
+    final, disputes = run_escalate(j, j2, f)
+    assert j.prompts == [] and j2.prompts == []
+    assert len(disputes) == 1 and disputes[0].sentences == () and disputes[0].anchor == "读数"
+    assert E.mark(final, disputes, "战略分析") == DRAFT + "【待人工裁决：争议记录_战略分析.md#读数】"
+
+
+def test_格式致命与普通致命并存_只升级普通():
+    f = [fv("补丁格式", [], kind="代码", origin="code"), fv("买方议价", [2])]
+    final, disputes = run_escalate(Script("[五力] 买方议价\n改 S2: 乙改。"),
+                                   Script(second("买方议价", "成立", "已解决")), f)
+    assert final == "甲。乙改。丙。" and not disputes
+
+
+# ---- 规则 5：锚点 ----
+
+def test_锚点去空白标点_重名加后缀():
+    f = [fv("买方 议价", [1]), fv("买方议价", [2]), fv("买方议价！", [3]), fv("供应商（美国）：A", [3])]
+    j2 = Script("\n".join(second(s, "成立", "仍致命") for s in
+                          ("买方 议价", "买方议价", "买方议价！", "供应商（美国）：A")))
+    _, disputes = run_escalate(Script(""), j2, f)
+    assert [d.anchor for d in disputes] == ["买方议价", "买方议价-2", "买方议价-3", "供应商美国A"]
+
+
+# ---- 标记与记录 ----
+
+def test_标记与争议记录(tmp_path):
+    d = E.Dispute(kind="五力", item="买方议价", sentences=(2,), history=["第1轮…"],
+                  self_edit="改 S2: …",
+                  second="[五力] 买方议价：原判定 成立　修改稿 仍致命　理由", anchor="买方议价")
+    out = E.mark("甲。乙。", [d], "战略分析")
+    assert out == "甲。乙。【待人工裁决：争议记录_战略分析.md#买方议价】"
+    mid = E.mark("甲。乙。丙。", [d], "战略分析")
+    assert mid == "甲。乙。【待人工裁决：争议记录_战略分析.md#买方议价】丙。"
+    p = E.write_record(tmp_path, "战略分析", [d])
+    text = p.read_text(encoding="utf-8")
+    assert p.name == "争议记录_战略分析.md" and "采用撰写者稿" in text
+    assert "采用审核者亲改稿" in text and "自行修改" in text
+    assert "#买方议价" in text and "第1轮…" in text and "改 S2: …" in text and "仍致命" in text
+
+
+def test_同句多个争议_标记依次追加():
+    a = E.Dispute("五力", "甲项", (1,), anchor="甲项")
+    b = E.Dispute("五力", "乙项", (1,), anchor="乙项")
+    out = E.mark("甲。乙。", [a, b], "m")
+    assert out == "甲。【待人工裁决：争议记录_m.md#甲项】【待人工裁决：争议记录_m.md#乙项】乙。"
+
+
+def test_unresolved_只列剩余标记(tmp_path):
+    m1 = E.MARKER.format(module="战略分析", anchor="买方议价")
+    m2 = E.MARKER.format(module="战略分析", anchor="供应商议价")
+    f = tmp_path / "战略分析.md"
+    f.write_text(f"甲。{m1}乙。{m2}", encoding="utf-8")
+    assert E.unresolved([f]) == [m1, m2]
+    f.write_text(f"甲。乙。{m2}", encoding="utf-8")
+    assert E.unresolved([f, tmp_path / "不存在.md"]) == [m2]
+
+
+# ---- fix round 1 ----
+def test_前缀相同的条目_各自分组各自作答():
+    f = [fv("买方议价", [1]), fv("买方议价（美国）", [2])]
+    j = Script("[五力] 买方议价\n改 S1: 甲改。\n[五力] 买方议价（美国）\n改 S2: 乙改。")
+    l1 = second("买方议价", "成立", "已解决", why="理由一")
+    l2 = second("买方议价（美国）", "成立", "已解决", why="理由二")
+    final, disputes = run_escalate(j, Script(l2 + "\n" + l1), f)
+    assert final == "甲改。乙改。丙。" and list(disputes) == []
+    assert disputes.record["[五力] 买方议价"]["second"] == l1
+    assert disputes.record["[五力] 买方议价（美国）"]["second"] == l2
+
+
+def test_前缀相同_仍致命时各记各的第二审核者行():
+    f = [fv("买方议价", [1]), fv("买方议价（美国）", [2])]
+    l1 = second("买方议价", "成立", "仍致命", why="理由一")
+    l2 = second("买方议价（美国）", "成立", "仍致命", why="理由二")
+    _, disputes = run_escalate(Script(""), Script(l1 + "\n" + l2), f)
+    assert {d.item: d.second for d in disputes} == {"买方议价": l1, "买方议价（美国）": l2}
+
+
+def test_代码致命被判不成立_合成后仍不过_保留完整记录():
+    d = "甲。出货 78 万台。丙。"
+    f = [fv("数字核对", [2], kind="代码", origin="code")]
+    line = second("数字核对", "不成立", "—", kind="代码", why="复核者认为不要紧")
+    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 77 万台。"),
+                                   Script(line), f, draft=d)
+    assert final == d and len(disputes) == 1
+    dp = disputes[0]
+    assert len(dp.history) == 4 and "合成后代码核对" in dp.history[-1]
+    assert dp.self_edit == "改 S2: 出货 77 万台。" and dp.second == line
+    rec = disputes.record["[代码] 数字核对"]
+    assert rec["self_edit"] == "改 S2: 出货 77 万台。" and rec["second"] == line
+    assert rec["final"] == E.FINAL_FATAL
+    assert rec["note"] == "复核判不成立，但合成后代码核对仍不过"

@@ -85,7 +85,7 @@ def checklist(a, balances=()) -> list[tuple[str, str]]:
 
 
 def parse(raw: str, expected: list[tuple[str, str]],
-          kinds: tuple = KINDS) -> list[Verdict]:
+          kinds: tuple = KINDS, *, require_sentences: bool = False) -> list[Verdict]:
     """解析审核者的回答：清单条目（复用 `methodology_review.parse`）+ 选填的「补充」。
 
     补充行先从原文里摘掉再解析清单 —— 否则它会被并进上一条条目的理由里。补充判
@@ -93,7 +93,8 @@ def parse(raw: str, expected: list[tuple[str, str]],
     lines = raw.splitlines()
     supp = [_SUPP.match(x) for x in lines]
     body = "\n".join(x for x, m in zip(lines, supp) if not m)
-    verdicts = MR.parse(body, expected, kinds=kinds)
+    verdicts = MR.parse(body, expected, kinds=kinds,
+                       require_sentences=require_sentences)
     extras: list[Verdict] = []
     for i, m in enumerate((m for m in supp if m), 1):
         tail = m.group(1).strip().lstrip("*")
@@ -102,12 +103,19 @@ def parse(raw: str, expected: list[tuple[str, str]],
         if level is None:
             continue
         why, sug = (_SUGGEST.split(tail[len(level):], 1) + [""])[:2]
+        why, sents, new = MR.split_sentences(why)
         why, sug = (" ".join(x.strip(" 　\t*：:").split()) for x in (why, sug))
-        extras.append(Verdict("补充", f"第 {i} 条", level, why, suggest=sug))
+        extras.append(Verdict("补充", f"第 {i} 条", level, why, suggest=sug,
+                              sentences=sents, new=new))
     bad = [v for v in extras if v.level == "致命" and not v.suggest]
     if bad:
         raise ReviewIncomplete("以下补充判为致命却没给修改建议（理由之后写「建议：…」）："
                                + "、".join(v.subject for v in bad))
+    no_sent = [v for v in extras if require_sentences and v.level == "致命"
+               and not v.sentences and not v.new]
+    if no_sent:
+        raise ReviewIncomplete("以下补充判为致命却没写句号（理由之后写「句：S3」）："
+                               + "、".join(v.subject for v in no_sent))
     return verdicts + extras
 
 

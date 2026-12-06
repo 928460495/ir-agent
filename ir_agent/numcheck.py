@@ -1,0 +1,192 @@
+"""数字核对器：模型写的文字里每个数字，都要能在它所引的出处里找到；写出的算式要能重算。
+
+约定（spec 5.1，U1–U4）：
+- 数字一律写阿拉伯数字；核对时保留中文数字与阿拉伯数字的互认（两千=2000、十二万亿=12）。
+- 不核单位，数值照抄原文。
+- 算式写成「（算式：<表达式>）」：每个操作数要在出处里找得到（1 与 100 豁免），
+  重算后与紧挨在前的结果 x 比对，容差 |x − v| ≤ 0.5 × 10^(−d)，d 为 x 的小数位数；
+  x 后紧跟 %、个百分点、pp 时，v 或 100v 任一满足即通过。
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import unicodedata
+from dataclasses import dataclass
+from decimal import Decimal
+from fractions import Fraction
+
+from ir_agent.citation import REF_RE, _LABELS
+
+# 增长率、百分比换算里的常数，原文不会写；计划层面的决定
+FORMULA_OPERAND_EXEMPT = {"1", "100"}
+
+_NUM = re.compile(r"\d+(?:\.\d+)?")
+_SENT_ID = re.compile(r"\[S\d+\]")
+_FORMULA_HEAD = re.compile(r"算式\s*[:：]")
+_PRE_X = re.compile(r"(\d+(?:\.\d+)?)\s*(%|个百分点|pp)?\s*$")
+_CN_RUN = re.compile(r"[零一二三四五六七八九十百千两]+")
+_CN_DIGIT = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"两": 2}
+_CN_UNIT = {"十": 10, "百": 100, "千": 1000}
+
+
+@dataclass(frozen=True)
+class NumIssue:
+    sentence_id: int | None
+    text: str
+    kind: str      # 数字找不到 / 算式操作数找不到 / 算式不等 / 算式无法解析
+    detail: str
+
+
+@dataclass(frozen=True)
+class _Formula:
+    x: str | None
+    unit: str
+    expr: str
+
+
+def page_form(text: str) -> str:
+    """只在数字比对这一步做的归一：全角→半角、去千分位逗号。
+    **不改共用的 `external.norm`**（spec ②「不做」）。"""
+    t = unicodedata.normalize("NFKC", text or "")
+    return re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", t)
+
+
+def _extract_formulas(t: str) -> tuple[str, list[_Formula]]:
+    """把「x（算式：…）」整段挖掉，返回余下文字与算式列表。t 已 page_form。"""
+    out: list[str] = []
+    forms: list[_Formula] = []
+    pos = 0
+    while True:
+        m = _FORMULA_HEAD.search(t, pos)
+        if not m:
+            out.append(t[pos:])
+            break
+        head = t[pos:m.start()]
+        k = len(head.rstrip())
+        enclosed = k > 0 and head[k - 1] == "("
+        start = pos + (k - 1 if enclosed else len(head))
+        depth = 1 if enclosed else 0
+        i = m.end()
+        while i < len(t):
+            c = t[i]
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth <= 0:
+                    break
+            elif not enclosed and c in "。；;\n":
+                break
+            i += 1
+        expr = t[m.end():i]
+        end = i + 1 if (enclosed and i < len(t)) else i
+        before = t[pos:start]
+        px = _PRE_X.search(before)
+        if px:
+            before = before[:px.start()]
+        out.append(before + " ")
+        forms.append(_Formula(px.group(1) if px else None,
+                              (px.group(2) or "") if px else "", expr.strip()))
+        pos = end
+    return "".join(out), forms
+
+
+def _bare(text: str) -> str:
+    """去掉算式、占位符与各类豁免（年份、期间、章节、序号、证券代码等）。"""
+    t, _ = _extract_formulas(page_form(text))
+    t = REF_RE.sub(" ", t)
+    t = _SENT_ID.sub(" ", t)
+    return _LABELS.sub(" ", t)
+
+
+def numbers(text: str) -> list[str]:
+    """待核数字：去重、保持出现顺序、已去千分位。"""
+    return list(dict.fromkeys(_NUM.findall(_bare(text))))
+
+
+def _cn_values(page: str) -> set[Decimal]:
+    vals: set[Decimal] = set()
+    for m in _CN_RUN.finditer(page):
+        total = cur = 0
+        for ch in m.group(0):
+            if ch in _CN_DIGIT:
+                cur = _CN_DIGIT[ch]
+            else:
+                total += (cur or 1) * _CN_UNIT[ch]
+                cur = 0
+        vals.add(Decimal(total + cur))     # 其后的「万」「亿」不参与计算，只比系数（U3）
+    return vals
+
+
+def has_number(page: str, n: str) -> bool:
+    if re.search(rf"(?<![\d.]){re.escape(n)}(?!\d|\.\d)", page):
+        return True
+    if "." not in n and n.isdigit():
+        return Decimal(n) in _cn_values(page)
+    return False
+
+
+# ── 算式 ──────────────────────────────────────────────
+
+def _eval(node: ast.AST) -> Fraction:
+    if isinstance(node, ast.Expression):
+        return _eval(node.body)
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return Fraction(repr(node.value))
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        v = _eval(node.operand)
+        return -v if isinstance(node.op, ast.USub) else v
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+        a, b = _eval(node.left), _eval(node.right)
+        if isinstance(node.op, ast.Add):
+            return a + b
+        if isinstance(node.op, ast.Sub):
+            return a - b
+        if isinstance(node.op, ast.Mult):
+            return a * b
+        return a / b
+    raise ValueError("不支持的写法")
+
+
+def _recompute(expr: str) -> Fraction:
+    s = expr.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-").replace("—", "-").strip()
+    return _eval(ast.parse(s, mode="eval"))
+
+
+def _close(x: str, v: Fraction) -> bool:
+    d = len(x.split(".")[1]) if "." in x else 0
+    return abs(abs(Fraction(x)) - abs(v)) <= Fraction(1, 2 * 10 ** d)
+
+
+def _check_formula(f: _Formula, pages: list[str], sid: int | None) -> list[NumIssue]:
+    raw = f"算式：{f.expr}"
+    try:
+        v = _recompute(f.expr)
+    except (SyntaxError, ValueError, ZeroDivisionError, RecursionError) as e:
+        return [NumIssue(sid, raw, "算式无法解析", f"解析不了：{e.__class__.__name__}")]
+    ops = list(dict.fromkeys(_NUM.findall(f.expr)))
+    miss = [o for o in ops if o not in FORMULA_OPERAND_EXEMPT
+            and not any(has_number(p, o) for p in pages)]
+    if miss:
+        return [NumIssue(sid, raw, "算式操作数找不到",
+                         f"操作数 {o} 在所引出处里找不到") for o in miss]
+    if f.x is None:
+        return []
+    ok = _close(f.x, v) or (f.unit != "" and _close(f.x, v * 100))
+    if ok:
+        return []
+    return [NumIssue(sid, raw, "算式不等",
+                     f"写的结果 {f.x}{f.unit}，重算得 {float(v):.6g}")]
+
+
+def check(text: str, sources: list[str], *, sentence_id: int | None = None) -> list[NumIssue]:
+    pages = [page_form(s) for s in sources]
+    issues = [NumIssue(sentence_id, n, "数字找不到", f"数字 {n} 在所引出处里找不到")
+              for n in numbers(text)
+              if not any(has_number(p, n) for p in pages)]
+    _, forms = _extract_formulas(page_form(text))
+    for f in forms:
+        issues += _check_formula(f, pages, sentence_id)
+    return issues

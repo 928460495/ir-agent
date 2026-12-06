@@ -1,0 +1,296 @@
+"""断句、句号与补丁（spec 5.2）。
+
+写手出稿后由代码给每句编号 [S1]、[S2]…；审核者按句号点名；
+第 2、3 轮写手只输出补丁（改 / 删 / 增），由 apply 套用。
+未点名的句子由代码保证一字不变。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+ABBREV = {"U.S", "Inc", "Co", "Ltd", "Corp", "Mr", "Mrs", "Dr", "e.g", "i.e", "vs", "No"}
+
+_CN_END = "。！？"
+_OPEN = "「“"
+_CLOSE = "」”"
+_TAIL = "。！？」”)）"
+_URL = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
+_LABEL = re.compile(r"\[S\d+\] ?")
+_MARK = re.compile(r"【待人工裁决：[^】]*】")
+_QUOTES = "「」“”\"'‘’"
+
+
+@dataclass
+class Sent:
+    text: str
+    sep: str  # 句后的空白与换行
+
+
+def _prev_word(buf: str) -> str:
+    """buf 末尾（不含当前 '.'）到上一个空白之间的词。"""
+    m = re.search(r"(\S+)$", buf)
+    return m.group(1).lstrip("([{\"'“「") if m else ""
+
+
+def split(text: str) -> list[Sent]:
+    out: list[Sent] = []
+    n = len(text)
+    i = 0
+    start = 0  # 当前句起点
+    quote = 0
+
+    def emit(end: int) -> int:
+        """以 text[start:end] 为一句，吞掉其后的空白；返回新起点。"""
+        nonlocal quote
+        raw = text[start:end]
+        body = raw.rstrip()
+        j = end
+        while j < n and text[j].isspace():
+            j += 1
+        sep = raw[len(body):] + text[end:j]
+        quote = 0
+        if not body and out:
+            out[-1].sep += sep
+        elif not body:
+            return start  # 开头纯空白：并入首句文本
+        else:
+            out.append(Sent(body, sep))
+        return j
+
+    while i < n:
+        c = text[i]
+        m = _URL.match(text, i) if c in "hH" else None
+        if m:
+            i = max(i + 1, len(text[:m.end()].rstrip(".")))
+            continue
+        if text.startswith("[[", i):
+            eol = text.find("\n", i)
+            close = text.find("]]", i + 2, n if eol < 0 else eol)
+            if close >= 0:  # 同一行内闭合才保护；否则当普通文本
+                i = close + 2
+                continue
+        if c == "\n":
+            new = emit(i)
+            if new != start or out:
+                start = new
+                i = new
+                continue
+            i += 1
+            continue
+        if c in _OPEN:
+            quote += 1
+        elif c in _CLOSE:
+            quote = max(0, quote - 1)
+        elif quote == 0:
+            if c in _CN_END:
+                j = i + 1
+                while j < n:
+                    if text[j] in _TAIL:
+                        j += 1
+                    elif (mk := _MARK.match(text, j)):
+                        j = mk.end()      # 待人工裁决标记留在它所标注的句子上
+                    else:
+                        break
+                start = emit(j)
+                i = start
+                continue
+            if c in ".!?" and (i + 1 >= n or text[i + 1].isspace()):
+                if c == "." and (_prev_word(text[start:i]) in ABBREV):
+                    i += 1
+                    continue
+                start = emit(i + 1)
+                i = start
+                continue
+        i += 1
+    if start < n:
+        raw = text[start:]
+        body = raw.rstrip()
+        if body:
+            out.append(Sent(body, raw[len(body):]))
+        elif out:
+            out[-1].sep += raw
+        elif raw:
+            out.append(Sent(raw, ""))  # 全是空白：保持往返不变
+    return out
+
+
+def numbered(text: str) -> str:
+    return "".join(f"[S{k}] {s.text}{s.sep}" for k, s in enumerate(split(text), 1))
+
+
+def strip_labels(text: str) -> str:
+    return _LABEL.sub("", text)
+
+
+@dataclass(frozen=True)
+class Patch:
+    op: str  # "改" / "删" / "增"
+    target: int | None  # None = 末尾
+    text: str = ""
+    group: str = ""
+
+
+_RE_GROUP = re.compile(r"^\[([^\[\]]+)\]$")
+_RE_EDIT = re.compile(r"^改\s*S(\d+)\s*[:：]\s*(.+)$")
+_RE_DEL = re.compile(r"^删\s*S(\d+)$")
+_RE_ADD = re.compile(r"^增\s*S(\d+)\s*后\s*[:：]\s*(.+)$")
+_RE_TAIL = re.compile(r"^增\s*末尾\s*[:：]\s*(.+)$")
+
+
+def parse_patches(raw: str) -> tuple[list[Patch], list[str]]:
+    patches: list[Patch] = []
+    bad: list[str] = []
+    group = ""
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        m = _RE_GROUP.match(line)
+        if m and not re.fullmatch(r"S\d+", m.group(1)):
+            group = m.group(1).strip()
+            continue
+        if m := _RE_EDIT.match(line):
+            patches.append(Patch("改", int(m.group(1)), m.group(2).strip(), group))
+        elif m := _RE_DEL.match(line):
+            patches.append(Patch("删", int(m.group(1)), "", group))
+        elif m := _RE_ADD.match(line):
+            patches.append(Patch("增", int(m.group(1)), m.group(2).strip(), group))
+        elif m := _RE_TAIL.match(line):
+            patches.append(Patch("增", None, m.group(1).strip(), group))
+        else:
+            bad.append(f"无法识别的补丁行：{line}")
+    return patches, bad
+
+
+@dataclass
+class Applied:
+    text: str
+    rejected: list[str] = field(default_factory=list)
+    old_to_new: dict[int, list[int]] = field(default_factory=dict)
+    touched: set[int] = field(default_factory=set)
+
+
+def _has_end(t: str) -> bool:
+    """文本（忽略末尾收口引号括号）是否以句末标点结尾。"""
+    t = _MARK.sub("", t).rstrip()
+    while t and t[-1] in "」”)）":
+        t = t[:-1]
+    return bool(t) and t[-1] in "。！？.!?"
+
+
+def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: bool) -> Applied:
+    sents = split(text)
+    n = len(sents)
+    rejected: list[str] = []
+    final: dict[int, Patch] = {}  # 改/删：同句以最后一条为准
+    adds: dict[int, list[Patch]] = {}
+    tail: list[Patch] = []
+    for p in patches:
+        desc = f"{p.op} S{p.target}" if p.target is not None else f"{p.op} 末尾"
+        if p.target is None:
+            if p.op != "增":
+                rejected.append(f"{desc}：只有「增」可以指向末尾")
+            elif not allow_append:
+                rejected.append(f"{desc}：本轮未获新增许可")
+            else:
+                tail.append(p)
+            continue
+        if not 1 <= p.target <= n:
+            rejected.append(f"{desc}：S{p.target} 不存在")
+        elif p.target not in named:
+            rejected.append(f"{desc}：S{p.target} 未被点名")
+        elif p.op == "增":
+            adds.setdefault(p.target, []).append(p)
+        elif p.op == "删" and _MARK.search(sents[p.target - 1].text):
+            rejected.append(f"{desc}：该句带待人工裁决标记，不得删除")
+        elif p.op in ("改", "删"):
+            final[p.target] = p
+        else:
+            rejected.append(f"{desc}：未知操作")
+
+    def fix(t: str) -> str:
+        return t if _has_end(t) or not t.strip() else t + "。"
+
+    chunks: list[tuple[int | None, str]] = []  # (原句号或 None, 文本)
+    touched: set[int] = set()
+    for k, s in enumerate(sents, 1):
+        p = final.get(k)
+        if p is None:
+            chunks.append((k, s.text + s.sep))
+        elif p.op == "改":
+            touched.add(k)
+            new = fix(p.text)
+            lost = [m for m in _MARK.findall(s.text) if m not in new]
+            chunks.append((k, new + "".join(lost) + s.sep))
+        else:
+            touched.add(k)
+        for a in adds.get(k, []):
+            chunks.append((None, fix(a.text) + s.sep))
+    for a in tail:
+        sep = sents[-1].sep if sents else ""
+        lead = "\n" if sents and not sep and not _has_end(sents[-1].text) else ""
+        chunks.append((None, lead + fix(a.text) + sep))
+
+    new_text = "".join(c for _, c in chunks)
+    spans: list[tuple[int, int, int | None]] = []
+    pos = 0
+    for tag, c in chunks:
+        spans.append((pos, pos + len(c), tag))
+        pos += len(c)
+    o2n: dict[int, list[int]] = {k: [] for k in range(1, n + 1)}
+    off = 0
+    for j, s in enumerate(split(new_text), 1):
+        for lo, hi, tag in spans:
+            if lo <= off < hi:
+                if tag is not None:
+                    o2n[tag].append(j)
+                break
+        off += len(s.text) + len(s.sep)
+    return Applied(new_text, rejected, o2n, touched)
+
+
+def before_after(old: str, applied: Applied) -> str:
+    old_s = split(old)
+    new_s = split(applied.text)
+    mapped = {j for ids in applied.old_to_new.values() for j in ids}
+    lines: list[str] = []
+    for k in sorted(applied.old_to_new):
+        ids = applied.old_to_new[k]
+        changed = k in applied.touched
+        if not changed:
+            continue
+        arrow = "、".join(f"S{j}" for j in ids) if ids else "（已删除）"
+        lines.append(f"【S{k} → {arrow}】")
+        lines.append(f"改前：{old_s[k - 1].text}")
+        lines.append("改后：" + ("".join(new_s[j - 1].text for j in ids) if ids else "（已删除）"))
+    for j, s in enumerate(new_s, 1):
+        if j not in mapped:
+            lines.append(f"【新增 S{j}】")
+            lines.append("改前：（无）")
+            lines.append(f"改后：{s.text}")
+    if not lines:
+        lines.append("（本轮没有应用任何改动）")
+    table = "；".join(
+        f"S{k}→" + ("、".join(f"S{j}" for j in ids) if ids else "（删除）")
+        for k, ids in sorted(applied.old_to_new.items())
+    )
+    lines.append("句号对应（旧→新）：" + (table or "（无）"))
+    return "\n".join(lines)
+
+
+def _norm(t: str) -> str:
+    t = re.sub(r"\s+", "", t)
+    return "".join(ch for ch in t if ch not in _QUOTES)
+
+
+def locate(text: str, passage: str) -> list[int]:
+    p = _norm(passage)
+    if not p:
+        return []
+    hits = []
+    for k, s in enumerate(split(text), 1):
+        q = _norm(s.text)
+        if q and (p in q or q in p):
+            hits.append(k)
+    return hits

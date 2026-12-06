@@ -19,11 +19,12 @@ class Judge:
     """`levels`：{(类别, 条目) 或 类别: 结论}；没列的答「通过」。可给多轮剧本
     `script=[levels_1, levels_2, ...]`，第 n 次调用用第 n 份（用完沿用最后一份）。"""
 
-    def __init__(self, *script, skip=(), suggest=True, extra=()):
+    def __init__(self, *script, skip=(), suggest=True, extra=(), sentences={}):
         self.script = list(script) or [{}]
         self.extra = list(extra)       # 原样附在回答末尾的行（如「补充：…」）
         self.skip = set(skip)          # 故意漏答的条目
         self.suggest = suggest         # 致命时附「建议：…」（规则要求必写）
+        self.sentences = sentences     # {(类别, 条目) 或 类别: (句号, …)}；致命时写「句：S2,S5」
         self.prompts: list[str] = []
 
     def __call__(self, prompt: str) -> str:
@@ -35,6 +36,9 @@ class Judge:
                 continue
             lv = levels.get((k, s), levels.get(k, "通过"))
             why = "" if lv == "通过" else f"理由：{k}{s}"
+            sent = self.sentences.get((k, s), self.sentences.get(k))
+            if lv == "致命" and sent:
+                why += "　句：" + ",".join(f"S{n}" for n in sent)
             if lv == "致命" and self.suggest:
                 why += f"　建议：改{k}{s}"
             out.append(f"[{k}] {s}：{lv}　{why}".rstrip())

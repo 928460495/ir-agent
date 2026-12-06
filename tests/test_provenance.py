@@ -1,0 +1,65 @@
+from datetime import date
+
+from ir_agent import provenance as P
+
+
+class D:
+    def __init__(s, title, text, url="", pub=date(2026, 1, 5)):
+        s.title, s.text, s.url, s.published, s.doc_id = title, text, url, pub, title
+
+
+class C:
+    def __init__(s, *d): s.docs = list(d)
+    def find(s, q): return next((d for d in s.docs if q in d.text), None)
+
+
+A = D("国信证券《建材月报》", "玻纤价格企稳回升，库存下降", "https://x.com/a")
+B = D("晚到的文章", "后来的事", "https://x.com/b", pub=date(2027, 1, 1))
+AS_OF = date(2026, 6, 30)
+
+
+def test_按URL():
+    r = P.resolve("「价格回升」——https://x.com/a", C(A), as_of=AS_OF)
+    assert r.docs == [A] and r.problems == [] and not r.verbatim
+
+def test_按标题模糊匹配():
+    r = P.resolve("「玻纤价格企稳回升」——国信证券《建材月报》", C(A), as_of=AS_OF)
+    assert r.docs == [A] and r.verbatim
+
+def test_年报():
+    r = P.resolve("「收入增长」——年报", C(A), annual="全年收入增长 12%", as_of=AS_OF)
+    assert r.docs[0].text == "全年收入增长 12%"
+
+def test_逐字反查():
+    r = P.resolve("「库存下降」——某机构", C(A), as_of=AS_OF)
+    assert r.docs == [A]
+
+def test_出处不存在_附最接近标题():
+    r = P.resolve("「随便」——国信证券《建材周报》", C(A), as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处不存在：") and "建材月报" in r.problems[0]
+
+def test_晚于研究时点():
+    r = P.resolve("「后来的事」——https://x.com/b", C(B), as_of=AS_OF)
+    assert r.problems[0].startswith("出处晚于研究时点：")
+
+def test_只挂占位符_无出处无问题():
+    r = P.resolve("毛利率 [[gross_margin@2025FY]]", C(A), as_of=AS_OF)
+    assert r.docs == [] and r.problems == []
+
+def test_多处引用合并():
+    r = P.resolve("「库存下降」——https://x.com/a；「随便」——《不存在的东西》", C(A), as_of=AS_OF)
+    assert r.docs == [A] and len(r.problems) == 1
+
+
+def test_虚构标题含年报不得冒充本期年报():
+    r = P.resolve("「随便」——某机构《虚构公司2025年报点评》", C(A), annual="全年收入", as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处不存在：") and r.docs == []
+
+def test_本期年报与10K裸词仍可用():
+    for s in ("年报", "本期年报", "10-K", "公司年报"):
+        r = P.resolve(f"「收入」——{s}", C(A), annual="全年收入增长", as_of=AS_OF)
+        assert r.problems == [] and r.docs[0].title == "年报", s
+
+def test_未知URL不退回逐字反查():
+    r = P.resolve("「库存下降」——https://x.com/zzz", C(A), as_of=AS_OF)
+    assert r.docs == [] and r.problems[0].startswith("出处不存在：") and "https://x.com/zzz" in r.problems[0]

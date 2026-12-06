@@ -125,9 +125,8 @@ def validate(
 ) -> list[str]:
     """逐条核验依据，返回问题列表。空列表 = 全部可核验。
 
-    **corpus 是 EXTERNAL 的核验基准。** 三类依据现在一视同仁:
-    FACT 对账本、REPORT 对正文、EXTERNAL 对语料库 —— 引文都必须逐字
-    出自代码实际取回的东西。
+    **只有出处不存在才是代码致命项**（spec 5.7）：FACT 键不在账本、EXTERNAL 的
+    URL 对不上语料库里任何文档。REPORT / EXTERNAL 引文不逐字不再驳回。
 
     corpus 为 None 时保留旧行为（只检查格式）。这不是留后门: WACC 的
     无风险利率等少数几处，URL 由 rates.py 生成、模型碰不到，本来就无从
@@ -147,11 +146,8 @@ def validate(
                 problems.append(
                     f"依据引用的事实 {key}@{period} 在账本中不存在或该时点不可得。")
         elif b.kind is BasisKind.REPORT:
-            if norm(b.quote) not in body_norm:
-                problems.append(
-                    f"依据引用的正文片段「{b.quote[:30]}」在正文中找不到 —— "
-                    "与凭空捏造无异。"
-                    f"{_REPORT_GUIDANCE}")
+            # 逐字找不到不再驳回（spec 5.7, U12）：转述忠不忠实交给模型审核者。
+            continue
         elif b.kind is BasisKind.EXTERNAL:
             if corpus is None:
                 # 未提供语料库: 已留下 URL、原文与日期供人复核

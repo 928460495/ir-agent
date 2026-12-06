@@ -1,0 +1,445 @@
+"""三轮后仍致命的升级流程与争议记录（spec 5.4、5.5）。
+
+亲改（`judge`）→ 第二审核者（`judge2`，新提示词、不带前序对话）→ 合成。
+未解决的条目**从不删句**：保留撰写者第 3 轮的句子，加标记 `【待人工裁决：…】`，
+并写入 `争议记录_<模块>.md` 交人工。
+
+返回的 `Disputes` 是 `list[Dispute]` 的子类，另带 `record`（每个升级条目的亲改补丁、
+第二审核者的那一行、最终判定），供 `review_loop` 写进 `*_loop.json` 的 `escalation`。
+"""
+from __future__ import annotations
+
+import re
+import string
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ir_agent import review_loop as RL
+from ir_agent import review_prompts as RP
+from ir_agent import sentences as S
+from ir_agent.methodology_review import JUDGE_TRIES, Verdict
+
+MARKER = "【待人工裁决：争议记录_{module}.md#{anchor}】"
+MARKER_RE = re.compile(r"【待人工裁决：[^】]*】")
+
+UNANSWERED = "（第二审核者未作答）"
+RESOLVED, DISMISSED, STILL_FATAL = "已解决", "不成立", "仍致命"
+FINAL_RESOLVED = "已解决（采用亲改稿）"
+FINAL_DISMISSED = "不成立（保留撰写者稿，撤销致命）"
+FINAL_FATAL = "仍致命（交人工）"
+
+
+@dataclass
+class Dispute:
+    kind: str
+    item: str
+    sentences: tuple = ()
+    history: list = field(default_factory=list)
+    self_edit: str = ""
+    second: str = ""
+    anchor: str = ""
+
+
+class Disputes(list):
+    """交人工的条目；`record` 为全部升级条目的记录（含已解决、不成立的）。"""
+    record: dict
+
+    def __init__(self, items=(), record=None):
+        super().__init__(items)
+        self.record = record if record is not None else {}
+
+
+@dataclass
+class _Item:
+    kind: str
+    subject: str
+    sentences: tuple
+    new: bool
+    verdicts: list
+    code: bool                   # 全是代码核出的问题：复核者无权撤销
+
+    @property
+    def key(self) -> tuple:
+        return (self.kind, self.subject)
+
+    @property
+    def label(self) -> str:
+        return f"[{self.kind}] {self.subject}"
+
+
+def anchor_of(item: str) -> str:
+    keep = [ch for ch in item
+            if unicodedata.category(ch)[0] not in "PZC" and ch not in string.punctuation]
+    return "".join(keep) or "条目"
+
+
+def _group(fatal: list) -> list[_Item]:
+    by: dict = {}
+    for v in fatal:
+        by.setdefault((v.kind, v.subject), []).append(v)
+    out = []
+    for (k, s), vs in by.items():
+        sents = tuple(sorted({n for v in vs for n in v.sentences}))
+        out.append(_Item(k, s, sents, any(v.new for v in vs), vs,
+                         all(v.origin == "code" for v in vs)))
+    return out
+
+
+# ---------- 历史 ----------
+
+def _history(item: _Item, rounds: list) -> list[str]:
+    out = []
+    for r in rounds:
+        vs = [v for v in (list(r.review.verdicts) if r.review else []) + list(r.code)
+              if (v.kind, v.subject) == item.key]
+        sents = tuple(sorted({n for v in vs for n in v.sentences})) or item.sentences
+        split = S.split(r.draft)
+        orig = "；".join(f"S{n}：{split[n - 1].text}" for n in sents if 1 <= n <= len(split)) or "（无）"
+        judged = "；".join(v.line() for v in vs if v.origin != "code") or "（无）"
+        code_vs = [v for v in r.code if (v.kind, v.subject) == item.key
+                   or set(v.sentences) & set(sents)]
+        code = "；".join(v.line() for v in code_vs) or "（无）"
+        if r.n > 1 and (r.patches or r.rejected):
+            patch = r.raw.strip().replace("\n", " ｜ ")
+        else:
+            patch = "（全稿）" if r.n == 1 else "（无补丁）"
+        out.append(f"第{r.n}轮　涉及句：{orig}　审核：{judged}　撰写者补丁：{patch}　代码：{code}")
+    return out
+
+
+# ---------- 亲改 ----------
+
+_HEAD = re.compile(r"^\[([^\[\]]+)\]\s*(.*)$")
+
+
+def _match_header(line: str, items: list[_Item]) -> _Item | None:
+    m = _HEAD.match(line.strip().lstrip("-*• ").rstrip())
+    if not m or re.fullmatch(r"S\d+", m.group(1)):
+        return None
+    head, rest = m.group(1).strip(), m.group(2).strip().rstrip("：:").strip()
+    if rest:
+        by_len = sorted(items, key=lambda i: len(i.subject), reverse=True)
+        for it in items:                       # 先精确，再最长前缀
+            if it.kind == head and it.subject == rest:
+                return it
+        for it in by_len:
+            if it.kind == head and rest.startswith(it.subject):
+                return it
+        for it in items:
+            if rest == it.subject.split("（", 1)[0]:
+                return it
+        return None
+    return next((it for it in items if it.subject == head), None)
+
+
+def _split_groups(raw: str, items: list[_Item]) -> tuple[dict, list[str]]:
+    """{item.key: [补丁行…]}，以及无法归组的问题。"""
+    groups: dict = {}
+    order: list = []
+    cur = None
+    problems: list[str] = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        if _HEAD.match(line.strip().lstrip("-*• ")):
+            it = _match_header(line, items)
+            hm = _HEAD.match(line.strip().lstrip("-*• "))
+            if it is not None:
+                cur = it.key
+                groups.setdefault(cur, [])
+                if cur not in order:
+                    order.append(cur)
+                continue
+            if not re.fullmatch(r"S\d+", hm.group(1).strip()):
+                cur = None
+                problems.append(f"无法对应条目的分组：{line.strip()}")
+                continue
+        if cur is None:
+            problems.append(f"不属于任何条目分组的行：{line.strip()}")
+        else:
+            groups[cur].append(line.strip())
+    return {k: groups[k] for k in order}, problems
+
+
+def _self_edit_prompt(stage, draft: str, items: list[_Item]) -> str:
+    lines = []
+    for it in items:
+        sent = ("涉及句：" + ",".join(f"S{n}" for n in it.sentences)) if it.sentences else "涉及句：新增"
+        lines.append(f"- {it.label}（{sent}）")
+        lines += [f"    {v.line()}" for v in it.verdicts]
+    return (f"{RP.SELF_EDIT}\n{RP.REVIEW_NOTE}\n**当前稿（已编句号）**\n{S.numbered(draft)}\n\n"
+            f"**升级条目**\n" + "\n".join(lines) + "\n")
+
+
+def _self_edit(judge, stage, draft: str, items: list[_Item]):
+    """返回 ({key: (补丁列表, 原文)}, 组顺序, {key: 原文})。补丁不合法时重答一次。"""
+    base = _self_edit_prompt(stage, draft, items)
+    prompt = base
+    by_key = {it.key: it for it in items}
+    for attempt in range(2):
+        raw = judge(prompt)
+        groups, problems = _split_groups(S.strip_labels(raw), items)
+        valid: dict = {}
+        texts: dict = {}
+        for key, lines in groups.items():
+            text = "\n".join(lines)
+            texts[key] = text
+            patches, bad = S.parse_patches(text)
+            it = by_key[key]
+            ap = S.apply(draft, patches, named=set(it.sentences), allow_append=it.new)
+            errs = list(bad) + list(ap.rejected)
+            if not patches and not bad:
+                errs.append("没有可识别的补丁")
+            if errs:
+                problems += [f"{it.label}：{e}" for e in errs]
+            else:
+                valid[key] = patches
+        if not problems or attempt == 1:
+            return valid, texts
+        prompt = (f"{base}\n---\n**上一次的补丁不合法**：\n" + "\n".join(f"- {p}" for p in problems)
+                  + "\n请重新输出全部条目的补丁。\n")
+    return valid, texts
+
+
+# ---------- 第二审核者 ----------
+
+_SECOND = re.compile(r"^[：:]?\s*原判定\s*(不成立|成立)\s*修改稿\s*(已解决|仍致命|—+|-+)\s*(.*)$")
+
+
+def parse_second(raw: str, items: list[tuple[str, str]]) -> dict:
+    """{(类别, 条目): (原判定, 修改稿, 理由)}；没答到的条目不出现。"""
+    got: dict = {}
+    cands = sorted(items, key=lambda ks: len(ks[1]), reverse=True)
+    for line in raw.splitlines():
+        text = line.strip().lstrip("-*• ").strip()
+        for k, s in cands:
+            head = f"[{k}] {s}"
+            if not text.startswith(head):
+                continue
+            rest = text[len(head):].lstrip()
+            if rest[:1] in ("：", ":"):
+                rest = rest[1:].lstrip()
+            m = _SECOND.match(rest)
+            if m:
+                got.setdefault((k, s), (m.group(1), m.group(2), m.group(3).strip()))
+            break
+    return got
+
+
+def _second_review(judge2, stage, edited: str, items: list[_Item], histories: dict,
+                   code_lines: list[str]) -> tuple[dict, dict]:
+    expected = [it.key for it in items]
+    listing = "\n".join(f"- [{k}] {s}" for k, s in expected)
+    hist = "\n\n".join(f"**{it.label}**\n" + "\n".join(histories[it.key]) for it in items)
+    code = "\n".join(f"- {x}" for x in code_lines) or "（亲改后代码核对没有发现问题）"
+    base = (f"{RP.SECOND_REVIEW}\n{stage.materials}\n\n"
+            f"**必须逐条作答的条目**\n{listing}\n\n"
+            f"**最终稿（含亲改，已编句号）**\n{S.numbered(edited)}\n\n"
+            f"**每个升级条目的完整记录**\n{hist}\n\n"
+            f"**仍存在的代码核出问题**\n{code}\n")
+    prompt = base
+    got: dict = {}
+    lines: dict = {}
+    for _ in range(JUDGE_TRIES):
+        raw = judge2(prompt)
+        new = parse_second(raw, expected)
+        for k, v in new.items():
+            got.setdefault(k, v)
+        for line in raw.splitlines():
+            t = line.strip().lstrip("-*• ").strip()
+            for k, s in sorted(expected, key=lambda ks: len(ks[1]), reverse=True):
+                if t.startswith(f"[{k}] {s}"):
+                    if (k, s) in new:
+                        lines.setdefault((k, s), t)
+                    break
+        missing = [e for e in expected if e not in got]
+        if not missing:
+            break
+        prompt = (f"{base}\n---\n**上一次回答不完整**：以下条目没有按格式作答："
+                  + "、".join(f"[{k}] {s}" for k, s in missing)
+                  + "\n请补全后重新输出全部条目。\n")
+    return got, lines
+
+
+# ---------- 主流程 ----------
+
+def _read(stage, text: str):
+    try:
+        return stage.read(text)
+    except RL.Unreadable:
+        return None
+
+
+def _code_issues(stage, text: str) -> list:
+    view = _read(stage, text)
+    return [] if view is None else [v for v in stage.code_issues(text, view) if v.level == "致命"]
+
+
+def _map(sents, o2n: dict) -> tuple:
+    return tuple(sorted({j for n in sents for j in o2n.get(n, [])}))
+
+
+def _finish(disputes: list, record: dict) -> Disputes:
+    seen: dict = {}
+    for d in disputes:
+        base = anchor_of(d.item)
+        seen[base] = seen.get(base, 0) + 1
+        d.anchor = base if seen[base] == 1 else f"{base}-{seen[base]}"
+    return Disputes(disputes, record)
+
+
+def escalate(judge, judge2, stage, rounds: list, draft: str, fatal: list):
+    """返回 (合成后的最终稿, 交人工条目)。"""
+    items = [it for it in _group([v for v in fatal
+                                  if not (v.origin == "code" and v.subject == RL.FORMAT)])]
+    record: dict = {}
+    disputes: list = []
+    direct = [it for it in items if not it.sentences and not it.new]
+    work = [it for it in items if it.sentences or it.new]
+    for it in direct:
+        hist = _history(it, rounds)
+        record[it.label] = {"self_edit": "", "second": "", "final": FINAL_FATAL,
+                            "note": "没有句号，无法亲改与复核，直接交人工"}
+        disputes.append(Dispute(it.kind, it.subject, (), hist, "", ""))
+    if not work:
+        return draft, _finish(disputes, record)
+
+    histories = {it.key: _history(it, rounds) for it in work}
+    valid, texts = _self_edit(judge, stage, draft, work)
+    order = [it for it in work if it.key in valid]
+    all_patches = [p for it in order for p in valid[it.key]]
+    named_all = {n for it in order for n in it.sentences}
+    edited = S.apply(draft, all_patches, named=named_all,
+                     allow_append=any(it.new for it in order)).text if order else draft
+    remaining = _code_issues(stage, edited)
+    got, lines = _second_review(judge2, stage, edited, work, histories,
+                                [v.line() for v in remaining])
+    rem_keys = {(v.kind, v.subject) for v in remaining}
+
+    resolved, still, verdict_of = [], [], {}
+    for it in work:
+        first, second, _why = got.get(it.key, ("", "", ""))
+        if it.code and it.key in rem_keys:
+            res = STILL_FATAL                      # R4：复核者无权撤销
+        elif it.key not in got:
+            res = STILL_FATAL                      # R5：漏答
+        elif first == DISMISSED:
+            res = DISMISSED
+        elif second == RESOLVED and it.key in valid:
+            res = RESOLVED
+        else:
+            res = STILL_FATAL                      # 成立 + 仍致命，或没有可用的亲改稿
+        verdict_of[it.key] = res
+        (resolved if res == RESOLVED else still if res == STILL_FATAL else []).append(it)
+
+    res_patches = [p for it in resolved for p in valid[it.key]]
+    res_named = {n for it in resolved for n in it.sentences}
+    ap = S.apply(draft, res_patches, named=res_named, allow_append=any(it.new for it in resolved))
+    final = ap.text
+
+    notes: dict = {}
+    touch: dict = {}
+    for it in resolved:
+        for p in valid[it.key]:
+            if p.target is not None and p.op in ("改", "删"):
+                touch.setdefault(p.target, [])
+                if it.key not in touch[p.target]:
+                    touch[p.target].append(it.key)
+    for n, keys in sorted(touch.items()):
+        if len(keys) > 1:
+            msg = (f"S{n} 被多个已解决条目改动，取最后一组「[{keys[-1][0]}] {keys[-1][1]}」；"
+                   "覆盖了：" + "、".join(f"[{k}] {s}" for k, s in keys[:-1]))
+            for k in keys:
+                notes.setdefault(k, []).append(msg)
+
+    for it in work:
+        res = verdict_of[it.key]
+        final_txt = {RESOLVED: FINAL_RESOLVED, DISMISSED: FINAL_DISMISSED,
+                     STILL_FATAL: FINAL_FATAL}[res]
+        entry = {"self_edit": texts.get(it.key, ""), "second": lines.get(it.key, UNANSWERED),
+                 "final": final_txt}
+        if notes.get(it.key):
+            entry["note"] = "；".join(notes[it.key])
+        record[it.label] = entry
+    for it in still:
+        hist = list(histories[it.key]) + [f"注：{m}" for m in notes.get(it.key, [])]
+        disputes.append(Dispute(it.kind, it.subject, _map(it.sentences, ap.old_to_new), hist,
+                                texts.get(it.key, ""), lines.get(it.key, UNANSWERED)))
+
+    # 合成后重跑代码核对：新出现的、或回到撰写者版本后仍存在的致命项，直接交人工
+    by_item = {(d.kind, d.item): d for d in disputes}
+    new_code: dict = {}
+    for v in _code_issues(stage, final):
+        new_code.setdefault((v.kind, v.subject), []).append(v)
+    for key, vs in new_code.items():
+        sents = tuple(sorted({n for v in vs for n in v.sentences}))
+        line = "；".join(v.line() for v in vs)
+        if key in by_item:
+            d = by_item[key]
+            d.sentences = tuple(sorted(set(d.sentences) | set(sents)))
+            d.history.append(f"合成后代码核对：{line}")
+        elif (esc := next((it for it in work if it.key == key), None)) is not None:
+            # 复核判不成立，但回到撰写者版本后代码核对仍不过：沿用已有记录
+            d = Dispute(key[0], key[1], sents,
+                        list(histories[key]) + [f"合成后代码核对：{line}"],
+                        texts.get(key, ""), lines.get(key, UNANSWERED))
+            disputes.append(d)
+            record[esc.label].update({"final": FINAL_FATAL,
+                                      "note": "复核判不成立，但合成后代码核对仍不过"})
+        else:
+            d = Dispute(key[0], key[1], sents, [f"合成后代码核对：{line}"], "", "")
+            disputes.append(d)
+            record[f"[{key[0]}] {key[1]}"] = {"self_edit": "", "second": "",
+                                              "final": FINAL_FATAL, "note": "合成后新出现的代码致命项"}
+    return final, _finish(disputes, record)
+
+
+# ---------- 标记与记录 ----------
+
+def mark(draft: str, disputes: list, module: str) -> str:
+    """在每个争议句末尾加标记；没有句号的争议，标记加在全稿末尾。"""
+    sents = S.split(draft)
+    add: dict = {}
+    for d in disputes:
+        m = MARKER.format(module=module, anchor=d.anchor)
+        idx = [n for n in d.sentences if 1 <= n <= len(sents)]
+        add.setdefault(max(idx) if idx else len(sents), []).append(m)
+    if not sents:
+        return "".join(add.get(0, []))
+    return "".join(s.text + "".join(add.get(k, [])) + s.sep for k, s in enumerate(sents, 1))
+
+
+def write_record(out: Path, module: str, disputes: list) -> Path:
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"争议记录_{module}.md"
+    parts = [f"# 争议记录：{module}\n",
+             "以下条目经「撰写者三轮 → 审核者亲改 → 第二审核者复核」仍未解决，交人工裁决。"
+             "稿子里对应句子保留撰写者第 3 轮的版本，并加了标记。\n"]
+    for d in disputes:
+        sent = "、".join(f"S{n}" for n in d.sentences) or "（无句号，标记在全稿末尾）"
+        parts.append(f"## [{d.kind}] {d.item}　#{d.anchor}\n")
+        parts.append(f"- 条目与类别：[{d.kind}] {d.item}")
+        parts.append(f"- 争议句（终稿句号）：{sent}")
+        parts.append("\n### 每轮记录（涉及句原文、审核理由与建议、撰写者补丁、代码核对）\n")
+        parts += [f"- {h}" for h in d.history] or ["- （无）"]
+        parts.append("\n### 审核者亲改稿\n")
+        parts.append(d.self_edit.strip() or "（审核者未给出可用的亲改稿）")
+        parts.append("\n### 第二审核者意见\n")
+        parts.append(d.second.strip() or "（无）")
+        parts.append("")
+    parts.append("## 请选择\n")
+    parts += ["- [ ] 采用撰写者稿", "- [ ] 采用审核者亲改稿", "- [ ] 自行修改",
+              "", "处理后删掉稿子里对应的标记，修改并签名即为确认。", ""]
+    path.write_text("\n".join(parts), encoding="utf-8")
+    return path
+
+
+def unresolved(paths: list) -> list[str]:
+    out: list[str] = []
+    for p in paths:
+        p = Path(p)
+        if p.is_file():
+            out += MARKER_RE.findall(p.read_text(encoding="utf-8"))
+    return out

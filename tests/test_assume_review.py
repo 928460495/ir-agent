@@ -344,3 +344,16 @@ def test_reviewer_balance_header_names_year():
     assert "【辩论② 多空平衡点】（对应第 1 年；中性档只在这一年与平衡点对照）" in AR.facts_for_judge(a, balances=bal)
     a.anchor_y1 = (D("0.1"), D("0.2"))
     assert "【辩论② 多空平衡点】（对应第 2 年；" in AR.facts_for_judge(a, balances=bal)
+
+
+def test_补充行认句号():
+    v = AR.parse("补充：致命　问题　句：S4　建议：改", [], require_sentences=True)
+    assert v[0].sentences == (4,) and v[0].why == "问题" and v[0].suggest == "改"
+    v = AR.parse("补充：提醒　问题　句：新增", [])
+    assert v[0].new
+
+
+def test_补充致命缺句号_要求补答():
+    with pytest.raises(AR.ReviewIncomplete, match="没写句号.*第 1 条"):
+        AR.parse("补充：致命　问题　建议：改", [], require_sentences=True)
+    assert AR.parse("补充：致命　问题　建议：改", [])[0].sentences == ()

@@ -99,11 +99,11 @@ def test_合法输入没有事实():
     assert v.read_notes == [] and MV.facts(v, FactLedger(), AS_OF, corpus=_corpus()) == []
 
 
-def test_引文找不到_记进事实():
+def test_引文找不到_不再记核验不过():
     v = MV.parse(_out(stance="宽松", channels=[
         "传导: a | b | 利好 | 「央行大幅加息」",
         f"传导: c | d | 利好 | 「{Q}」"]))
-    assert any("核验不过" in x for x in MV.facts(v, FactLedger(), AS_OF, corpus=_corpus()))
+    assert not any("核验不过" in x for x in MV.facts(v, FactLedger(), AS_OF, corpus=_corpus()))
 
 
 def test_出处由代码判定():

@@ -1,0 +1,68 @@
+from ir_agent import numcheck as N
+
+
+def test_豁免_占位符年份期间句号代码章节序号():
+    t = "[[revenue@2025FY]] 2025年 2025Q3 2026-09-04 [S12] 600183 第 3 节 （1） CR5 沪深300 增长 4.3"
+    assert N.numbers(t) == ["4.3"]
+
+
+def test_千分位与全角():
+    assert N.numbers("营收 1,099 亿，毛利率 ４８.７９%") == ["1099", "48.79"]
+
+
+def test_互认_中文整数与万亿后缀():
+    assert N.has_number("预计规模达十二万亿元", "12")
+    assert N.has_number("产能两千吨", "2000")
+    assert N.has_number("一千二百家门店", "1200")
+    assert N.has_number("第五轮", "5")
+    assert not N.has_number("十二万亿", "13")
+
+
+def test_找不到的数字():
+    out = N.check("出货 78 万台", ["出货约 77 万台"], sentence_id=3)
+    assert [(i.sentence_id, i.text, i.kind) for i in out] == [(3, "78", "数字找不到")]
+
+
+def test_算式_通过_百分数取v或100v():
+    src = ["今年 15 亿，去年 12 亿"]
+    assert N.check("增长 25%（算式：15 ÷ 12 − 1）", src) == []
+    assert N.check("增长 0.25（算式：15/12-1）", src) == []
+
+
+def test_算式_末位容差():
+    src = ["收入 10 亿，成本 3 亿"]
+    assert N.check("占比 33.3%（算式：10 ÷ 3）", src)[0].kind == "算式不等"
+    assert N.check("比值 3.33（算式：10 ÷ 3）", src) == []
+    assert N.check("比值 3.3（算式：10 ÷ 3）", src) == []
+    assert N.check("比值 3.4（算式：10 ÷ 3）", src)[0].kind == "算式不等"
+
+
+def test_算式_操作数找不到_与无法解析():
+    assert N.check("增长 25%（算式：15 ÷ 13 − 1）", ["15 与 12"])[0].kind == "算式操作数找不到"
+    assert N.check("增长 25%（算式：15 ÷ ）", ["15"])[0].kind == "算式无法解析"
+
+
+def test_算式结果不再作为普通数字报找不到():
+    assert [i.text for i in N.check("增长 25%（算式：15 ÷ 12 − 1）", ["15 12"])] == []
+
+
+def test_算式支持全角括号与嵌套():
+    assert N.check("合计 3（算式：(1.5 + 1.5) × 1）", ["1.5"]) == []
+
+
+def test_算式_除零与危险写法都归无法解析():
+    assert N.check("比值 1（算式：5 ÷ 0）", ["5"])[0].kind == "算式无法解析"
+    assert N.check("比值 4（算式：2 ** 2）", ["2"])[0].kind == "算式无法解析"
+    assert N.check("比值 4（算式：__import__('os')）", ["2"])[0].kind == "算式无法解析"
+
+
+def test_算式_负结果按绝对值比对():
+    src = ["今年 9 亿，去年 10 亿"]
+    assert N.check("下降 10%（算式：9 ÷ 10 − 1）", src) == []
+    assert N.check("下降 12%（算式：9 ÷ 10 − 1）", src)[0].kind == "算式不等"
+
+
+def test_算式_破折号当减号():
+    src = ["今年 9 亿，去年 10 亿"]
+    assert N.check("下降 10%（算式：9 ÷ 10 – 1）", src) == []
+    assert N.check("下降 10%（算式：9 ÷ 10 — 1）", src) == []

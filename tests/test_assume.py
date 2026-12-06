@@ -104,12 +104,12 @@ def test_缺依据记进读数事实():
     assert re.search("缺少可核验的依据", _notes(a)), _notes(a)
 
 
-def test_依据查无此句记进事实():
+def test_依据查无此句不再记核验不过():
     a = assume.parse("\n".join([
         _line("营收增速", 1, q="行业景气全面回升"),
         _line("毛利率", 1, "12%", "14%", "16%")]), 1)
     facts = _ok(a, 1)
-    assert re.search("核验不过", facts.text()), facts.text()
+    assert not re.search("核验不过", facts.text()), facts.text()
 
 
 # ── 解析容错（与四个定性模块同一套） ─────────────────────────
@@ -1476,7 +1476,7 @@ def test_引用不存在的发现会掉回正文核验并被标注():
     assume.check(a, 1, ledger=FactLedger(), body=body, as_of=AS_OF, decomps=[d])
     assert a.rows[0].bases[0].kind.value == "report", \
         "没有匹配到 Finding.claim，必须走回正文引用这条老路径，不能被意外放行成别的 kind"
-    assert a.rows[0].basis_unverified, "正文里确实没有这句话，应当被标注为未核验"
+    assert not a.rows[0].basis_unverified, "spec 5.7：逐字找不到不再标注，交模型审核者"
 
 
 def test_引用年报摘录片段代码自动补上年报出处():
@@ -1586,7 +1586,7 @@ def test_年报摘录引文对不上原文片段时掉回正文核验并被标�
     assume.check(a, 1, ledger=FactLedger(), body=body, as_of=AS_OF, decomps=[d])
     assert a.rows[0].bases[0].kind.value == "report", \
         "跟年报摘录对不上，必须掉回正文引用这条老路径，不能被误判成 EXTERNAL"
-    assert a.rows[0].basis_unverified, "跟正文也对不上，应当被标注为未核验"
+    assert not a.rows[0].basis_unverified, "spec 5.7：逐字找不到不再标注"
 
 
 def test_年报摘录含嵌套弯引号仍可核验依据_600584实测复现():
@@ -1822,7 +1822,7 @@ def test_同行真实引文优先于同上字样():
     assume.check(a, 2, ledger=FactLedger(), body="公司持续推进降本增效。",
                 as_of=AS_OF, decomps=[d])
     assert a.rows[1].bases[0].kind.value == "report"
-    assert a.rows[1].basis_unverified, "正文里没有这句话，应当被标注为未核验"
+    assert not a.rows[1].basis_unverified, "spec 5.7：逐字找不到不再标注"
     assert not a.rows[0].basis_unverified, "第一行走的是无数据估计出口，不该被牵连标注"
 
 
@@ -1876,23 +1876,19 @@ def test_因子模式引文核验不过被标注而非驳回_600584实测复现(
                 as_of=AS_OF, decomps=[rev], base_margin=D("0.1415"))
 
     row = a.rows[0]
-    assert row.basis_unverified, "引文核验不过应当标注在 Row 上，不能悄悄放行"
-    assert "修复但未完全追平" in row.basis_unverified or \
-        "在正文中找不到" in row.basis_unverified
+    assert not row.basis_unverified, "spec 5.7：逐字找不到不再由代码标注"
     # 原始引文本身不能被抹掉——人要看到具体写的是什么才能判断这段
     # 转述靠不靠谱，不是只留一个"未核验"的标签。
     assert row.bases and row.bases[0].quote == "修复但未完全追平"
 
     a.code = "600584"
     txt = a.describe()
-    assert "依据未能逐字核验" in txt, "待核实清单上必须显著标出，与核验通过的行一眼可分"
-    assert "修复但未完全追平" in txt, "原始引文仍要留在清单上，不能只剩标签"
-    # 底部要单独汇总一段：哪些因子的哪些年份依据是软的——遗漏必须可见。
-    assert "⚠ **以下因子的依据未能逐字核验**" in txt
-    assert "产能规模第1年" in txt
+    assert "依据未能逐字核验" not in txt
+    assert "修复但未完全追平" in txt, "原始引文仍要留在清单上"
+    assert "⚠ **以下因子的依据未能逐字核验**" not in txt
 
 
-def test_两标量模式对同款引文场景仍记进事实_回归锁():
+def test_两标量模式对同款引文场景同样不再记核验不过():
     """回归锁：同一个真实失败场景（引文「修复但未完全追平」，正文里
     没有这句话）放到两标量降级模式下，必须仍然驳回——这次放宽只针对
     因子行，两标量模式引的是正文，正文本来就覆盖增速/毛利率两项，
@@ -1908,7 +1904,7 @@ def test_两标量模式对同款引文场景仍记进事实_回归锁():
                   bull=D("0.16"), note="理由", bases=[assume.Basis.report(Q)]),
     ]
     facts = assume.check(a, 1, ledger=FactLedger(), body=BODY, as_of=AS_OF)
-    assert re.search("核验不过", facts.text()), facts.text()
+    assert not re.search("核验不过", facts.text()), facts.text()
 
 
 def test_两标量模式一条依据都没给仍记进事实_全局闸门不能被顺手拆掉():

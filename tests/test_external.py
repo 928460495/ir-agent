@@ -47,7 +47,7 @@ def test_引文必须出自实际抓回的文档():
     c = Corpus(as_of=AS_OF)
     c.add(_doc())
     assert c.verify("终端库存得到有效去化") == ""
-    assert "找不到" in c.verify("行业景气度显著回升")
+    assert c.verify("行业景气度显著回升") == ""   # 不逐字不再驳回（spec 5.7）
 
 
 def test_忽略空白差异():
@@ -56,16 +56,16 @@ def test_忽略空白差异():
     assert c.verify("终端库存 得到\n有效去化") == ""
 
 
-def test_归因到错误的文档也要拦():
-    """引文确实存在、却挂在另一篇名下 —— 读者顺 URL 去查会查不到。"""
+def test_URL不对应任何文档是出处不存在():
+    """URL 不对应已取回的文档 —— 代码致命（spec 5.7）；URL 对得上但引文不逐字不驳回。"""
     c = Corpus(as_of=AS_OF)
     c.add(_doc())
     p = c.verify("终端库存得到有效去化", url="https://example.com/other")
-    assert "归因错误" in p
+    assert p.startswith("出处不存在：")
 
 
-def test_空语料库一律不通过():
-    assert "找不到" in Corpus(as_of=AS_OF).verify("任何一句话")
+def test_空语料库不驳回无URL的引文():
+    assert Corpus(as_of=AS_OF).verify("任何一句话") == ""
 
 
 # ── MEDIA 级来源：警告，不拒绝 ───────────────────────────────
@@ -253,6 +253,41 @@ def test_外部依据现在对语料库核验():
     ok = [Basis.external(url, "终端库存得到有效去化", AS_OF)]
     bad = [Basis.external(url, "行业景气度显著回升", AS_OF)]
     assert validate(ok, FactLedger(), "", AS_OF, corpus=c) == []
-    assert validate(bad, FactLedger(), "", AS_OF, corpus=c)
+    assert validate(bad, FactLedger(), "", AS_OF, corpus=c) == []   # 不逐字不驳回
+    badurl = [Basis.external("https://nowhere.example/z", "终端库存得到有效去化", AS_OF)]
+    assert validate(badurl, FactLedger(), "", AS_OF, corpus=c)       # 出处不存在才致命
     # 不传语料库时保留旧行为（URL 由代码生成、模型碰不到的少数几处）
     assert validate(bad, FactLedger(), "", AS_OF) == []
+
+
+# ── Fix round 1：URL 对得上但引文不逐字 / MEDIA 计数记在哪篇 ─────
+
+def _mdoc(text):
+    return Document(doc_id="M1", url="https://m.example.com/x", title="媒体稿",
+                    publisher="某媒体", tier=Tier.MEDIA, published=date(2026, 8, 21),
+                    retrieved=AS_OF, text=text)
+
+
+def test_URL对得上但引文不在该文档_不驳回():
+    c = Corpus(as_of=AS_OF)
+    c.add(_doc())
+    assert c.verify("文档里没有的话", url="https://data.eastmoney.com/report/info/A1.html") == ""
+    assert c.media_cited == []
+
+
+def test_URL文档不含引文_即便别的MEDIA文档含有_也不计MEDIA():
+    c = Corpus(as_of=AS_OF)
+    c.add(_doc())
+    c.add(_mdoc("另一篇独有的句子"))
+    assert c.verify("另一篇独有的句子", url="https://data.eastmoney.com/report/info/A1.html") == ""
+    assert c.media_cited == []
+
+
+def test_MEDIA计数记在URL对应文档_而非find先命中的文档():
+    c = Corpus(as_of=AS_OF)
+    off = _doc(tier=Tier.OFFICIAL, text="共同的一句话在此")
+    c.add(off)
+    c.add(_mdoc("共同的一句话在此"))
+    assert c.verify("共同的一句话在此", url="https://m.example.com/x") == ""
+    assert len(c.media_cited) == 1
+    assert c._media_cited_seen == {("M1", "共同的一句话在此")}
