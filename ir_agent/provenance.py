@@ -5,6 +5,8 @@
 编号先解析、按编号表精确查（括号与冒号宽松，编号本体精确；多抄少抄一位时唯一前缀可认）。
 句中没被编号覆盖的部分走旧写法 `「原文」——<出处>`；解析顺序：URL → 《标题》 → 「年报」/「10-K」→
 逐字反查 → 出处不存在。旧写法解析不出、而本库有编号表时，致命文字附「出处须写资料编号」与最接近的编号。
+〔〕里写法放宽（终审 I2）：〔D:a、D:b〕逐个核、〔D:a，第3页〕注记忽略、〔年报：章节〕〔年报-章节〕[年报·章节]、
+小写〔d:…〕；〔D:…〕形状却解析不出编号本体的判出处不存在（附「出处须写资料编号」），不静默放过。
 `problems` 只会出现 `出处不存在：`、`出处晚于研究时点：` 两种前缀，二者都是代码致命项。
 """
 from __future__ import annotations
@@ -27,19 +29,32 @@ _PARAPHRASE = re.compile(r"转述|综合自|综合(?:以下|上述)?(?:资料|�
 _ANNUAL = re.compile(r"(?:本期|公司)?(?:年报|10-?K)", re.I)
 
 # 资料编号。括号 〔〕【】[]()（） 与冒号 :： 宽松（Review Focus 1），编号本体精确；
-# 年报/10-K 章节只认 〔〕【】（章节名本身可带全角括号，如「所处行业情况（管理层自述）」）。
-# D 编号：D 必须大写、本体只认 ASCII（不要求十六进制：美股 doc_id 有 TSLA_2025Q1、
-# 0001318605-25-000012 这类）—— 否则「（D：同比口径）」「（d:不含汇兑影响）」都成了不存在的编号、
-# 判代码致命。[] () 两种写法前面不能紧挨 ASCII 字母数字或 /，免得把 URL 里的 (D:x) 当编号。
-_SEP = r"\s*[·・•‧]\s*"
+# 年报/10-K 章节只认 〔〕【】[]（章节名本身可带全角括号，如「所处行业情况（管理层自述）」），
+# 章节分隔除 · 外也认 ：:-（终审 I2）。
+# D 编号：本体只认 ASCII（不要求十六进制：美股 doc_id 有 TSLA_2025Q1、0001318605-25-000012 这类）
+# —— 否则「（D：同比口径）」「（d:不含汇兑影响）」都成了不存在的编号、判代码致命。
+# [] () 两种写法前面不能紧挨 ASCII 字母数字或 /，免得把 URL 里的 (D:x) 当编号；D 必须大写。
+# 〔〕 是编号专用括号，写法放宽（终审 I2）：小写 d 按 D 解析；一个括号里可写多个编号
+# （〔D:a、D:b〕〔D:a；D:b〕），编号后可带注记（〔D:a，第3页〕〔D:a 国信转述〕）—— 逐个编号核对、
+# 注记忽略；〔年报…〕〔10-K…〕开头的一律按章节编号核。〔D:…〕里解析不出编号本体的（〔D：国信证券〕）
+# 不在 ID_RE 里，由 `_MALFORMED` 判出处不存在 —— 不静默放过。
+_SEP = r"\s*[·・•‧：:\-]\s*"
 _ANN_TAG = r"年报|10-?[Kk]"
-_DID = r"D\s*[:：]\s*([0-9A-Za-z][0-9A-Za-z_.\-/+=]*)"
+_DBODY = r"[0-9A-Za-z][0-9A-Za-z_.\-/+=]*"
+_DID = rf"D\s*[:：]\s*({_DBODY})"
 _NOT_IN_WORD = r"(?<![0-9A-Za-z_/])"
 ID_RE = re.compile(
-    rf"〔\s*(?:{_DID}|({_ANN_TAG})(?:{_SEP}([^〔〕\n]+?))?)\s*〕"
-    rf"|【\s*(?:{_DID}|({_ANN_TAG})(?:{_SEP}([^【】\n]+?))?)\s*】"
-    rf"|{_NOT_IN_WORD}\[\s*{_DID}\s*\]"
+    rf"〔\s*(?:[Dd]\s*[:：]\s*[0-9A-Za-z]|{_ANN_TAG})[^〔〕\n]*〕"
+    rf"|【\s*(?:{_DID}|(?:{_ANN_TAG})(?:{_SEP}[^【】\n]+?)?)\s*】"
+    rf"|{_NOT_IN_WORD}\[\s*(?:{_DID}|(?:{_ANN_TAG}){_SEP}[^\[\]\n]+?)\s*\]"
     rf"|{_NOT_IN_WORD}[(（]\s*{_DID}\s*[)）]")
+# 〔D:…〕〔年报…〕形状、却不是 ID_RE 认得的编号（D: 后不是 ASCII 编号本体）
+_MALFORMED = re.compile(rf"〔\s*(?:[Dd]\s*[:：]|{_ANN_TAG})[^〔〕\n]*〕")
+# 括号内部：一个个编号，之间以 、，,；; 或空白隔开；其后剩下的是注记
+_IT_D = re.compile(rf"[Dd]\s*[:：]\s*({_DBODY})")
+_IT_A = re.compile(rf"({_ANN_TAG})")
+_IT_GAP = re.compile(r"\s*[、，,；;]\s*|\s+")
+_IT_SEC_END = re.compile(r"[、，,；;]")
 _RUN_GAP = re.compile(r"[\s、，,]*")                       # 一串编号之间允许的间隔
 # 编号紧跟的引文：引文与编号之间只许空白，或「——一个出处短语」（旧写法后补了编号，如
 # 「…」——电器杂志《…》〔D:…〕：编号认领该引文，旧写法不再重复解析该标题）。
@@ -49,19 +64,76 @@ _QUOTE_TAIL = re.compile(r"「([^「」]+)」\s*(?:(?:——|—|--)[^「」。�
 # 编号在引文之前（据〔D:…〕，「…」）：中间只许 据/见/，/：/空白
 _QUOTE_HEAD = re.compile(r"[\s据见，,：:]*「([^「」]+)」")
 _QUOTE_OWNED = re.compile(r"\s*(?:——|—|--|〔|【|\[|\(|（)")   # 引文后自带出处：前置编号不抢
-_PARA_TAIL = re.compile(r"转述[\s：:]*$")                   # 编号紧跟的「转述」
 _PREFIX_MIN = 5          # D: 编号少于 5 位不做前缀匹配（Review Focus 2）
 _SEC_PREFIX_MIN = 4      # 章节名少于 4 字不做前缀匹配
 _NEAR_LCP = 3            # 无引文可依时，与输入公共前缀不足 3 位的编号不作「最接近」
+_BARE_ANY = re.compile(r"「[^「」]*」")      # 找畸形编号前抹掉引文：引文里的〔D：…〕是原文
 
 
-def _id_parts(m: re.Match) -> tuple[str, str, str]:
-    """(种类 "D"/"A", 编号本体或章节名, 年报标签)。`〔年报〕` 的章节名为空串。"""
-    g = m.groups()
-    d = g[0] or g[3] or g[6] or g[7]
-    if d:
-        return "D", d, ""
-    return "A", (g[2] or g[5] or "").strip(), g[1] or g[4]
+def _blank(m: re.Match) -> str:
+    return " " * len(m.group(0))            # 同长度抹掉，位置不变
+
+
+@dataclass(frozen=True)
+class _Item:
+    kind: str        # "D" / "A"
+    key: str         # 编号本体或章节名（`〔年报〕` 为空串）
+    raw: str         # 报问题时引用的写法（一个括号一个编号时是整个括号）
+    text: str = ""   # 括号里该编号自己的写法（如 D:ffffff、年报·X）
+
+
+_SEP_RE = re.compile(_SEP)
+_GAP_SEC = re.compile(r"\s*[、，,；;]")
+
+
+def _section_like(inner: str, at: int) -> bool:
+    """括号里第二个起的「年报」须像章节编号（其后是章节分隔、分隔符或括号结尾）才算编号，
+    免得把「〔D:a，年报口径〕」的注记当成章节。"""
+    rest = inner[at:]
+    return not rest.strip() or bool(_SEP_RE.match(rest) or _GAP_SEC.match(rest))
+
+
+def _item_at(inner: str, pos: int, first: bool):
+    """括号内文 pos 处的一个编号 → (种类, 本体或章节名, 结束位置)；不是编号 → None。"""
+    md = _IT_D.match(inner, pos)
+    if md:
+        return "D", md.group(1), md.end()
+    ma = _IT_A.match(inner, pos)
+    if not ma or not (first or _section_like(inner, ma.end())):
+        return None
+    sep = _SEP_RE.match(inner, ma.end())
+    at = sep.end() if sep else ma.end()
+    stop = _IT_SEC_END.search(inner, at)
+    name = inner[at:stop.start() if stop else len(inner)].strip()
+    if not name:
+        return "A", "", ma.end()
+    return "A", name, stop.start() if stop else len(inner.rstrip())
+
+
+def _items(token: str) -> tuple[list[_Item], str]:
+    """一个编号括号 → (括号里的编号, 注记)。注记连同前面的分隔原样返回（渲染时保留）；
+    解析不出编号 → ([], 内文)。"""
+    token = token.strip()
+    inner = token[1:-1]
+    found: list[tuple[str, str, int, int]] = []
+    pos = len(inner) - len(inner.lstrip())
+    while True:
+        hit = _item_at(inner, pos, not found)
+        if hit is None:
+            break
+        found.append((hit[0], hit[1], pos, hit[2]))
+        gap = _IT_GAP.match(inner, hit[2])
+        if gap is None or _item_at(inner, gap.end(), False) is None:
+            break
+        pos = gap.end()
+    if not found:
+        return [], inner
+    tail = inner[found[-1][3]:].rstrip()
+    if len(found) == 1:
+        k, key, a, b = found[0]
+        return [_Item(k, key, token, inner[a:b].strip())], tail
+    return [_Item(k, key, f"{token}中的〔{inner[a:b].strip()}〕", inner[a:b].strip())
+            for k, key, a, b in found], tail
 
 
 def _sec_norm(name: str) -> str:
@@ -265,6 +337,8 @@ def _no_cite(sentence: str, corpus, as_of: date, out: Resolved, ids=None) -> lis
                         or _qr._nearest(t, corpus))
                 out.problems.append(_missing(f"《{t}》", ids, near))
                 continue
+            if any(d is doc for d in out.docs):
+                continue           # 同一转述里编号已解析到这篇（终审 I4：编号后又写了标题）
             out.docs.append(doc)
             pub = getattr(doc, "published", None)
             if pub is not None and pub > as_of:
@@ -312,10 +386,9 @@ def _legacy(sentence: str, corpus, annual: str, as_of: date, out: Resolved, ids)
     return flags
 
 
-def _resolve_id(m: re.Match, ids: _Ids, as_of: date, quote: str = ""):
+def _resolve_id(it: _Item, ids: _Ids, as_of: date, quote: str = ""):
     """一个编号 → (文档或 None, 问题或 None)。`quote` 是该编号认领的引文（找最接近用）。"""
-    kind, key, _tag = _id_parts(m)
-    raw = m.group(0).strip()
+    kind, key, raw = it.kind, it.key, it.raw
     if kind == "D":
         doc = ids.doc(key)
         if doc is None:
@@ -333,6 +406,29 @@ def _resolve_id(m: re.Match, ids: _Ids, as_of: date, quote: str = ""):
         near = ids.near_section(key, floor=_qr._NEAR - 1e-9, quote=quote)
         return None, f"出处不存在：{raw}" + (f"（最接近：{near}）" if near else "")
     return _annual_doc(hit[0], hit[1], ids.tag), None
+
+
+def _resolve_token(m: re.Match, ids: _Ids, as_of: date, quote: str = "") -> list:
+    """一个编号括号 → [(文档或 None, 问题或 None)]，括号里每个编号一项。"""
+    items, _tail = _items(m.group(0))
+    if not items:                       # ID_RE 认得的形状都至少有一个编号；保险起见不静默
+        return [(None, _malformed(m.group(0).strip(), ids, quote))]
+    return [_resolve_id(it, ids, as_of, quote) for it in items]
+
+
+def _malformed(raw: str, ids: _Ids, quote: str = "") -> str:
+    """〔D:…〕形状却解析不出编号本体：同旧写法的「出处不存在」，提示照抄编号。"""
+    near = ""
+    find = getattr(ids.corpus, "find", None)
+    doc = find(quote) if (quote and find) else None
+    if doc is not None:
+        k = ids.ref_of(doc)
+        near = f"〔{k}〕" if k else ""
+    if not near:
+        near = ids.near_for_legacy(raw[1:-1], "")
+    ex = ids.example(near)
+    return (f"出处不存在：{raw}——出处须写资料编号" + (f"（如{ex}）" if ex else "")
+            + (f"，最接近：{near}" if near else ""))
 
 
 def _by_ids(s: str, ids: _Ids, as_of: date, out: Resolved, flags: list[bool]) -> str:
@@ -356,7 +452,7 @@ def _by_ids(s: str, ids: _Ids, as_of: date, out: Resolved, flags: list[bool]) ->
                 span = (start, q.end())
             else:
                 q = None
-        got = [_resolve_id(m, ids, as_of, q.group(1) if q else "") for m in run]
+        got = [g for m in run for g in _resolve_token(m, ids, as_of, q.group(1) if q else "")]
         for doc, prob in got:
             if doc is not None:
                 out.docs.append(doc)
@@ -369,8 +465,8 @@ def _by_ids(s: str, ids: _Ids, as_of: date, out: Resolved, flags: list[bool]) ->
                 for doc, prob in got))
             cuts.append(span)
         else:
-            p = _PARA_TAIL.search(s, 0, start)
-            cuts.append((p.start() if p else start, end))
+            # 只剪编号、留下「转述」：同一转述里另写的《标题》仍由旧写法核（终审 I4）
+            cuts.append((start, end))
             flags.append(False)        # 转述或单独的编号：没有可逐字核的引文
     rest, pos = [], 0
     for a, b in sorted(cuts):
@@ -389,11 +485,20 @@ def resolve(sentence: str, corpus, *, annual: str = "", as_of: date,
     ids = _Ids(corpus, annual, sections, annual_tag)
     out = Resolved()
     flags: list[bool] = []
+    for m in _MALFORMED.finditer(_BARE_ANY.sub(_blank, s)):   # 解析不出编号的〔D:…〕：不静默（终审 I2）
+        if not ID_RE.fullmatch(m.group(0)):
+            q = _QUOTE_TAIL.search(s, 0, m.start())
+            out.problems.append(_malformed(m.group(0), ids, q.group(1) if q else ""))
     if ID_RE.search(s):
         s = _by_ids(s, ids, as_of, out, flags)
     flags += _legacy(s, corpus, annual, as_of, out, ids if ids.active else None)
     out.verbatim = bool(flags) and all(flags)
     return out
+
+
+def strip_ids(text: str, repl: str = " ") -> str:
+    """去掉资料编号（含括号里的注记）与〔D:…〕形状的畸形编号 —— 核描述字段数字用。"""
+    return _MALFORMED.sub(repl, ID_RE.sub(repl, text or ""))
 
 
 def section_texts(secs) -> dict[str, str]:
@@ -414,24 +519,32 @@ def render_ids(text: str, corpus, sections_pages: dict[str, int] | None = None,
     没给 `sections_pages` 时年报章节编号按写的名称渲染（无页码）。"""
     ids = _Ids(corpus, "", dict.fromkeys(sections_pages or {}, ""), annual_tag)
 
-    def sub(m: re.Match) -> str:
-        kind, key, _tag = _id_parts(m)
-        if kind == "D":
-            doc = ids.doc(key)
+    def one(it: _Item) -> str | None:
+        if it.kind == "D":
+            doc = ids.doc(it.key)
             if doc is None:
-                return m.group(0)
+                return None
             pub = getattr(doc, "published", None)
             return (f"{getattr(doc, 'publisher', '') or ''}《{getattr(doc, 'title', '')}》"
                     + (f"（{pub}）" if pub else ""))
-        if not key:
+        if not it.key:
             return annual_tag
         if sections_pages is None:
-            return f"{annual_tag}·{key}"
-        hit = ids.section(key)
+            return f"{annual_tag}·{it.key}"
+        hit = ids.section(it.key)
         if hit is None:
-            return m.group(0)
+            return None
         page = sections_pages.get(hit[0])
         return f"{annual_tag}·{hit[0]}" + (f"（原文第 {page} 页）" if page else "")
+
+    def sub(m: re.Match) -> str:
+        items, tail = _items(m.group(0))
+        shown = [one(it) for it in items]
+        if not shown or all(x is None for x in shown):
+            return m.group(0)
+        # 一个括号里多个编号：认得的渲染、认不出的单独留原写法；注记照留
+        parts = [x if x is not None else f"〔{it.text}〕" for x, it in zip(shown, items)]
+        return "、".join(parts) + tail
 
     return ID_RE.sub(sub, text or "")
 

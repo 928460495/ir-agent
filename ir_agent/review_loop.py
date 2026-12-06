@@ -180,7 +180,10 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
                 fatal_named = any(v.sentences or v.new for v in prev_fatal)
                 if not fatal_named:          # 整稿重写/格式重试只看致命项
                     if prev_fatal and all(v.subject == FORMAT for v in prev_fatal):
-                        named, append = set(prev_named), prev_append   # 只是格式不对：重来一次
+                        # 只是格式不对：重来一次 —— 上上轮点名的句子仍可改，上一轮提醒/待采集
+                        # 点名的句子也可改（不能被覆盖掉）
+                        named |= set(prev_named)
+                        append = append or prev_append
                     else:
                         full = True      # 致命项都没有句号：整稿重写
             if n == 1 and not seeded:

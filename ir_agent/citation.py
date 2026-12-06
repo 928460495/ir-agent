@@ -248,9 +248,14 @@ def audit_prose(fields: dict[str, str]) -> list[str]:
     拦在这里的好处是: 此刻仍在**产出该字段的那个模块**的重试循环里，
     模型改得动 —— 只要把那句话改成不带具体数字的说法即可。
     """
+    from ir_agent import provenance     # 惰性：provenance → qual_review 链不在导入期成环
+
     bad = []
     for name, text in fields.items():
-        for n in audit_bare_numbers(text or ""):
+        # 描述字段可挂资料编号：〔D:1df511〕里的 1、511 不是账本外数字（终审 I3）。
+        # 只在这里剥 —— `audit_bare_numbers` 管研报正文，误抄进正文的编号仍要被拦下。
+        t = provenance.strip_ids(text or "")
+        for n in audit_bare_numbers(t):
             bad.append(f"{name}「{n}」")
     return bad
 

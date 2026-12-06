@@ -876,3 +876,23 @@ class TestSourceIds:
         run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat, ledger=led,
                    as_of=date(2026, 6, 1), units={"销量": "变化率"})
         assert "〔年报〕" in c.seen[0] and "〔10-K〕" not in c.seen[0]
+
+    # 终审 I4：有效编号不得清掉依据里其他部分的问题
+    def test_坏占位符加有效编号_占位符问题仍标注(self):
+        got = self._ann("多方｜价格｜建滔提价｜[[bad key]]〔D:7b21c9〕")
+        assert "占位符不合法" in got[0].unverified
+
+    def test_转述编号加编造标题_仍标出处不存在(self):
+        got = self._ann("多方｜价格｜建滔提价｜转述〔D:7b21c9〕《不存在的刊物》")
+        assert "出处不存在：" in got[0].unverified
+
+    def test_坏占位符加有效编号_重复annotate不叠加(self):
+        from ir_agent.attribution import Evidence as Ev
+        from ir_agent.ledger import FactLedger
+        from ir_agent.stance import annotate
+        cp = self._cp()
+        evs = parse_evidence("多方｜价格｜建滔提价｜[[bad key]]〔D:ffffff〕", corpus=cp)
+        kw = dict(ledger=FactLedger(), as_of=self.AS_OF, corpus=cp, evidence=Ev(annual="", corpus=cp))
+        once = annotate(evs, **kw)
+        assert "占位符不合法" in once[0].unverified and "出处不存在：〔D:ffffff〕" in once[0].unverified
+        assert annotate(once, **kw)[0].unverified == once[0].unverified

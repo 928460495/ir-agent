@@ -146,8 +146,10 @@ def parse_evidence(raw: str, *, corpus=None,
             doc = _cited_doc(basis_raw, corpus)
             if ID_RE.search(basis_raw or ""):
                 # `转述〔D:…〕〔D:…〕`（spec 2026-12-06）：编号存在与否、是否晚于研究时点、论点数字，
-                # 都交 `annotate` 按编号核（那里有 as_of 与年报章节）
-                note, src = "", ""
+                # 都交 `annotate` 按编号核（那里有 as_of 与年报章节）。编号只顶替「缺少可核验的依据」：
+                # 依据里别处的问题（坏占位符 `[[bad key]]〔D:…〕`）照标，不被有效编号清掉（终审 I4）
+                note = "" if prob.startswith("缺少可核验的依据") else prob
+                src = ""
             elif doc is not None:
                 # spec 5.7（U12）：转述一篇确实存在的文档不再因「没给逐字原文」而标注；
                 # 出处是否晚于研究时点、数字找不找得到，留给 `annotate`（那里才有 as_of）
@@ -398,7 +400,7 @@ def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
 
     for e in evs:
         if not e.bases:
-            if not e.unverified and provenance.ID_RE.search(e.basis_raw or ""):
+            if provenance.ID_RE.search(e.basis_raw or ""):     # 解析时的标注由 _annotate_ids 并入
                 out.append(_annotate_ids(e, _resolve(e.basis_raw), ledger=ledger, as_of=as_of))
                 continue
             out.append(_annotate_titled(e, corpus=corp, ledger=ledger, as_of=as_of))
@@ -464,6 +466,9 @@ def _annotate_ids(e: Evidence, r, *, ledger, as_of) -> Evidence:
     probs = list(r.problems)
     if not probs and as_of is not None:
         probs = _num_problems(e.claim, [getattr(d, "text", "") or "" for d in r.docs], ledger, as_of)
+    # 解析时已标的问题（坏占位符等）在前，编号核出的问题在后；再跑一遍不叠加（终审 I4）
+    pre = [x for x in (e.unverified or "").split("；") if x]
+    probs = pre + [p for p in probs if p not in pre]
     src = _doc_cite(r.docs[0]) if r.docs else ""
     return replace(e, source=src, verbatim=False, unverified="；".join(probs)[:300] if probs else "")
 

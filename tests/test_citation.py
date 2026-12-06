@@ -496,3 +496,19 @@ class TestShareDoubts:
         from ir_agent import qual_review as Q
         from ir_agent.analyst import PLACEHOLDER_RULES
         assert "占比" in PLACEHOLDER_RULES and "占比" in Q.BASIS_RULES
+
+
+# ── 终审 I3：描述字段里资料编号的数字不是账本外数字 ──────────────
+
+def test_audit_prose_编号里的数字不算账本外():
+    from ir_agent.citation import audit_prose
+    for t in ("渠道改革推进〔D:1df511〕", "份额领先〔D:1df511，第3页〕", "创新〔10-K·核心竞争力分析〕",
+              "转述〔D:1df511、D:2ab733〕", "竞争〔年报：核心竞争力分析〕"):
+        assert audit_prose({"传导": t}) == [], t
+    assert audit_prose({"传导": "份额 35%〔D:1df511〕"}) == ["传导「35%」"]
+
+
+def test_audit_bare_numbers_正文里的编号仍会被报():
+    """正文不该出现编号：误抄进正文的编号仍要被裸数字审计拦下。"""
+    from ir_agent.citation import audit_bare_numbers
+    assert audit_bare_numbers("份额领先〔D:1df511〕")

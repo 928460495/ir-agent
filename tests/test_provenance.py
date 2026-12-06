@@ -334,3 +334,85 @@ def test_后面分句的编号不抢带旧写法出处的引文():
     r = P.resolve("「格力空调市占率保持行业第一」——电器杂志《不存在的刊》，同时营收增长〔D:7b21c9〕",
                   _corpus(G, H), as_of=AS_OF)
     assert H in r.docs and G in r.docs and not r.verbatim
+
+
+# ── 终审 I2：畸形编号不再静默放过 ─────────────────────────────
+
+QG = "「格力空调市占率保持行业第一」"
+
+
+def test_一个括号里多个编号_逐个核对():
+    for s in ("转述〔D:0e344a、D:7b21c9〕", "转述〔D:0e344a；D:7b21c9〕", "转述〔D:0e344a, D:7b21c9〕"):
+        r = P.resolve(s, _corpus(G, H), as_of=AS_OF)
+        assert r.docs == [G, H] and r.problems == [], s
+    r = P.resolve("转述〔D:0e344a、D:ffffff〕", _corpus(G, H), as_of=AS_OF)
+    assert r.docs == [G] and len(r.problems) == 1
+    assert r.problems[0].startswith("出处不存在：") and "D:ffffff" in r.problems[0]
+
+
+def test_编号后带注记_编号照核_注记忽略():
+    for s in ("〔D:0e344a，第3页〕", "〔D:0e344a 国信转述〕", "〔D:0e344a；电器杂志转述〕"):
+        r = P.resolve(QG + s, _corpus(G, H), as_of=AS_OF)
+        assert r.docs == [G] and r.verbatim and r.problems == [], s
+    # 编造的编号带注记：不能静默放过
+    r = P.resolve("「编造的引文」〔D:ffffff，第3页〕", _corpus(G, H), as_of=AS_OF)
+    assert r.docs == [] and r.problems and r.problems[0].startswith("出处不存在：")
+    # 格力实跑审核者写法
+    r = P.resolve("「编造的引文」〔D:AP20261101，国信转述产业在线〕", _corpus(G, H), as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处不存在：")
+
+
+def test_章节分隔符宽松_方括号章节():
+    q = "「公司坚持自主创新」"
+    for s in ("〔年报：核心竞争力分析〕", "〔年报:核心竞争力分析〕", "〔年报-核心竞争力分析〕",
+              "【年报：核心竞争力分析】", "[年报·核心竞争力分析]", "〔年报·核心竞争力分析，第3页〕"):
+        r = P.resolve(q + s, _corpus(G), as_of=AS_OF, sections=SECS)
+        assert r.problems == [] and r.verbatim and len(r.docs) == 1, s
+    for s in ("〔10-K-核心竞争力分析〕", "〔10-K：核心竞争力分析〕", "[10-K·核心竞争力分析]"):
+        r = P.resolve(q + s, _corpus(G), as_of=AS_OF, sections=SECS, annual_tag="10-K")
+        assert r.problems == [] and r.verbatim, s
+    r = P.resolve(q + "〔年报：竞争优势〕", _corpus(G), as_of=AS_OF, sections=SECS)
+    assert r.docs == [] and r.problems[0].startswith("出处不存在：")
+
+
+def test_小写d编号_按D解析():
+    """裁定：〔〕里的小写 d: 按 D: 解析（编号本体仍精确）；（d:…）等其他括号仍不是编号。"""
+    r = P.resolve(QG + "〔d:0e344a〕", _corpus(G, H), as_of=AS_OF)
+    assert r.docs == [G] and r.verbatim and r.problems == []
+    r = P.resolve(QG + "〔d:ffffff〕", _corpus(G, H), as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处不存在：")
+
+
+def test_括号里D冒号开头却解析不出编号_判出处不存在并提示编号():
+    for s in ("〔D：国信证券〕", "〔D:〕", "〔d：产业在线〕"):
+        r = P.resolve(QG + s, _corpus(G, H), as_of=AS_OF)
+        assert any(p.startswith(f"出处不存在：{s}——出处须写资料编号（如〔D:") for p in r.problems), (s, r.problems)
+    # 引文里的〔D：…〕是原文，不是出处（既有钉子）
+    r = P.resolve("「〔D：管理层口径〕」", _corpus(G, H), as_of=AS_OF)
+    assert r.problems == []
+
+
+def test_render_畸形编号_逐个渲染_保留注记():
+    c = _corpus(G, H)
+    g = "电器杂志《空调行业竞争格局》（2026-05-04）"
+    h = "格力电器《2025年年度报告摘要》（2026-04-30）"
+    assert P.render_ids("转述〔D:0e344a、D:7b21c9〕", c) == f"转述{g}、{h}"
+    assert P.render_ids("〔D:0e344a，第3页〕", c) == f"{g}，第3页"
+    assert P.render_ids("〔d:0e344a〕", c) == g
+    pages = {"核心竞争力分析": 11}
+    for s in ("[年报·核心竞争力分析]", "〔年报：核心竞争力分析〕", "【年报-核心竞争力分析】"):
+        assert P.render_ids(s, c, sections_pages=pages) == "年报·核心竞争力分析（原文第 11 页）", s
+    # 认不出的照旧原样保留
+    assert P.render_ids("〔D:ffffff，第3页〕", c) == "〔D:ffffff，第3页〕"
+    assert P.render_ids_prose(QG + "〔D:0e344a，第3页〕", c) == f"{QG}——{g}，第3页"
+
+
+# ── 终审 I4：编号不再掩盖同一转述里的旧写法出处 ──────────────────
+
+def test_转述编号后跟编造标题_仍判出处不存在():
+    for s in ("转述〔D:0e344a〕、电器杂志《不存在的刊物》", "转述〔D:0e344a〕《不存在的刊物》"):
+        r = P.resolve(s, _corpus(G, H), as_of=AS_OF)
+        assert G in r.docs and any(p.startswith("出处不存在：") for p in r.problems), s
+    # 标题真实：不报问题、同一篇不重复记
+    r = P.resolve("转述〔D:0e344a〕电器杂志《空调行业竞争格局》", _corpus(G, H), as_of=AS_OF)
+    assert r.docs == [G] and r.problems == []

@@ -375,3 +375,56 @@ def test_只有提醒没有致命_不进入第二轮():
     w = Writer(["第一句。第二句。第三句。"])
     res = run_stage(w, j, rounds=3)
     assert len(res.rounds) == 1 and len(w.prompts) == 1
+
+
+# ---- 终审 I1：格式重试保留本轮提醒级点名 ----
+class _JudgeByCall(Judge):
+    """每次调用附不同的「补充」行：`extras[n-1]` 给第 n 次调用（用完沿用最后一份）。"""
+
+    def __init__(self, extras):
+        super().__init__({})
+        self.extras = list(extras)
+
+    def __call__(self, prompt):
+        self.extra = self.extras[min(len(self.prompts), len(self.extras) - 1)]
+        return super().__call__(prompt)
+
+
+def test_格式重试_保留上一轮提醒级点名的句子():
+    """第 1 轮 S1 致命；第 2 轮撰写者越界改 S2 被拒（补丁格式致命，无句号），审核者通过但
+    提醒 S3；第 3 轮撰写者按提醒改 S3 —— 不得判「S3 未被点名」。"""
+    j = _JudgeByCall([["补充：致命　数字编造　句：S1　建议：改一下"],
+                      ["补充：提醒　表述含糊　句：S3　建议：改一下"],
+                      []])
+    w = Writer(["第一句。第二句。第三句。",
+                "改 S1：新第一句。\n改 S2：越界第二句。",
+                "改 S3：新第三句。"])
+    res = run_stage(w, j, rounds=3)
+    assert any("S2 未被点名" in x for x in res.rounds[1].rejected)
+    r3 = res.rounds[2]
+    assert r3.rejected == [], r3.rejected
+    assert not any(v.subject == "补丁格式" for v in r3.code)
+    assert "新第三句" in res.draft and "新第一句" in res.draft
+    assert res.escalated is False
+
+
+def test_致命无句号_提醒有句号_仍整稿重写():
+    """整稿重写只看致命项：致命项都没有句号时，即便提醒点了句号也整稿重写。"""
+    st = stage()
+    st.code_issues = lambda draft, view: ([Verdict("代码", "结构", "致命", "缺段落。", origin="code")]
+                                          if "旧" in draft else [])
+    j = Judge({}, extra=["补充：提醒　表述含糊　句：S2　建议：改一下"])
+    w = Writer(["旧第一句。旧第二句。", "全新第一句。全新第二句。"])
+    res = RL.run(w, j, st, max_rounds=2)
+    assert RP.FULL_REDRAFT.split("{")[0][:12] in w.prompts[1]
+    assert res.rounds[1].patches == [] and res.rounds[1].rejected == []
+    assert res.draft == "全新第一句。全新第二句。"
+
+
+def test_提醒级句新增_允许增末尾():
+    j = _JudgeByCall([["补充：致命　数字编造　句：S1　建议：改一下",
+                       "补充：提醒　缺一句　句：新增　建议：补上"], []])
+    w = Writer(["甲。乙。", "改 S1：新甲。\n增 末尾：丙。"])
+    res = run_stage(w, j, rounds=2)
+    assert res.rounds[1].rejected == [], res.rounds[1].rejected
+    assert res.draft == "新甲。乙。丙。"
