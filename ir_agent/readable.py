@@ -275,6 +275,9 @@ def _field_doc(name: str):
             else:
                 note = "这份稿在审核之后经人工修改，签名后以本版为准；改动前的审核意见不再列出"
         doc = fieldview.layout(name, raw, review, note=note, title=title)
+        if review is not None and review.escalation:       # 升级解决：审核者亲改了什么，签字人要看到
+            from ir_agent import escalation as E
+            doc += "\n" + "\n".join(E.disclosure_lines(review.escalation))
         return doc + _track_section(out) if name == "macro_view" else doc
     return build
 

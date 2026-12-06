@@ -369,3 +369,54 @@ def test_标记不破坏解析_按去标记副本读(tmp_path, name, text):
                                    run=lambda: pytest.fail("不调模型"))
     assert st2["state"] == "待人工裁决"
     assert view2.summary() == plain
+
+
+# ══ 子项目 A Task 13：门① 定性模块升级披露（spec 5.4）════════════════════════════
+
+_RESOLVED = {"[五力] 买方议价": {"self_edit": "改 S2: 乙结论成立。", "final": "已解决（采用亲改稿）",
+                                "second": "[五力] 买方议价：原判定成立　修改稿已解决　改对了"}}
+
+
+def _resolved_view():
+    """升级把致命项解决了、无争议：`loop.review` 里还是第 3 轮的原始致命判定。"""
+    from ir_agent import review_loop as RL
+    res = ReviewResult(verdicts=[Verdict("五力", "买方议价", "致命", "论据不足", sentences=(2,))],
+                       rounds=3, fingerprint=Q.fingerprint(FINAL))
+    rounds = [RL.LoopRound(1, "撰写者第一稿原文。", "撰写者第一稿原文。"),
+              RL.LoopRound(3, "撰写者第三轮补丁原文", FINAL)]
+    loop = RL.LoopResult(view=None, draft=FINAL, review=res, rounds=list(rounds),
+                         disputes=[], escalated=True, escalation=dict(_RESOLVED))
+    v = _View(FINAL)
+    v.review, v.disputes, v.loop = res, [], loop
+    v.rounds = [rounds[0], RL.LoopRound(3, FINAL, FINAL)]
+    return v
+
+
+def test_定性升级解决_结算_披露进各产物(tmp_path):
+    view, st, _ = _call(tmp_path, _resolved_view)
+    assert st["state"] == "审核通过"
+    assert view.review.fatal() == [], "不再带着第 3 轮的致命项冒充通过"
+    assert any("升级后已解决" in x for x in st["flagged"])
+    rev = json.loads((tmp_path / "strategy_review.json").read_text(encoding="utf-8"))
+    assert rev["escalated"] is True and rev["passed"] is True
+    assert all(v["level"] != "致命" for v in rev["verdicts"])
+    md = (tmp_path / "strategy_rounds.md").read_text(encoding="utf-8")
+    assert "审核者亲改" in md and "已解决（采用亲改稿）" in md
+    sec = full._qual_section([st])
+    assert "审核者亲改" in sec and "第二审核者" in sec and "[五力] 买方议价：已解决（采用亲改稿）" in sec
+
+
+def test_定性升级披露_沿用与阅读版也带(tmp_path):
+    from ir_agent import readable
+    _call(tmp_path, _resolved_view)
+    _, st2, calls = _call(tmp_path, _resolved_view)
+    assert calls == [] and st2["state"] == "沿用审核结论"
+    assert "审核者亲改" in full._qual_section([st2])
+    doc = readable._field_doc("strategy")(tmp_path / "strategy.md", tmp_path, "战略分析")
+    assert "审核者亲改" in doc and "已解决（采用亲改稿）" in doc
+
+
+def test_定性老目录审核json没有escalation_不崩(tmp_path):
+    _call(tmp_path, _passed)
+    _, st, _c = _call(tmp_path, _passed)
+    assert "审核者亲改" not in full._qual_section([st])

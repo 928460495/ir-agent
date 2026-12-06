@@ -343,3 +343,131 @@ def test_factors_json读不回_门二拒签(tmp_path):
     with pytest.raises(SystemExit) as e:
         full._unresolved_factor_marks(tmp_path)
     assert "factors.json" in str(e.value) and "读不回" in str(e.value)
+
+
+# ══ 子项目 A Task 13：门② review.md 列出因子争议与升级披露（spec 5.4、5.5） ══════════════
+
+def _gate2(tmp_path, factor_data):
+    """像 run_brief 那样：先落记录与 factors.json，再写 review.md。返回 review.md 文本。"""
+    from ir_agent import full
+    full._write_factor_records(tmp_path, factor_data)
+    (tmp_path / full.FACTORS_JSON).write_text(
+        json.dumps(G.to_json(factor_data), ensure_ascii=False), encoding="utf-8")
+    full._write_review(tmp_path, None, None, (), factor_data)
+    return (tmp_path / full.REVIEW_MD).read_text(encoding="utf-8")
+
+
+def test_待核清单列出因子争议与记录路径(fetched, tmp_path):
+    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), Judge())
+    d = fd.disputes[0]
+    rv = _gate2(tmp_path, {"capacity": fd})
+    assert "## 待人工裁决" in rv
+    assert d.item in rv and f"#{d.anchor}" in rv and MARK + d.anchor + "】" in rv
+    assert "[争议记录_因子联网结论.md](争议记录_因子联网结论.md)" in rv
+    assert "名义产能" in rv and "不得作为判断项的依据" in rv
+
+
+def test_删掉部分标记_只列剩余(fetched, tmp_path):
+    from ir_agent import full
+
+    def judge(prompt):
+        return "\n".join([f"[{k}] {s}：通过" for k, s in items(prompt)]
+                         + ["补充：致命　某问题　句：S2　建议：改一改"])
+    fa = _web_k(Writer(f"{ART1}\n结论: f_a | 名义产能约120万吨 | 依据 1\n"), judge, "f_a")
+    fb = _web_k(Writer(f"{ART1}\n结论: f_b | 名义产能约120万吨 | 依据 1\n"), judge, "f_b")
+    ma, mb = fa.findings[0].disputed(), fb.findings[0].disputed()
+    assert ma and mb
+    data = {"f_a": fa, "f_b": fb}
+    _gate2(tmp_path, data)
+    # 人在门② 前删掉 f_a 的标记；内存里的 factor_data 仍带着旧争议，清单要以现在的 factors.json 为准
+    raw = json.loads((tmp_path / full.FACTORS_JSON).read_text(encoding="utf-8"))
+    for m in E_MARKS(ma):
+        c = raw["factors"]["f_a"]["conclusions"][0]
+        c["claim"] = c["claim"].replace(m, "")
+    (tmp_path / full.FACTORS_JSON).write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    full._write_review(tmp_path, None, None, (), data)
+    rv = (tmp_path / full.REVIEW_MD).read_text(encoding="utf-8")
+    assert "## 待人工裁决" in rv
+    sect = rv.split("## 待人工裁决", 1)[1].split("\n## ", 1)[0]     # 以 factors.json 现状为准的这一节
+    for m in E_MARKS(mb):
+        assert m in sect
+    for m in E_MARKS(ma):
+        assert m not in sect
+    assert full._unresolved_factor_marks(tmp_path)          # 还剩 f_b 的，仍拒签
+    # 全部删掉：没有这一节，签名放行
+    for k in ("f_a", "f_b"):
+        c = raw["factors"][k]["conclusions"][0]
+        c["claim"] = E_RE().sub("", c["claim"])
+    (tmp_path / full.FACTORS_JSON).write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    full._write_review(tmp_path, None, None, (), data)
+    rv = (tmp_path / full.REVIEW_MD).read_text(encoding="utf-8")
+    assert "## 待人工裁决" not in rv
+    assert full._unresolved_factor_marks(tmp_path) == []
+
+
+def E_MARKS(x):
+    return list(x)
+
+
+def E_RE():
+    from ir_agent import escalation as E
+    return E.MARKER_RE
+
+
+def test_孤儿争议在因子说明里_也列出并带警示(fetched, monkeypatch, tmp_path):
+    from ir_agent import escalation as E
+    d = E.Dispute("代码", "结论作废 x", (2,), [], "", "", "结论作废x")
+    _fake_escalate(monkeypatch, [d], {"[代码] 结论作废 x": {"final": "仍致命（交人工）"}})
+    void = "结论: capacity | x | 依据 9"
+    fd = _web(Writer(f"{ART1}\n{void}\n{GOOD}\n", f"改 S2: {void}"), Judge())
+    assert MARK in fd.note and not fd.findings[0].disputed()
+    rv = _gate2(tmp_path, {"capacity": fd})
+    sect = rv.split("## 待人工裁决", 1)[1].split("\n## ", 1)[0]
+    assert "结论作废 x" in sect and "#capacity结论作废x" in sect
+    assert "因子说明" in sect and "不得作为判断项的依据" in sect
+
+
+_REC = {"[转述] capacity·结论1": {"self_edit": "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1",
+                                 "second": "[转述] capacity·结论1：原判定成立　修改稿已解决　改对了",
+                                 "final": "已解决（采用亲改稿）"}}
+
+
+def test_因子升级解决_review_md按因子披露亲改_进程内(fetched, monkeypatch, tmp_path):
+    _fake_escalate(monkeypatch, [], _REC, draft=f"{ART1}\n{GOOD}\n")
+    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), Judge({("转述", "capacity·结论1"): "致命"},
+                                                               sentences={"转述": (2,)}))
+    assert fd.loop.escalated and not fd.disputes and fd.escalation
+    rv = _gate2(tmp_path, {"capacity": fd})
+    assert "名义产能" in rv and "审核者亲改" in rv and "第二审核者" in rv
+    assert "[转述] capacity·结论1：已解决（采用亲改稿）" in rv
+    assert "## 待人工裁决" not in rv
+
+
+def test_因子升级披露_跨进程读_factor_conclusions_loop_json(fetched, monkeypatch, tmp_path):
+    from ir_agent import full
+    _fake_escalate(monkeypatch, [], _REC, draft=f"{ART1}\n{GOOD}\n")
+    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), Judge({("转述", "capacity·结论1"): "致命"},
+                                                               sentences={"转述": (2,)}))
+    full._write_factor_records(tmp_path, {"capacity": fd})
+    # 新进程：FactorData 没有 escalation/loop，只有盘上的 json
+    fresh = G.from_json(json.loads(json.dumps(G.to_json({"capacity": fd}))),
+                        [Decomposition(target="r", op=Op.MULTIPLY, factors=[_factor()])])[0]
+    assert not fresh["capacity"].escalation and fresh["capacity"].loop is None
+    full._write_review(tmp_path, None, None, (), fresh)
+    rv = (tmp_path / full.REVIEW_MD).read_text(encoding="utf-8")
+    assert "capacity" in rv and "审核者亲改" in rv and "已解决（采用亲改稿）" in rv
+    # 连 factor_data 都没有（只有盘上的 json）也能披露
+    full._write_review(tmp_path, None, None, (), None)
+    assert "审核者亲改" in (tmp_path / full.REVIEW_MD).read_text(encoding="utf-8")
+
+
+def test_旧目录没有loop_json也没有factors_json_不崩(tmp_path):
+    from ir_agent import full
+    full._write_review(tmp_path, None, None, (), None)
+    assert "## 待人工裁决" not in (tmp_path / full.REVIEW_MD).read_text(encoding="utf-8")
+    (tmp_path / full.FACTORS_JSON).write_text(json.dumps({"schema": 2, "factors": {"capacity": {
+        "status": "外部来源", "conclusions": [{"claim": "产能 120万吨", "articles": []}]}}}),
+        encoding="utf-8")
+    (tmp_path / "factor_conclusions_loop.json").write_text("{坏的", encoding="utf-8")   # 坏 json 也不崩
+    full._write_review(tmp_path, None, None, (), None)
+    assert "审核者亲改" not in (tmp_path / full.REVIEW_MD).read_text(encoding="utf-8")

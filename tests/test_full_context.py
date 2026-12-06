@@ -2919,6 +2919,16 @@ def test_本分支新增的清单生产者逐个断言渲染标记(monkeypatch, 
         "_unresolved_factor_marks": ("拒签消息里列出的标记，不是门清单条目；"
                                      "拒签行为另有测试：tests/test_conclusions_review.py 的"
                                      "「仍有待人工裁决的因子结论」断言"),
+        "_factor_marks": ("不是清单生产者：返回 factors.json 里带标记的位置 [(因子键, 位置, 原文, 标记)]，"
+                          "供 _unresolved_factor_marks 与 _factor_dispute_lines 使用；"
+                          "断言在 tests/test_conclusions_review.py"),
+        "_factor_dispute_lines": ("不是终端清单的生产者：返回 review.md「待人工裁决」一节的行；"
+                                  "断言在 tests/test_conclusions_review.py 的 test_待核清单列出因子争议"
+                                  "与记录路径、test_删掉部分标记_只列剩余、test_孤儿争议在因子说明里_也列出并带警示"),
+        "_factor_escalation_lines": ("不是终端清单的生产者：返回 review.md 因子升级披露一节的行；"
+                                     "断言在 tests/test_conclusions_review.py 的 test_因子升级解决_"
+                                     "review_md按因子披露亲改_进程内、test_因子升级披露_跨进程读_"
+                                     "factor_conclusions_loop_json"),
         "_review_factor_lines": ("不是终端清单的生产者：返回 review.md 的 markdown "
                                  "行，不进 skipped；渲染断言在 test_待核清单_快照"
                                  "一节逐条_因子结论一节警示在前"),

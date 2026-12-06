@@ -1610,7 +1610,7 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
     res_f, rounds_f = out / f"{prefix}.md", out / f"{prefix}_rounds.md"
     review_f, failed_f = out / f"{prefix}_review.json", out / f"{prefix}_failed_raw.md"
     status = {"label": label, "state": "", "rounds": 0, "flagged": [], "note": "",
-              "disputes": [], "dispute_lines": []}
+              "disputes": [], "dispute_lines": [], "escalation": {}}
     if res_f.exists():
         raw = res_f.read_text(encoding="utf-8")
         view = parse(escalation.MARKER_RE.sub("", raw))     # 标记只留在文件里，不进解析
@@ -1619,12 +1619,19 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
             status.update(state=DISPUTED, disputes=[_marker_anchor(m) for m in left],
                           dispute_lines=[m for m in left])
             view.dispute_marks = list(left)
+            if review_f.exists():           # 稿子上有标记的重跑：升级披露仍要给签字人看
+                try:
+                    status["escalation"] = dict(json.loads(review_f.read_text(encoding="utf-8"))
+                                                .get("escalation") or {})
+                except (OSError, ValueError, AttributeError):
+                    pass
             return view, status
         rec = json.loads(review_f.read_text(encoding="utf-8")) if review_f.exists() else {}
         if rec.get("passed") and rec.get("fingerprint") == Q.fingerprint(raw):
             view.review = ReviewResult.from_json(rec)
             status.update(state="沿用审核结论", rounds=view.review.rounds,
-                          flagged=[v.line() for v in view.review.flagged()])
+                          flagged=[v.line() for v in view.review.flagged()],
+                          escalation=dict(view.review.escalation))
             if rec.get("corpus", "") != Q.corpus_fingerprint(corpus, _MODULE_OF.get(prefix)):
                 # 转述文章不在语料库由读数记在 read_notes（parse 已按本轮语料库重读），一并计入。
                 n = sum(1 for x in [*(view.read_notes or []), *facts(view)]
@@ -1646,6 +1653,10 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
                        f"{str(e)[:120]}）—— 原样重跑 --analyse 即可") from e
     loop = getattr(view, "loop", None)
     disputes = list(getattr(view, "disputes", None) or [])
+    if loop is not None and loop.escalated:
+        # 升级解决了的条目不再算致命（`loop.review` 里还是第 3 轮的原话）；无论有无争议都要结算，
+        # 并把审核者亲改、第二审核者的意见带进审核 json、各轮记录与门① 清单（spec 5.4 第 5 条）。
+        view.review = escalation.settle(view.review, loop.escalation)
     raw = view.rounds[-1].raw
     if disputes:
         # 争议句保留撰写者第 3 轮的版本并加标记；下游读到的是带标记的稿子（spec 5.5）。
@@ -1668,12 +1679,15 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
                                corpus_fp=Q.corpus_fingerprint(corpus, _MODULE_OF.get(prefix))), encoding="utf-8")
     # 各轮记录按撰写者每轮的原文渲染：升级后最后一轮的 raw 已换成定稿，不能拿它标「撰写者原文」。
     rounds_f.write_text(Q.AR.rounds_markdown(loop.rounds if loop is not None else view.rounds,
-                                             title=f"{label}审核", author="撰写者"),
+                                             title=f"{label}审核", author="撰写者",
+                                             escalation=(loop.escalation if loop is not None
+                                                         and loop.escalated else None)),
                         encoding="utf-8")
     if loop is not None:
         (out / f"{prefix}_loop.json").write_text(review_loop.dump(loop), encoding="utf-8")
     status.update(state=DISPUTED if disputes else "审核通过", rounds=view.review.rounds,
-                  flagged=[v.line() for v in view.review.flagged()])
+                  flagged=[v.line() for v in view.review.flagged()],
+                  escalation=dict(view.review.escalation))
     if disputes:
         status["disputes"] = [d.anchor for d in disputes]
         status["dispute_lines"] = [f"[{d.kind}] {d.item}　→ {record.name}#{d.anchor}"
@@ -1707,6 +1721,9 @@ def _qual_section(statuses: list) -> str:
             lines += [f"  {row}" for row in mdview.normalize(f"- {x}").rstrip("\n").split("\n")]
         if s.get("note"):
             lines.append(f"  - ⚠ {s['note']}")
+        for row in escalation.disclosure_lines(s.get("escalation") or {}):
+            # 清单里不再起二级标题：标题降成加粗行，缩进挂在本模块下面
+            lines.append(f"  **{row[3:]}**" if row.startswith("## ") else (f"  {row}" if row else ""))
     return "\n".join(lines) + "\n"
 
 
@@ -1897,24 +1914,33 @@ def _write_factor_records(out: Path, factor_data: dict) -> list[Path]:
     return written
 
 
-def _unresolved_factor_marks(out: Path) -> list[str]:
-    """`factors.json` 里还带「待人工裁决」标记的因子结论与因子说明（门② 签名前必须清零）。
-    **读不回就拒签**（fail closed）：读不出来就无从知道有没有标记。"""
+def _factor_marks(out: Path) -> list[tuple[str, str, str, list[str]]]:
+    """`factors.json` 里带「待人工裁决」标记的位置：[(因子键, "结论"/"因子说明", 原文, [标记…])]。
+    **读不回就 SystemExit**（fail closed）：读不出来就无从知道有没有标记。"""
     f = out / FACTORS_JSON
     if not f.exists():
         return []
+    rows: list[tuple[str, str, str, list[str]]] = []
     try:
         raw = json.loads(f.read_text(encoding="utf-8"))
-        facs = (raw.get("factors") or {}).values()
-        marks: list[str] = []
-        for fd in facs:
-            marks += escalation.MARKER_RE.findall(str((fd or {}).get("note", "")))
+        for key, fd in (raw.get("factors") or {}).items():
+            note = str((fd or {}).get("note", ""))
+            if (ms := escalation.MARKER_RE.findall(note)):
+                rows.append((key, "因子说明", note, ms))
             for c in (fd or {}).get("conclusions") or []:
-                marks += escalation.MARKER_RE.findall(str((c or {}).get("claim", "")))
+                claim = str((c or {}).get("claim", ""))
+                if (ms := escalation.MARKER_RE.findall(claim)):
+                    rows.append((key, "结论", claim, ms))
     except (OSError, ValueError, AttributeError, TypeError) as e:
         raise SystemExit(f"{f} 读不回（{e.__class__.__name__}: {str(e)[:100]}），无法确认还有没有待人工裁决的"
                          "因子结论 —— 修好 factors.json（或重跑 --brief）再签名") from e
-    return marks
+    return rows
+
+
+def _unresolved_factor_marks(out: Path) -> list[str]:
+    """`factors.json` 里还带「待人工裁决」标记的因子结论与因子说明（门② 签名前必须清零）。
+    人改写或删掉标记 = 已裁决，所以只认**现在**盘上的标记。**读不回就拒签**（fail closed）。"""
+    return [m for _k, _w, _t, ms in _factor_marks(out) for m in ms]
 
 
 def _factor_ctx(factor_data: dict | None) -> str:
@@ -2892,6 +2918,76 @@ def _stance_round(client, out, fname, round_, subjects, ctx, cat, r,
     return res
 
 
+_RECORD_HEAD = re.compile(r"^## \[([^\]]+)\] (.*)　#(\S+)\s*$", re.M)
+
+
+def _factor_dispute_lines(out: Path, factor_data=None) -> list[str]:
+    """门② review.md 的「待人工裁决」：**以现在的 factors.json 为准**（人在签名前删掉或改写过标记的，
+    不再列），逐条给因子、条目与标记；落在因子说明里的孤儿争议（结论已作废）同样列出并带警示。"""
+    try:
+        rows = _factor_marks(out)
+    except SystemExit as e:            # 读不回：清单不崩，拒签由 run_assume 负责
+        return ["## 待人工裁决（因子联网结论）", "", f"- ⚠ {e}", ""]
+    if not rows:
+        return []
+    items: dict[str, tuple[str, str]] = {}          # 锚点 → (类别, 条目)
+    rec = out / "争议记录_因子联网结论.md"
+    if rec.is_file():
+        try:
+            for k, it, a in _RECORD_HEAD.findall(rec.read_text(encoding="utf-8")):
+                items[a] = (k, it)
+        except OSError:
+            pass
+    for fd in (factor_data or {}).values():
+        for d in getattr(fd, "disputes", None) or []:
+            items[d.anchor] = (d.kind, d.item)
+    labels = {k: getattr(getattr(fd, "factor", None), "label", "") or k
+              for k, fd in (factor_data or {}).items()}
+    n = sum(len(ms) for *_, ms in rows)
+    link = "争议记录_因子联网结论.md"
+    lines = [f"## 待人工裁决（因子联网结论）：{n} 条", "",
+             f"下列条目经三轮审核与升级仍无定论：结论保留了模型原句并带标记，**不得作为判断项的依据**。"
+             f"完整争议记录：[{link}]({link})。处理办法：改写，或删掉 `factors.json` 里对应结论末尾的标记，"
+             "再签门②（标记没清零，签名会被拒绝）。", ""]
+    for key, where, text, ms in rows:
+        for m in ms:
+            anchor = _marker_anchor(m)
+            kind, item = items.get(anchor, ("", ""))
+            what = f"[{kind}] {item}" if item else "（条目见争议记录）"
+            lines.append(f"- **{labels.get(key, key)}**：{what}　`#{anchor}`　{m}")
+            lines.append("  - ⚠ 不得作为判断项的依据"
+                         + ("（结论行已作废，争议记在因子说明里）" if where == "因子说明" else ""))
+            shown = escalation.MARKER_RE.sub("", text).strip()
+            lines.append(f"  - {where}：{shown[:200]}")
+    lines.append("")
+    return lines
+
+
+def _factor_escalation_lines(out: Path, factor_data=None) -> list[str]:
+    """门② review.md：因子联网结论的升级披露 —— 哪些条目是审核者亲改解决、哪些被第二审核者判不成立。
+    进程内读 `FactorData.escalation`；跨进程读 `factor_conclusions_loop.json`（Task 12）；
+    两边都没有（旧目录）就什么都不写。"""
+    records: dict[str, dict] = {}
+    f = out / "factor_conclusions_loop.json"
+    if f.is_file():
+        try:
+            for k, v in (json.loads(f.read_text(encoding="utf-8")) or {}).items():
+                if isinstance(v, dict) and isinstance(v.get("escalation"), dict) and v["escalation"]:
+                    records[k] = v["escalation"]
+        except (OSError, ValueError, AttributeError):
+            pass
+    for k, fd in (factor_data or {}).items():
+        if getattr(fd, "escalation", None):
+            records[k] = fd.escalation
+    lines: list[str] = []
+    for key, rec in records.items():
+        label = getattr(getattr((factor_data or {}).get(key), "factor", None), "label", "") or key
+        body = escalation.disclosure_lines(rec)
+        if body:
+            lines += [f"## 因子联网结论的升级处理：{label}", ""] + body[2:]
+    return lines
+
+
 def _review_factor_lines(factor_data) -> list[str]:
     """门②：因子联网结论（模型综合，待人工复核）。带 ⚠ 的排最前。
 
@@ -2943,6 +3039,8 @@ def _write_review(out: Path, sa, sb, missing=(), factor_data=None,
     if method is not None:
         lines += ["## 方法论审核（预研阶段审核者的提醒与待采集）", ""]
         lines += (method or ["提醒、待采集 0 条。"]) + [""]
+    lines += _factor_dispute_lines(out, factor_data)
+    lines += _factor_escalation_lines(out, factor_data)
     lines += _review_factor_lines(factor_data)
     if missing:
         groups: dict[str, list] = {}
