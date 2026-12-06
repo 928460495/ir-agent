@@ -877,11 +877,40 @@ def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
         if sink is not None:
             sink.append(st)
     view.conflicts = VC.cross_check(view, r.ledger, r.period, as_of)
+    err = ""
     if view.size:
-        r.ledger.put(view.size.to_fact(
-            r.corpus.docs[0].doc_id if r.corpus and r.corpus.docs else "ext",
-            as_of))
-    return _marked_summary(view), _marked_summary(view), ""
+        sid, why = _size_source(view.size, r.corpus, r.store)
+        if sid is not None:
+            r.ledger.put(view.size.to_fact(sid, as_of))
+        else:
+            err = f"产业链：外部行业规模未入账本（{why}）"
+    return _marked_summary(view), _marked_summary(view), err
+
+
+def _size_source(size, corpus, store) -> tuple[str | None, str]:
+    """外部行业规模的出处：它自己的依据所引的那篇文档，落一份快照（正文与网址）供反查。
+
+    此前写死 `corpus.docs[0]` —— 语料库第一篇是谁就算谁（us-ir-agent AAPL 实跑：一条 IDC
+    出货数挂在了 FOMC 声明名下；A 股路径同一 bug）。依据引文在语料库里找不到出处时
+    **不入账**：来源都说不清的数，宁可没有。
+    """
+    from datetime import datetime as _dt
+
+    from ir_agent.basis import BasisKind
+
+    for b in getattr(size, "bases", []) or []:
+        doc = None
+        if b.kind is BasisKind.REPORT and b.quote and corpus is not None:
+            doc = corpus.find(b.quote)
+        elif b.kind is BasisKind.EXTERNAL and corpus is not None:
+            doc = next((d for d in corpus.docs if d.url == b.ref), None)
+        if doc is not None:
+            sid = store.save(source="corpus_doc", payload={
+                "doc_id": doc.doc_id, "title": doc.title, "publisher": doc.publisher,
+                "published": doc.published.isoformat(), "text": doc.text},
+                url=doc.url, fetched_at=_dt.now(), params={"cited_by": "industry.size_external"})
+            return sid, ""
+    return None, "依据引文在语料库里找不到出处文档"
 
 
 def _load_cycle(r, as_of: date) -> tuple[str, str, str]:
