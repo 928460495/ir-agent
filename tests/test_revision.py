@@ -382,3 +382,13 @@ def test_争议标记只豁免真实形状():
     real = escalation.MARKER.format(module="研报正文", anchor="第1项")
     assert audit_bare_numbers("甲 [[a@b]]。" + real) == []
     assert audit_bare_numbers("甲 [[a@b]]。【待人工裁决：增长25%】") == ["25%"]
+
+
+def test_研报正文争议记录页脚_直接改report不需重跑(tmp_path):
+    w = Script("改 S3: 净利润降幅与营收降幅相当，净利润同比 [[net_profit.yoy@2025FY]]。",
+               "改 S3: 净利润降幅略有不同，净利润同比 [[net_profit.yoy@2025FY]]。",
+               "改 S3: 净利润降幅仍有分歧，净利润同比 [[net_profit.yoy@2025FY]]。")
+    revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Dispatch(), out=tmp_path)
+    rec = (tmp_path / "争议记录_研报正文.md").read_text(encoding="utf-8")
+    assert "report.md" in rec and "无需重跑" in rec
+    assert "--analyse" not in rec

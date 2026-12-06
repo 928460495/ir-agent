@@ -139,11 +139,11 @@ def test_回写说明进清单_带辩论回写前缀_登记了标记(monkeypatch
     assert research._mark(note) == "  ⚠ "
 
 
-def test_回写把out交给回写_并清掉上次的争议记录(monkeypatch, tmp_path):
+def test_回写把out交给回写(monkeypatch, tmp_path):
+    # 清掉上次的争议记录与 report_loop.json 已挪到 _write_full_report 开头（终审 I1(e)），
+    # 见 test_研报撰写失败时_旧的研报正文争议记录与loop_json已清掉
     got = {}
     c = Challenge(index=1, kind=ChallengeKind.LOGIC, passage="某句", objection="x", verdict="成立")
-    (tmp_path / "争议记录_研报正文.md").write_text("旧", encoding="utf-8")
-    (tmp_path / "report_loop.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(full, "run_debate", lambda *a, **k: DebateResult(challenges=[c]))
 
     def fake(cat, body, challenges, client, *, materials="", judge=None, out=None):
@@ -152,6 +152,13 @@ def test_回写把out交给回写_并清掉上次的争议记录(monkeypatch, tm
     monkeypatch.setattr(full, "revise_in_loop", fake)
     full._debate_and_revise(_cat(), "正文", None, "2026FY", out=tmp_path)
     assert got["out"] == tmp_path
+
+
+def test_研报成稿时_旧的研报正文争议记录同样清掉(monkeypatch, tmp_path):
+    _wire(monkeypatch)
+    (tmp_path / "争议记录_研报正文.md").write_text("旧", encoding="utf-8")
+    (tmp_path / "report_loop.json").write_text("{}", encoding="utf-8")
+    _call(tmp_path)
     assert not (tmp_path / "争议记录_研报正文.md").exists(), "过期的争议记录不能留给这次的产物清单"
     assert not (tmp_path / "report_loop.json").exists()
 
@@ -237,3 +244,22 @@ def test_辩论失败时材料包说明仍在返回的说明里(monkeypatch):
             material_notes=["前序材料包未生成（OSError: 读不到）", "材料包超长：降级-X"])
         assert body == "正文" and "多空辩论未完成" in note
         assert "前序材料包未生成（OSError: 读不到）" in note and "降级-X" in note
+
+
+def test_研报撰写失败时_旧的研报正文争议记录与loop_json已清掉(monkeypatch, tmp_path):
+    """终审 I1(e)：清旧产物放在 _write_full_report 开头 —— 撰写者本身失败（辩论回写根本没跑）
+    也不能把上一轮的 争议记录_研报正文.md 留给这次的产物清单。"""
+    from ir_agent.analyst import AnalystRefused
+    _wire(monkeypatch)
+    (tmp_path / "争议记录_研报正文.md").write_text("旧", encoding="utf-8")
+    (tmp_path / "report_loop.json").write_text("{}", encoding="utf-8")
+
+    def refuse(cat, client, **kw):
+        raise AnalystRefused("拒绝", raw="")
+    monkeypatch.setattr(analyst, "write_body", refuse)
+    r = SimpleNamespace(ledger=FactLedger(), period="2026FY", as_of=AS_OF)
+    res = full._write_full_report("NVDA", r, "简报", None, SimpleNamespace(summary=lambda: "DCF"),
+                                  out=tmp_path)
+    assert res[0] is None
+    assert not (tmp_path / "争议记录_研报正文.md").exists()
+    assert not (tmp_path / "report_loop.json").exists()

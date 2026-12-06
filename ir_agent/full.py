@@ -1351,10 +1351,6 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
     两处 except 的元组、辩论三方的指令），不再添第四处。
     """
     print("多空辩论…", file=sys.stderr)
-    if out is not None:      # 上一次运行留下的回写产物与这次无关
-        from ir_agent import revision
-        (Path(out) / f"争议记录_{revision.MODULE}.md").unlink(missing_ok=True)
-        (Path(out) / revision.LOOP_JSON).unlink(missing_ok=True)
     try:
         d = run_debate(cat, draft=body, client=client, period=period, materials=materials)
     except (DebateRefused, ClaudeCliError) as e:
@@ -1448,6 +1444,8 @@ HUMAN_SIGNED = "人工修改（签名确认）"
 DISPUTED = "待人工裁决"
 # 门① 要人看过、改完才能签名的定性稿；里面还有 `【待人工裁决：…】` 标记就拒绝签名（spec 5.5）
 GATE1_FILES = ("macro_view.md", "strategy.md", "value_chain.md")
+# 门① 定性三段在 state.json（md / pr）里的键
+GATE1_KEYS = ("宏观定性", "战略", "产业链")
 
 
 class MethodologyStop(Exception):
@@ -1494,6 +1492,11 @@ STANCE_A = "stance_a.json"
 STANCE_B = "stance_b.json"
 REVIEW_MD = "review.md"
 FACTORS_JSON = "factors.json"
+# 争议的处理办法：停下 / 拒签消息与 `争议记录_*.md` 页脚共用同一句，免得两处说法不一（终审 I5）
+_DRIVERS_HOWTO = "改 {disputed}（撰写者第 3 轮稿），存为 {drivers} 后重跑 --brief（签名即为确认）"
+_FACTOR_HOWTO = "采用哪一版、或自行修改后，改写或删掉 factors.json 里该结论末尾的标记，即视为已裁决"
+_ASSUME_HOWTO = ("以 {failed}（撰写者第 3 轮稿）为底稿改好，存为 {final} 后跑 --value "
+                 "--approved-by（签名即为确认，不再送审）")
 # 多空辩论① 的五个驱动主题。预研的覆盖标注逐个核对它们 —— 同一份清单
 # 两处用（辩论① 的 subjects、覆盖标注的 themes），不各写一遍。
 STANCE_THEMES = ("需求", "价格", "成本", "份额", "政策")
@@ -1686,6 +1689,9 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
         else:
             status["state"] = HUMAN_SIGNED
         return view, status
+    # 重新生成：上一轮的争议记录与循环记录与这次无关，先清掉（读回路径不动人裁决过的记录）
+    (out / f"争议记录_{label}.md").unlink(missing_ok=True)
+    (out / f"{prefix}_loop.json").unlink(missing_ok=True)
     try:
         view = run()
     except Q.ReviewStop as e:
@@ -1715,7 +1721,7 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
                 if hasattr(view, k):
                     setattr(marked, k, getattr(view, k))
             view = marked
-        record = escalation.write_record(out, label, disputes)
+        record = escalation.write_record(out, label, disputes, howto=escalation.HOWTO_QUAL)
     res_f.write_text(raw, encoding="utf-8")
     if disputes:
         view.review.fingerprint = Q.fingerprint(raw)    # 对得上带标记的稿子，阅读版才列审核意见
@@ -1955,7 +1961,8 @@ def _write_factor_records(out: Path, factor_data: dict) -> list[Path]:
         written.append(p)
     disputes = [d for fd in factor_data.values() for d in getattr(fd, "disputes", None) or []]
     if disputes:
-        written.append(escalation.write_record(out, CR.MODULE, disputes))
+        written.append(escalation.write_record(out, CR.MODULE, disputes,
+                                               howto=_FACTOR_HOWTO + "；再签门②（标记没清零，签名会被拒绝）。"))
     return written
 
 
@@ -2185,6 +2192,9 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         available_keys=_ledger_keys(r),
         year_frame=year_frame,
         guides=guides)
+    # 重新预研：上一轮的争议记录、循环记录与争议稿与这次无关，先清掉
+    for stale in ("争议记录_驱动因子分解.md", "drivers_loop.json", DRIVERS_DISPUTED_MD):
+        (out / stale).unlink(missing_ok=True)
     try:
         # 提出者联网（`client`）；审核者不联网（`judge`）。审核者看到的「与提出
         # 者相同的资料」就是提出者的提示词本身。
@@ -2214,14 +2224,17 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         # **不写 drivers_review.json**：未改动的争议稿指纹会对上，读回时被当成「已审核」，
         # 致命项在门② 消失。**不写 drivers.md**：重跑会把它当成人已确认的版本读回。
         # 可读的争议稿落成 `to_markdown` 格式（含「分解式原始定义」代码块）供人改后存为 drivers.md。
-        record = escalation.write_record(out, "驱动因子分解", disputes)
+        record = escalation.write_record(
+            out, "驱动因子分解", disputes,
+            howto="逐项裁决后，" + _DRIVERS_HOWTO.format(disputed=DRIVERS_DISPUTED_MD,
+                                                       drivers=DRIVERS_MD) + "。")
         disputed = out / DRIVERS_DISPUTED_MD
         disputed.write_text(methodology.to_markdown(m), encoding="utf-8")
         raise MethodologyStop(
             f"方法论分解式经三轮审核与升级仍有 {len(disputes)} 项争议未解决，交人工裁决 —— "
-            f"请按争议记录 {record} 逐项裁决，改 {disputed}（撰写者第 3 轮稿），"
-            f"存为 {out / DRIVERS_MD} 后重跑 --brief（签名即为确认）；"
-            f"各轮记录：{out / DRIVERS_ROUNDS_MD}", disputed=True)
+            f"请按争议记录 {record} 逐项裁决，"
+            + _DRIVERS_HOWTO.format(disputed=disputed, drivers=out / DRIVERS_MD)
+            + f"；各轮记录：{out / DRIVERS_ROUNDS_MD}", disputed=True)
     (out / DRIVERS_REVIEW_JSON).write_text(MR.dump_review(review), encoding="utf-8")
 
     # ── 两段标注（都不阻断）─────────────────────────────────────
@@ -3174,7 +3187,8 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
                          + "\n（见各 争议记录_*.md；采用哪一版、或自行修改后，删掉稿子里对应的标记，"
                          "再重跑 --analyse（不调模型）刷新门①清单）")
     md, pr = _restore_state(out)
-    stale = [m for v in [*md.values(), *pr.values()] if isinstance(v, str)
+    # 只看门① 的三段：因子数据等后续段里的标记由本次 --brief 重新采集、门② 另行把关（终审 I3）
+    stale = [m for d in (md, pr) for k in GATE1_KEYS if isinstance(v := d.get(k), str)
              for m in escalation.MARKER_RE.findall(v)]
     if stale:
         raise SystemExit("已处理标记，请先重跑 --analyse（不调模型）刷新门①清单；"
@@ -3234,6 +3248,10 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         arts["驱动因子分解"] = str(out / DRIVERS_MD)
 
     # ── 因子定向采集 ───────────────────────────────────────────
+    # 本轮重新采集：上一轮的因子审核记录与争议记录一律先清掉（采集抛异常、没有分解式也清），
+    # `_write_factor_records` 只在本轮有内容时再写（终审 I1(c)）
+    (out / "factor_conclusions_loop.json").unlink(missing_ok=True)
+    (out / "争议记录_因子联网结论.md").unlink(missing_ok=True)
     factor_data: dict = {}
     if meth is not None:
         factor_data = _collect_factors(r, as_of, research_client, md,
@@ -3332,8 +3350,7 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
     if left:
         raise SystemExit("仍有待人工裁决的因子结论，改 factors.json 后再签名：\n"
                          + "\n".join(f"- {m}" for m in left)
-                         + "\n（见 争议记录_因子联网结论.md；采用哪一版、或自行修改后，"
-                         "改写或删掉 factors.json 里该结论末尾的标记，即视为已裁决）")
+                         + f"\n（见 争议记录_因子联网结论.md；{_FACTOR_HOWTO}）")
 
     arts: dict[str, str] = {}
     skipped: list[str] = []
@@ -3364,6 +3381,11 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
     # 辩论② 用的就是那一份。第一版传的是 `factor_data=None`。
     factor_data, fnotes = _read_factors(out, meth)
     skipped += fnotes
+    if factor_data is not None:
+        # state.json 里的「因子数据」是 --brief 采集时渲染的，带着门② 前的争议标记；
+        # 判断项要以人签过的 factors.json 为准（终审 I3）
+        from ir_agent import gaps
+        md["因子数据"] = gaps.summary(factor_data)
     aerr = _propose_assumptions(
         code, r, body, md, as_of, out, assume_client, arts,
         decomps=(meth.model if meth is not None else None),
@@ -3475,6 +3497,9 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                                           ).render_for_prompt()
     except Exception:                                       # noqa: BLE001
         catalog = ""
+    # 重新填判断项：上一轮的争议记录与循环记录与这次无关，先清掉
+    (out / "争议记录_DCF判断项.md").unlink(missing_ok=True)
+    (out / ASSUMPTIONS_LOOP_JSON).unlink(missing_ok=True)
     try:
         a = assume.decide(client, cal["judg"], labels, ctx, judge=client,
                           ledger=r.ledger, body=body, as_of=as_of, code=code,
@@ -3553,11 +3578,15 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
     if getattr(e, "loop", None) is not None:
         (out / ASSUMPTIONS_LOOP_JSON).write_text(review_loop.dump(e.loop), encoding="utf-8")
     if getattr(e, "disputed", False):
-        record = escalation.write_record(out, "DCF判断项", e.disputes)
+        record = escalation.write_record(
+            out, "DCF判断项", e.disputes,
+            howto="逐项裁决后，" + _ASSUME_HOWTO.format(failed=ASSUMPTIONS_FAILED_JSON,
+                                                      final=ASSUMPTIONS_JSON) + "。")
         arts["判断项争议记录"] = str(record)
-        return (f"{e} —— 请按争议记录 {record} 逐项裁决，以 {out / ASSUMPTIONS_FAILED_JSON}"
-                f"（撰写者第 3 轮稿）为底稿改好，存为 {out / ASSUMPTIONS_JSON} 后跑 --value "
-                f"--approved-by（签名即为确认，不再送审）；各轮记录：{out / ASSUMPTIONS_ROUNDS_MD}")
+        return (f"{e} —— 请按争议记录 {record} 逐项裁决，"
+                + _ASSUME_HOWTO.format(failed=out / ASSUMPTIONS_FAILED_JSON,
+                                       final=out / ASSUMPTIONS_JSON)
+                + f"；各轮记录：{out / ASSUMPTIONS_ROUNDS_MD}")
     return f"{e} —— 各轮记录：{out / ASSUMPTIONS_ROUNDS_MD}"
 
 
@@ -3806,8 +3835,9 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         if debate_md:
             (out / DEBATE_REPORT).write_text(debate_md, encoding="utf-8")
             arts["辩论记录（完整研报）"] = str(out / DEBATE_REPORT)
-        # 回写有争议时 report.md 里带「待人工裁决」标记，争议记录必须出现在产物清单（spec 5.5）
-        if (dispute_md := out / "争议记录_研报正文.md").exists():
+        # 回写有争议时 report.md 里带「待人工裁决」标记，争议记录必须出现在产物清单（spec 5.5）；
+        # 没成稿就没有 report.md，也就没有这份记录要列
+        if full and (dispute_md := out / "争议记录_研报正文.md").exists():
             arts["争议记录（研报正文）"] = str(dispute_md)
         if full:
             r.audit = audit(full, r.ledger, r.store, as_of=r.as_of)
@@ -3922,8 +3952,12 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
 def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
                        relval_summary=""):
     """在简报之上补出完整研报 —— 第 8 节要拿估值结果与前面各节对账。"""
-    from ir_agent import materials, review_prompts
+    from ir_agent import materials, review_prompts, revision
     from ir_agent.analyst import FactCatalog, write_body
+
+    if out is not None:      # 上一次运行留下的回写产物与这次无关；撰写本身失败也不能留给产物清单
+        (Path(out) / f"争议记录_{revision.MODULE}.md").unlink(missing_ok=True)
+        (Path(out) / revision.LOOP_JSON).unlink(missing_ok=True)
 
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
                                   extra_periods=_catalog_periods(r))

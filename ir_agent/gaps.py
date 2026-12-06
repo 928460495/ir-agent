@@ -506,6 +506,17 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date,
                       host_check_degraded=degraded, **keep)
 
 
+def _from_web_or_missing(client, f: Factor, *args) -> FactorData:
+    """逐因子包一层：某个因子的审核循环里模型接口出错（ClaudeCliError 一族），只这个因子记缺失，
+    其余因子照常采集 —— 不让一次出错丢掉全部因子数据（终审 I4）。"""
+    from ir_agent.clients.claude_cli import ClaudeCliError
+    try:
+        return _from_web(client, f, *args)
+    except ClaudeCliError as e:
+        return FactorData(factor=f, status=MISSING,
+                          note=f"联网结论采集出错（{e.__class__.__name__}: {str(e)[:120]}）—— 取值为估计")
+
+
 def collect(client, decomps: list[Decomposition], ledger: FactLedger,
             corpus, industry: str, as_of: date,
             sections=None, annual_url: str = "",
@@ -533,7 +544,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
         if f.key not in pending or not _via_note(core, f):
             out[f.key] = fd
             return
-        got = _from_web(client, f, corpus, industry, as_of, base_end, judge)
+        got = _from_web_or_missing(client, f, corpus, industry, as_of, base_end, judge)
         if got.status != EXTERNAL:
             fd.note += f"（审核判「待采集」，已联网：{got.note}）"
             fd.clue_doubt = True
@@ -601,7 +612,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
                 source_excerpt=excerpt), core)
             continue
 
-        out[f.key] = _from_web(client, f, corpus, industry, as_of, base_end, judge)
+        out[f.key] = _from_web_or_missing(client, f, corpus, industry, as_of, base_end, judge)
     return out
 
 

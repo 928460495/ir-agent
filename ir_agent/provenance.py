@@ -18,7 +18,8 @@ _CITE = re.compile(r"「([^「」]+)」\s*(?:——|—|--)\s*([^「」\n。；;
 _URL = re.compile(r"https?://[^\s，。；、）)」》\"'<>]+")
 _TITLE = re.compile(r"《([^《》]+)》")
 _BARE = re.compile(r"「([^「」]+)」(?!\s*(?:——|—|--))")
-_PARAPHRASE = re.compile(r"转述|综合")
+# 只认明确的转述声明：「综合毛利率」「综合实力」等常见词里的「综合」不算
+_PARAPHRASE = re.compile(r"转述|综合自|综合(?:以下|上述)?(?:资料|报道|文章)|综合[\s：:]")
 _ANNUAL = re.compile(r"(?:本期|公司)?(?:年报|10-?K)", re.I)
 
 

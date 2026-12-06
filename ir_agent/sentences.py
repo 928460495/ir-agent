@@ -225,6 +225,11 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             chunks.append((k, new + "".join(lost) + s.sep))
         else:
             touched.add(k)
+            # 删去行末/段末句：保留它后面的换行，免得上一句与下一行并成一行
+            if "\n" in s.sep and chunks and not adds.get(k):
+                prev = chunks[-1][1]
+                if "\n" not in prev[len(prev.rstrip()):]:
+                    chunks.append((None, s.sep))
         for a in adds.get(k, []):
             chunks.append((None, fix(a.text) + s.sep))
     for a in tail:

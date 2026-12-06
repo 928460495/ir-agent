@@ -36,6 +36,8 @@ from ir_agent.methodology_review import Verdict
 Client = Callable[[str], str]
 
 MODULE = "研报正文"
+# 争议记录页脚：--value 之后没有门，研报已成稿，人直接在 report.md 里处理
+HOWTO = "研报已成稿（--value 之后没有门）：采用哪一版、或自行修改后，直接改 report.md 正文里对应的句子并删掉标记，无需重跑。"
 KIND = "挑战"
 LOOP_JSON = "report_loop.json"
 
@@ -249,6 +251,6 @@ def revise_in_loop(catalog: FactCatalog, draft: str, challenges: list[Challenge]
     notes += escalation.disclosure_lines(loop.escalation)
     if out is not None:
         if disputes:
-            escalation.write_record(Path(out), MODULE, disputes)
+            escalation.write_record(Path(out), MODULE, disputes, howto=HOWTO)
         (Path(out) / LOOP_JSON).write_text(RL.dump(loop), encoding="utf-8")
     return body, disputes, list(loop.rounds), notes

@@ -101,6 +101,11 @@ _PR_SKIP = {"因子数据"}
 _FRESH_RECORDS = {"因子联网结论", "驱动因子分解"}
 # 描述正在写的研报本身，与 report_loop.json 同理不收（上一轮的旧记录要到回写开始才删）
 _SELF_RECORDS = {"争议记录_研报正文.md"}
+# 简报之后的阶段才产生的争议记录：简报阶段目录里有，只会是上一轮留下的旧文件（终审 I1(f)）
+_LATER_RECORDS = {"争议记录_DCF判断项.md"}
+# 各模块的产出文件（判断这一模块本轮有没有产出）
+_MODULE_OUTPUT = {"factor_conclusions": ("factors.json",),
+                  "assumptions": ("assumptions.json", "assumptions.md")}
 # 简报阶段才新产生的模块
 _FRESH = {"drivers", "factor_conclusions"}
 
@@ -225,7 +230,8 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
     md_item(_row("brief.md"), "brief.md")
     md_item(_row("assumptions.md"), "assumptions.md")
 
-    records = sorted(p for p in out.glob("争议记录_*.md") if p.name not in _SELF_RECORDS)
+    skip = _SELF_RECORDS | (_LATER_RECORDS if brief else set())
+    records = sorted(p for p in out.glob("争议记录_*.md") if p.name not in skip)
     r_rule, r_disp = _row("争议记录的人工裁决"), _row("争议记录的讨论部分")
     if not records:
         items += [_Item(r_rule, "争议记录_*.md（人工裁决）", None),
@@ -239,7 +245,8 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
                            f"人工裁决：{'、'.join(picked) if picked else '未裁决'}", fresh))
         items.append(_Item(r_disp, f"{p.name}（讨论部分）", round_digest.dispute_digest(text), fresh))
 
-    # ── 第二层：逐轮概要，来自结构化记录 *_loop.json（旧目录没有就不收，说明表标未生成）──
+    # ── 第二层：逐轮概要，来自结构化记录 *_loop.json。模块产出在、记录不在（旧目录）→ 如实写
+    # 「本轮无结构化审核记录」；模块本身没产出才标本轮未生成（终审 I7）──
     r_loop = _row("各模块 *_rounds.md")
     mods = [("macro_view", "宏观定性"), ("strategy", "战略"), ("value_chain", "产业链"),
             ("drivers", "驱动因子分解"), ("factor_conclusions", "因子联网结论")]
@@ -248,7 +255,8 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
     for stem, title in mods:
         p = out / f"{stem}_loop.json"
         if not p.exists():
-            body = None
+            made = any((out / f).exists() for f in _MODULE_OUTPUT.get(stem, (f"{stem}.md",)))
+            body = round_digest.review_digest(None, title=title) if made else None
         else:
             raw = _json(p)
             if stem == "factor_conclusions" and isinstance(raw, dict) and raw:

@@ -4713,3 +4713,30 @@ def test_有中期却未锚定时横幅写明原因():
     txt = full._anchor_banner(cal, ["2026E", "2027E"])
     assert "2026E" in txt and "未锚定" in txt and "+9900.0%" in txt
     assert "判断项" in txt and "不进模型" not in txt
+
+
+def test_重跑brief_没有分解式也清掉上一轮的因子审核记录与争议记录(tmp_path, monkeypatch):
+    """终审 I1(c)：因子联网结论的旧产物在采集前无条件清掉（没有分解式 / 采集抛异常也清）。"""
+    from ir_agent import full
+
+    seq = _offline(monkeypatch, full)
+    _stub_brief(monkeypatch, full, seq)
+    monkeypatch.setattr(full, "_research_methodology", lambda *a, **k: (None, ""))
+    (tmp_path / "factor_conclusions_loop.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "争议记录_因子联网结论.md").write_text("旧", encoding="utf-8")
+    full.run_brief("600183", _PhaseR(), date(2026, 10, 12), tmp_path, "xhl")
+    assert not (tmp_path / "factor_conclusions_loop.json").exists()
+    assert not (tmp_path / "争议记录_因子联网结论.md").exists()
+
+
+def test_重跑brief_采集后没有争议_不写空的因子争议记录(tmp_path, monkeypatch):
+    from ir_agent import full
+
+    seq = _offline(monkeypatch, full)
+    _stub_brief(monkeypatch, full, seq)
+    (tmp_path / "factor_conclusions_loop.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "争议记录_因子联网结论.md").write_text("旧", encoding="utf-8")
+    full.run_brief("600183", _PhaseR(), date(2026, 10, 12), tmp_path, "xhl")
+    assert "因子采集" in seq
+    assert not (tmp_path / "factor_conclusions_loop.json").exists()
+    assert not (tmp_path / "争议记录_因子联网结论.md").exists()

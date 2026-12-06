@@ -84,3 +84,25 @@ def test_转述标题不存在_出处不存在附最接近():
 def test_转述的文章晚于研究时点():
     r = P.resolve("转述：综合 《晚到的文章》", C(B), as_of=AS_OF)
     assert r.problems and r.problems[0].startswith("出处晚于研究时点：")
+
+
+def test_综合毛利率加书名号_不当转述():
+    r = P.resolve("公司综合毛利率提升，《关于促进行业发展的指导意见》提出支持。", C(A), as_of=AS_OF)
+    assert r.problems == []
+
+
+def test_综合实力加书名号_不当转述():
+    r = P.resolve("公司综合实力居行业前列，《行业白皮书》将其列为龙头。", C(A), as_of=AS_OF)
+    assert r.problems == []
+
+
+def test_综合自书名号_仍按转述解析():
+    r = P.resolve("玻纤价格企稳，综合自《建材月报》。", C(A), as_of=AS_OF)
+    assert r.docs == [A] and not r.verbatim and r.problems == []
+    r = P.resolve("玻纤价格企稳，综合自《建材周报》。", C(A), as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处不存在：")
+
+
+def test_综合空格加机构书名号_仍按转述解析():
+    r = P.resolve("规模 | 综合 国信证券《建材周报》", C(A), as_of=AS_OF)
+    assert r.problems and r.problems[0].startswith("出处不存在：")

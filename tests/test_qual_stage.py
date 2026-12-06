@@ -420,3 +420,25 @@ def test_定性老目录审核json没有escalation_不崩(tmp_path):
     _call(tmp_path, _passed)
     _, st, _c = _call(tmp_path, _passed)
     assert "审核者亲改" not in full._qual_section([st])
+
+
+def test_定性模块争议记录页脚_重跑analyse刷新门一(tmp_path):
+    from ir_agent import escalation
+    _call(tmp_path, _disputed_view)
+    rec = (tmp_path / "争议记录_战略分析.md").read_text(encoding="utf-8")
+    assert rec.rstrip().endswith(escalation.HOWTO_QUAL)
+    assert "重跑 --analyse（不调模型）刷新门①清单" in escalation.HOWTO_QUAL
+
+
+def test_定性模块有争议后重新生成且干净通过_不留旧争议记录与loop_json(tmp_path):
+    """终审 I1(a)：重新生成前清掉同名旧产物；读回路径（稿子还在）不动人裁决过的记录。"""
+    _call(tmp_path, _disputed_view)
+    rec, loop = tmp_path / "争议记录_战略分析.md", tmp_path / "strategy_loop.json"
+    assert rec.exists() and loop.exists()
+    _call(tmp_path, _disputed_view)                # 稿子还在：读回，不碰记录
+    assert rec.exists() and loop.exists()
+    (tmp_path / "strategy.md").unlink()           # 人删稿要求重写
+    view, st, calls = _call(tmp_path, _passed)
+    assert calls == [1] and st["state"] == "审核通过"
+    assert not rec.exists(), "干净通过后不得留旧争议记录"
+    assert not loop.exists(), "本轮没有循环记录，旧的 strategy_loop.json 不得留下"

@@ -167,7 +167,7 @@ def test_争议概要_用生产者真实历史格式(tmp_path):
     h2 = (f"第2轮　涉及句：S12：{long_sent}　审核：{v.line()}　撰写者补丁：改S12：新句　代码：（无）")
     d = E.Dispute(kind="数字", item="营收", sentences=(12,), history=[h1, h2],
                   self_edit="收入约 3.9 亿元。全文", second="复核通过。其余", anchor="营收-1")
-    path = E.write_record(tmp_path, "战略分析", [d])
+    path = E.write_record(tmp_path, "战略分析", [d], howto=E.HOWTO_QUAL)
     out = RD.dispute_digest(path.read_text(encoding="utf-8"))
     assert "第1轮" in out and "第2轮" in out
     assert "致命" in out and "出处里找不到 4.3 亿。" in out

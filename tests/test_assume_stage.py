@@ -248,3 +248,83 @@ def test_升级稿读不出_门三停下写争议记录_不写审核通过(tmp_p
     assert not (tmp_path / full.ASSUMPTIONS_REVIEW_JSON).exists()
     assert not (tmp_path / full.ASSUMPTIONS_JSON).exists()
     assert full.ASSUMPTIONS_ART not in arts
+
+
+def test_DCF判断项争议记录页脚_与停下消息同一做法(tmp_path, monkeypatch):
+    from ir_agent import full
+    _setup(monkeypatch)
+    judge = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+    msg, _ = _propose(tmp_path, _Client(judge))
+    rec = (tmp_path / "争议记录_DCF判断项.md").read_text(encoding="utf-8")
+    howto = "（撰写者第 3 轮稿）为底稿改好，存为 {} 后跑 --value --approved-by（签名即为确认，不再送审）"
+    assert "以 assumptions_failed.json" + howto.format("assumptions.json") in rec
+    assert (f"以 {tmp_path / full.ASSUMPTIONS_FAILED_JSON}"
+            + howto.format(tmp_path / full.ASSUMPTIONS_JSON)) in msg
+    assert "--analyse" not in rec
+
+
+def test_研报撰写失败_旧的研报正文争议记录不进产物清单(tmp_path, monkeypatch):
+    """终审 I1(e)：run_valuation 只在研报成稿（`full` 非空）时列「争议记录（研报正文）」。"""
+    import shutil
+    from types import SimpleNamespace
+
+    from ir_agent import assume_review, dcf, full
+    _setup5(monkeypatch)
+    judge = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+    _propose(tmp_path, _Client(judge, _full_rows()))
+    shutil.copy(tmp_path / full.ASSUMPTIONS_FAILED_JSON, tmp_path / full.ASSUMPTIONS_JSON)
+    (tmp_path / full.BRIEF).write_text("## 一、结论\n正文。", encoding="utf-8")
+    (tmp_path / "争议记录_研报正文.md").write_text("旧的", encoding="utf-8")
+
+    def boom(*a, **k):
+        raise AssertionError("不该调模型 / 送审")
+    monkeypatch.setattr(full, "make_client", boom)
+    monkeypatch.setattr(assume_review, "fill_and_review", boom)
+    monkeypatch.setattr(assume_review, "review", boom)
+    monkeypatch.setattr(full, "_analyse_facts", lambda *a, **k: ({}, {}, []))
+    monkeypatch.setattr(full, "_restore_openweb", lambda *a, **k: [])
+    monkeypatch.setattr(full, "_restore_announce", lambda *a, **k: [])
+    monkeypatch.setattr(full, "_refresh_external_md", lambda *a, **k: None)
+    monkeypatch.setattr(full, "_safe_dashboard", lambda *a, **k: None)
+    monkeypatch.setattr(full, "_readable_views", lambda *a, **k: {})
+    monkeypatch.setattr(full, "_media_tier_note", lambda *a, **k: [])
+    res = SimpleNamespace(workbook=str(tmp_path / "model.xlsx"), summary=lambda: "DCF",
+                          verified=True, crosscheck=[], warnings=[], anchor_note="",
+                          anchor_doubt="", anchor_rule="", upside=None, value_per_share=1.0,
+                          price=1.0, wacc=0.08, terminal_share=0.5)
+    monkeypatch.setattr(dcf, "run", lambda *a, **k: res)
+    monkeypatch.setattr(dcf, "to_facts", lambda *a, **k: [])
+    monkeypatch.setattr(full, "_relative_valuation", lambda *a, **k: (None, []))
+    # 撰写失败：返回 full=None（真实的 _write_full_report 会先清掉旧记录，这里钉住清单本身的守卫）
+    monkeypatch.setattr(full, "_write_full_report",
+                        lambda *a, **k: (None, 0.0, "完整研报（撰写失败）", "", ""))
+
+    class R(_R):
+        corpus = None
+        store = None
+        as_of = date(2026, 9, 7)
+    o = full.run_valuation("600584", R(), date(2026, 9, 7), tmp_path, "甲")
+    assert "争议记录（研报正文）" not in o.artifacts
+    assert any("撰写失败" in x for x in o.skipped)
+
+
+def test_有争议后重跑_干净通过或接口出错_不留旧争议记录与loop_json(tmp_path, monkeypatch):
+    """终审 I1(d)：判断项重新生成前清掉 争议记录_DCF判断项.md 与 assumptions_loop.json。"""
+    from ir_agent import full
+    from ir_agent.clients.claude_cli import ClaudeCliTimeout
+    _setup(monkeypatch)
+    judge = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+    _propose(tmp_path, _Client(judge))
+    rec, loop = tmp_path / "争议记录_DCF判断项.md", tmp_path / "assumptions_loop.json"
+    assert rec.exists() and loop.exists()
+
+    def down(prompt):
+        raise ClaudeCliTimeout("超时")
+    msg, _ = _propose(tmp_path, down)
+    assert "ClaudeCliTimeout" in msg
+    assert not rec.exists() and not loop.exists()
+    _propose(tmp_path, _Client(judge))
+    assert rec.exists()
+    msg, arts = _propose(tmp_path, _Client(Judge()))
+    assert full.ASSUMPTIONS_ART in arts, msg
+    assert not rec.exists(), "干净通过后不得留旧争议记录"

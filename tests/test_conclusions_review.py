@@ -471,3 +471,148 @@ def test_旧目录没有loop_json也没有factors_json_不崩(tmp_path):
     (tmp_path / "factor_conclusions_loop.json").write_text("{坏的", encoding="utf-8")   # 坏 json 也不崩
     full._write_review(tmp_path, None, None, (), None)
     assert "审核者亲改" not in (tmp_path / full.REVIEW_MD).read_text(encoding="utf-8")
+
+
+def test_因子联网结论争议记录页脚_与门二拒签消息同一做法(fetched, tmp_path, monkeypatch):
+    import datetime
+
+    from ir_agent import full
+    writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)
+    fd = _web(writer, Judge())
+    full._write_factor_records(tmp_path, {"capacity": fd})
+    rec = (tmp_path / "争议记录_因子联网结论.md").read_text(encoding="utf-8")
+    howto = "改写或删掉 factors.json 里该结论末尾的标记，即视为已裁决"
+    assert howto in rec and "再签门②" in rec
+    assert "--analyse" not in rec
+    # 门② 拒签消息说的是同一做法
+    (tmp_path / full.BRIEF).write_text("x", encoding="utf-8")
+    (tmp_path / full.STANCE_B).write_text("{}", encoding="utf-8")
+    (tmp_path / full.FACTORS_JSON).write_text(json.dumps(
+        {"factors": {"capacity": {"status": "外部来源", "findings": [{"claim": fd.findings[0].claim}]}}},
+        ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(full, "_unresolved_factor_marks", lambda out: ["m"])
+
+    class _RR:
+        period = "2025FY"
+    with pytest.raises(SystemExit) as e:
+        full.run_assume("600584", _RR(), datetime.date(2026, 10, 1), tmp_path, "xhl")
+    assert howto in str(e.value)
+
+
+def test_单个因子联网出错_只该因子缺失_其余因子照常采集(fetched):
+    """终审 I4：一个因子的审核循环里模型接口出错（ClaudeCliError 一族），不能把全部因子数据丢掉。"""
+    from ir_agent.clients.claude_cli import ClaudeCliTimeout
+
+    class W:
+        def __call__(self, prompt):
+            if "坏因子" in prompt:
+                raise ClaudeCliTimeout("调用超时 900s")
+            return f"{ART1}\n{GOOD}\n"
+
+    broken = Factor(key="broken", label="坏因子", unit="变化率", source_hint="")
+    d = Decomposition(target="revenue", op=Op.MULTIPLY, factors=[broken, _factor()])
+    data = G.collect(W(), [d], FactLedger(), Corpus(as_of=AS_OF), "电子/元件", AS_OF,
+                     sections=None, judge=Judge())
+    assert data["broken"].status == G.MISSING
+    assert data["broken"].note.startswith("联网结论采集出错（ClaudeCliTimeout")
+    assert data["broken"].note.endswith("—— 取值为估计")
+    assert data["capacity"].status == G.EXTERNAL
+    assert [c.claim for c in data["capacity"].findings] == ["名义产能约120万吨"]
+
+
+def test_审核者调用出错_同样只该因子缺失(fetched):
+    from ir_agent.clients.claude_cli import ClaudeCliTransient
+
+    def judge(prompt):
+        raise ClaudeCliTransient("Response stalled mid-stream")
+
+    d = Decomposition(target="revenue", op=Op.MULTIPLY, factors=[_factor()])
+    data = G.collect(Writer(f"{ART1}\n{GOOD}\n"), [d], FactLedger(), Corpus(as_of=AS_OF),
+                     "电子/元件", AS_OF, sections=None, judge=judge)
+    assert data["capacity"].status == G.MISSING
+    assert "联网结论采集出错（ClaudeCliTransient" in data["capacity"].note
+
+
+class _Signed(Exception):
+    pass
+
+
+def _disputed_factor_state(tmp_path, fetched_fd):
+    """跑过一次 --brief、因子结论有争议：state.json 的 md["因子数据"] 里带着因子争议标记。"""
+    summ = G.summary({"capacity": fetched_fd})
+    assert MARK in summ
+    for f in ("macro_view.md", "strategy.md", "value_chain.md"):
+        (tmp_path / f).write_text("定稿。", encoding="utf-8")
+    (tmp_path / "state.json").write_text(json.dumps(
+        {"md": {"战略": "摘要", "因子数据": summ}, "pr": {"战略": "摘要"}}, ensure_ascii=False),
+        encoding="utf-8")
+
+
+def test_因子争议后重跑brief_不被state里的因子标记挡住(fetched, tmp_path, monkeypatch):
+    """终审 I3(a)：state.json 的旧标记检查只看门① 的三段（宏观定性、战略、产业链）。"""
+    import datetime
+
+    from ir_agent import full
+    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), Judge())
+    _disputed_factor_state(tmp_path, fd)
+
+    def signed(*a, **k):
+        raise _Signed()
+    monkeypatch.setattr(full, "_sign_sources", signed)
+    with pytest.raises(_Signed):
+        full.run_brief("600176", None, datetime.date(2026, 10, 17), tmp_path, "xhl")
+
+
+def test_门一三段state里留着旧标记_重跑brief仍被挡(tmp_path, monkeypatch):
+    import datetime
+
+    from ir_agent import full
+    mk = "【待人工裁决：争议记录_战略分析.md#买方议价】"
+    for f in ("macro_view.md", "strategy.md", "value_chain.md"):
+        (tmp_path / f).write_text("定稿。", encoding="utf-8")
+    for md, pr in (({"产业链": "x" + mk}, {}), ({}, {"宏观定性": "x" + mk})):
+        (tmp_path / "state.json").write_text(json.dumps({"md": md, "pr": pr}, ensure_ascii=False),
+                                             encoding="utf-8")
+        monkeypatch.setattr(full, "_sign_sources", lambda *a, **k: pytest.fail("不得签名"))
+        with pytest.raises(SystemExit, match="state.json 里还留着旧的争议条目"):
+            full.run_brief("600176", None, datetime.date(2026, 10, 17), tmp_path, "xhl")
+
+
+def test_assume的判断项材料按人裁决后的factors_json重渲染因子数据(fetched, tmp_path, monkeypatch):
+    """终审 I3(b)：run_assume 交给判断项的 md["因子数据"] 不能是 state.json 里带旧标记的那份。"""
+    import datetime
+    from types import SimpleNamespace
+
+    from ir_agent import full
+    from ir_agent.stance import StanceResult
+    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), Judge())
+    _disputed_factor_state(tmp_path, fd)
+    raw = G.to_json({"capacity": fd})
+    for c in raw["factors"]["capacity"]["conclusions"]:        # 人在门② 改写结论、删掉标记
+        c["claim"] = "名义产能约120万吨（人工改写）"
+    (tmp_path / full.FACTORS_JSON).write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / full.BRIEF).write_text("简报", encoding="utf-8")
+    (tmp_path / full.STANCE_B).write_text(json.dumps(StanceResult(round_="B").to_json(),
+                                                     ensure_ascii=False), encoding="utf-8")
+    meth = SimpleNamespace(model=[Decomposition(target="revenue", op=Op.MULTIPLY,
+                                                factors=[_factor()])])
+    seen = {}
+
+    def propose(code, r, body, md, *a, **k):
+        seen["md"] = dict(md)
+        return ""
+    monkeypatch.setattr(full, "_read_drivers", lambda out: (meth, ""))
+    monkeypatch.setattr(full, "_propose_assumptions", propose)
+    monkeypatch.setattr(full, "_method_review_lines", lambda out, m: [])
+    monkeypatch.setattr(full, "_analyse_facts", lambda *a, **k: None)
+    monkeypatch.setattr(full, "_restore_corpus", lambda *a, **k: [])
+    monkeypatch.setattr(full, "make_client", lambda **k: SimpleNamespace(total_cost_usd=0.0))
+    monkeypatch.setattr(full, "_save_state", lambda *a, **k: None)
+    monkeypatch.setattr(full, "_readable_views", lambda *a, **k: None)
+    r = SimpleNamespace(code="600176", period="2025FY")
+    full.run_assume("600176", r, datetime.date(2026, 10, 17), tmp_path, "xhl")
+    from ir_agent import escalation
+    got = seen["md"]["因子数据"]
+    assert not escalation.MARKER_RE.search(got), "人已裁决，旧标记不得再进判断项材料"
+    assert "以下因子结论经三轮审核与升级仍有争议" not in got
+    assert "名义产能约120万吨（人工改写）" in got

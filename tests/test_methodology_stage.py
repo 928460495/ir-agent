@@ -199,3 +199,47 @@ def test_升级稿读不出_退回第3稿_争议停下_不写审核通过的指�
     assert (tmp_path / "争议记录_驱动因子分解.md").exists()
     assert not (tmp_path / full.DRIVERS_REVIEW_JSON).exists()
     assert not (tmp_path / full.DRIVERS_MD).exists()
+
+
+def test_驱动因子分解争议记录页脚_与停下消息同一做法(tmp_path, monkeypatch):
+    from ir_agent import full
+    _setup(monkeypatch)
+    w = _Writer(DSL, "改 S1: 模式: 水平", "改 S1: 模式: 水平")
+    j = Judge({"模式": "致命"}, sentences={"模式": (1,)})
+    with pytest.raises(full.MethodologyStop) as e:
+        full._research_methodology("600584", _R(), tmp_path, w, judge=j)
+    rec = (tmp_path / "争议记录_驱动因子分解.md").read_text(encoding="utf-8")
+    howto = "（撰写者第 3 轮稿），存为 {} 后重跑 --brief（签名即为确认）"
+    assert "改 drivers_disputed.md" + howto.format("drivers.md") in rec
+    assert f"改 {tmp_path / 'drivers_disputed.md'}" + howto.format(tmp_path / "drivers.md") in str(e.value)
+    assert "--analyse" not in rec
+
+
+def test_有争议后重跑干净通过_不留旧争议记录与争议稿(tmp_path, monkeypatch):
+    """终审 I1(b)：重新预研前清掉 争议记录_驱动因子分解.md、drivers_loop.json、drivers_disputed.md。"""
+    from ir_agent import full
+    _setup(monkeypatch)
+    w = _Writer(DSL, "改 S1: 模式: 水平", "改 S1: 模式: 水平")
+    with pytest.raises(full.MethodologyStop):
+        full._research_methodology("600584", _R(), tmp_path, w,
+                                   judge=Judge({"模式": "致命"}, sentences={"模式": (1,)}))
+    rec, disputed = tmp_path / "争议记录_驱动因子分解.md", tmp_path / "drivers_disputed.md"
+    assert rec.exists() and disputed.exists()
+    m, _ = full._research_methodology("600584", _R(), tmp_path, _Writer(DSL), judge=Judge())
+    assert m is not None and (tmp_path / full.DRIVERS_MD).exists()
+    assert not rec.exists() and not disputed.exists()
+
+
+def test_有争议后重跑审核未完成_不留旧loop_json(tmp_path, monkeypatch):
+    from ir_agent import full
+    _setup(monkeypatch)
+    w = _Writer(DSL, "改 S1: 模式: 水平", "改 S1: 模式: 水平")
+    with pytest.raises(full.MethodologyStop):
+        full._research_methodology("600584", _R(), tmp_path, w,
+                                   judge=Judge({"模式": "致命"}, sentences={"模式": (1,)}))
+    assert (tmp_path / "drivers_loop.json").exists()
+    with pytest.raises(full.MethodologyStop, match="审核未完成"):
+        full._research_methodology("600584", _R(), tmp_path, _Writer(DSL),
+                                   judge=Judge(skip={("模式", "模式")}))
+    assert not (tmp_path / "drivers_loop.json").exists()
+    assert not (tmp_path / "争议记录_驱动因子分解.md").exists()

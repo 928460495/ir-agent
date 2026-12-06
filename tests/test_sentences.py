@@ -144,3 +144,35 @@ def test_改带标记的句子_补回原标记():
     assert a.text == f"甲。乙改。{MK}丙。" and not a.rejected
     b = S.apply(t, [S.Patch("改", 2, f"乙改。{MK}")], named={2}, allow_append=False)
     assert b.text == a.text
+
+
+def test_删段末句_保留段落换行():
+    t = "## 二、经营\n\n收入增长。利润下滑。\n\n## 三、风险"
+    a = S.apply(t, [S.Patch("删", 3)], named={3}, allow_append=False)
+    assert a.text == "## 二、经营\n\n收入增长。\n\n## 三、风险"
+    assert a.old_to_new == {1: [1], 2: [2], 3: [], 4: [3]}
+
+
+def test_删行末句_保留行内换行():
+    t = "- 论断：A。B\n- 依据：C。"
+    a = S.apply(t, [S.Patch("删", 2)], named={2}, allow_append=False)
+    assert a.text == "- 论断：A。\n- 依据：C。"
+    assert a.old_to_new == {1: [1], 2: [], 3: [2]}
+
+
+def test_删整段唯一句_不多出空行():
+    t = "甲。\n\n乙。\n\n丙。"
+    a = S.apply(t, [S.Patch("删", 2)], named={2}, allow_append=False)
+    assert a.text == "甲。\n\n丙。"
+
+
+def test_删末句后再增_不重复换行():
+    t = "甲。乙。\n\n丙。"
+    a = S.apply(t, [S.Patch("删", 2), S.Patch("增", 2, "新。")], named={2}, allow_append=False)
+    assert a.text == "甲。新。\n\n丙。"
+
+
+def test_删末句修复后_往返与空补丁不变():
+    for t in ("## 二、经营\n\n收入增长。利润下滑。\n\n## 三、风险", "- 论断：A。B\n- 依据：C。"):
+        assert "".join(s.text + s.sep for s in S.split(t)) == t
+        assert S.apply(t, [], named=set(), allow_append=False).text == t

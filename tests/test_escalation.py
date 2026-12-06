@@ -307,7 +307,7 @@ def test_标记与争议记录(tmp_path):
     assert out == "甲。乙。【待人工裁决：争议记录_战略分析.md#买方议价】"
     mid = E.mark("甲。乙。丙。", [d], "战略分析")
     assert mid == "甲。乙。【待人工裁决：争议记录_战略分析.md#买方议价】丙。"
-    p = E.write_record(tmp_path, "战略分析", [d])
+    p = E.write_record(tmp_path, "战略分析", [d], howto=E.HOWTO_QUAL)
     text = p.read_text(encoding="utf-8")
     assert p.name == "争议记录_战略分析.md" and "采用撰写者稿" in text
     assert "采用审核者亲改稿" in text and "自行修改" in text

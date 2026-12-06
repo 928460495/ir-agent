@@ -167,7 +167,9 @@ def test_旧目录无loop_json_不崩(tmp_path):
     _w(d, "drivers_loop.json", "{坏的")
     text, notes = materials.build_pack(d, _ledger(), AS_OF, stage="brief")
     rows = _table(text)
-    assert any("macro_view_loop.json" in r and "本轮未生成" in r for r in rows)
+    # macro_view.md 在、loop 不在：旧目录如实写无结构化记录，不标「本轮未生成」（终审 I7）
+    assert any("macro_view_loop.json" in r and "本轮未生成" not in r for r in rows)
+    assert "宏观定性：（本轮无结构化审核记录）" in text
     assert "（本轮无结构化审核记录）" in text           # 读不回的 JSON 给占位而不是崩
     assert "GATE1-macro_view.md" in text
 
@@ -297,3 +299,31 @@ def test_降级第四步_合并行出现_口径说明去掉占位符行(tmp_path
     assert len(notes) == 4
     assert "第 1–2 轮：致命 2 项" in text
     assert "KEEP-LINE" in text and "DROP-LINE" not in text
+
+
+def test_旧目录有模块稿无loop_json_写无结构化审核记录_模块没产出才写本轮未生成(tmp_path):
+    """终审 I7：<stem>.md 在、<stem>_loop.json 不在 → 「（本轮无结构化审核记录）」；模块本身没产出才「本轮未生成」。"""
+    d = _run_dir(tmp_path, loops=False, report=True)
+    (d / "assumptions_loop.json").unlink()
+    (d / "value_chain.md").unlink()
+    text, _ = materials.build_pack(d, _ledger(), AS_OF, stage="report")
+    rows = _table(text)
+    for stem, title in (("macro_view", "宏观定性"), ("strategy", "战略"), ("drivers", "驱动因子分解"),
+                        ("factor_conclusions", "因子联网结论"), ("assumptions", "DCF 判断项")):
+        row = next(r for r in rows if f"{stem}_loop.json" in r)
+        assert "本轮未生成" not in row, stem
+        assert f"{title}：（本轮无结构化审核记录）" in text, stem
+    row = next(r for r in rows if "value_chain_loop.json" in r)
+    assert "本轮未生成" in row
+    assert "产业链：（本轮无结构化审核记录）" not in text
+
+
+def test_简报阶段不收后续阶段的争议记录(tmp_path):
+    """终审 I1(f)：简报阶段目录里的 争议记录_DCF判断项.md 只会是上一轮留下的旧文件。"""
+    d = _run_dir(tmp_path)
+    _w(d, "争议记录_DCF判断项.md", "# 争议记录：DCF判断项\n\n## [后果] 营收路径　#营收路径\n\n"
+       "- 争议句（终稿句号）：S1\n\n## 请选择\n\n- [ ] 采用撰写者稿\n")
+    b, _ = materials.build_pack(d, _ledger(), AS_OF, stage="brief")
+    assert "争议记录_DCF判断项.md" not in b
+    r, _ = materials.build_pack(d, _ledger(), AS_OF, stage="report")
+    assert "争议记录_DCF判断项.md（人工裁决）" in r

@@ -465,7 +465,12 @@ def settle(res, record: dict):
     return dataclasses.replace(res, verdicts=out, escalation=dict(record or {}))
 
 
-def write_record(out: Path, module: str, disputes: list) -> Path:
+# 定性模块（宏观/战略/产业链）的处理办法；与 run_brief 拒签消息说的是同一做法。
+HOWTO_QUAL = "处理后删掉稿子里对应的标记，再重跑 --analyse（不调模型）刷新门①清单；修改并签名即为确认。"
+
+
+def write_record(out: Path, module: str, disputes: list, *, howto: str) -> Path:
+    """`howto`：记录页脚的处理办法 —— 各模块不同，要与该模块的停下 / 拒签消息说同一件事。"""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"争议记录_{module}.md"
@@ -486,7 +491,7 @@ def write_record(out: Path, module: str, disputes: list) -> Path:
         parts.append("")
     parts.append("## 请选择\n")
     parts += ["- [ ] 采用撰写者稿", "- [ ] 采用审核者亲改稿", "- [ ] 自行修改",
-              "", "处理后删掉稿子里对应的标记，再重跑 --analyse（不调模型）刷新门①清单；修改并签名即为确认。", ""]
+              "", howto, ""]
     path.write_text("\n".join(parts), encoding="utf-8")
     return path
 
