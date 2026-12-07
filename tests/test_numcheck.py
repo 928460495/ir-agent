@@ -19,7 +19,7 @@ def test_互认_中文整数与万亿后缀():
 
 
 def test_找不到的数字():
-    out = N.check("出货 78 万台", ["出货约 77 万台"], sentence_id=3)
+    out = N.check("出货 ⟨78 万台⟩", ["出货约 77 万台"], sentence_id=3)
     assert [(i.sentence_id, i.text, i.kind) for i in out] == [(3, "78", "数字找不到")]
 
 
@@ -66,3 +66,65 @@ def test_算式_破折号当减号():
     src = ["今年 9 亿，去年 10 亿"]
     assert N.check("下降 10%（算式：9 ÷ 10 – 1）", src) == []
     assert N.check("下降 10%（算式：9 ÷ 10 — 1）", src) == []
+
+
+# ---- 数字声明制（spec 2026-12-07-declared-numbers）----
+def test_未声明的小整数不报问题():
+    s = "不确定性第1条，1级能效，10家"
+    assert N.check(s, [""]) == []
+    assert N.undeclared(s) == ["1", "10"]
+    assert N.unverified_fact(s, 23) == "S23 未核数字：1、10"
+    assert N.unverified_fact(s) == "未核数字：1、10"
+    assert N.unverified_fact("没有数字", 2) is None
+
+
+def test_标签数字找不到_报数字找不到():
+    out = N.check("毛利率 ⟨8.4%⟩", ["毛利率 7.9%"])
+    assert len(out) == 1 and out[0].kind == "数字找不到" and "8.4" in out[0].detail
+
+
+def test_标签数字找到_不报():
+    assert N.check("总销量 ⟨19,839 万台⟩", ["总销量19,839万台"]) == []
+
+
+def test_标签内区间逐个核():
+    assert N.check("⟨3–5%⟩", ["3%至5%"]) == []
+    out = N.check("⟨3–6%⟩", ["3%至5%"])
+    assert [i.text for i in out] == ["6"]
+
+
+def test_引号内数字视为已声明():
+    out = N.check("「同比下降8.4%」", [""])
+    assert [i.text for i in out] == ["8.4"]
+    assert N.declared("「同比下降8.4%」第2条") == ["8.4"]
+    assert N.undeclared("「同比下降8.4%」第2条") == ["2"]
+
+
+def test_算式照核且算式内标签被忽略():
+    assert N.check("增长 25%（算式：⟨15⟩ ÷ 12 − 1）", ["15 12"]) == []
+    assert N.check("增长 ⟨25%⟩（算式：15 ÷ 12 − 1）", ["15 12"]) == []
+
+
+def test_标签写坏_报数字标签():
+    assert any(i.kind == "数字标签" for i in N.check("毛利率 ⟨8.4%", [""]))
+    assert any(i.kind == "数字标签" for i in N.check("⟨百分之十⟩", [""]))
+
+
+def test_形近括号当标签():
+    for x in ("<8.4%>", "〈8.4%〉", "＜8.4%＞"):
+        assert N.declared(x) == ["8.4"], x
+        assert N.strip_number_tags(x) == "8.4%", x
+        assert [i.text for i in N.check(x, [""])] == ["8.4"], x
+    assert N.strip_number_tags("⟨19,839 万台⟩") == "19,839 万台"
+    assert N.declared("〈2.5亿美元〉") == ["2.5"]
+
+
+def test_形近括号非数值不当标签():
+    for x in ("PE<10", "a<10、b>5", "〈管理层讨论〉第3节", "（同比 8.4%）", "(8.4%)"):
+        assert N.check(x, [""]) == [], x
+        assert N.strip_number_tags(x) == x, x
+        assert N.declared(x) == [], x
+
+
+def test_numbers语义不变():
+    assert N.numbers("⟨8.4%⟩ 第1条") == ["8.4", "1"]

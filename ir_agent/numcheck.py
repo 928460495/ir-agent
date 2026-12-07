@@ -3,6 +3,10 @@
 约定（spec 5.1，U1–U4）：
 - 数字一律写阿拉伯数字；核对时保留中文数字与阿拉伯数字的互认（两千=2000、十二万亿=12）。
 - 不核单位，数值照抄原文。
+- **数字声明制**（spec 2026-12-07-declared-numbers）：只核**已声明**的数字 —— `⟨数值⟩` 标签里的
+  （形近 `〈〉<>＜＞` 仅当括号内是「数值 + 可选单位」时算标签，圆括号永远不算）、引号「…」里的、
+  算式。其余数字为**未声明**，不报问题，由 `unverified_fact` 列成「未核数字」交审核者。
+  标签写坏（`⟨` 没闭合、标签里没有阿拉伯数字）报「数字标签」。`numbers()` 仍返回全部数字。
 - 算式写成「（算式：<表达式>）」：每个操作数要在出处里找得到（1 与 100 豁免），
   重算后与紧挨在前的结果 x 比对，容差 |x − v| ≤ 0.5 × 10^(−d)，d 为 x 的小数位数；
   x 后紧跟 %、个百分点、pp 时，v 或 100v 任一满足即通过。
@@ -26,6 +30,12 @@ _NUM = re.compile(r"\d+(?:\.\d+)?")
 _SENT_ID = re.compile(r"\[S\d+\]")
 _FORMULA_HEAD = re.compile(r"算式\s*[:：]")
 _PRE_X = re.compile(r"(\d+(?:\.\d+)?)\s*(%|个百分点|pp)?\s*$")
+# 数字标签：⟨…⟩ 任意内容；形近括号只认「数值 + 可选单位（≤4 字）」
+_LOOK_BODY = r"[+\-−]?\d[\d.,，%‰\s–—\-~～]*?(?:[\u4e00-\u9fffA-Za-z]{1,4})?"
+TAG_RE = re.compile(r"⟨([^⟨⟩\n]*)⟩|[〈<＜]\s*(" + _LOOK_BODY + r")\s*[〉>＞]")
+_QUOTE_RE = re.compile(r"「([^「」]*)」")
+_BEFORE_FORMULA = re.compile(r"(?:" + TAG_RE.pattern + r")(?=\s*[（(]?\s*算式)")
+_FORMULA_SPAN = re.compile(r"算式\s*[:：][^）)。；;\n]*")
 _CN_RUN = re.compile(r"[零一二三四五六七八九十百千两]+")
 _CN_DIGIT = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"两": 2}
 _CN_UNIT = {"十": 10, "百": 100, "千": 1000}
@@ -105,8 +115,67 @@ def _bare(text: str) -> str:
 
 
 def numbers(text: str) -> list[str]:
-    """待核数字：去重、保持出现顺序、已去千分位。"""
+    """正文里的全部数字（不分是否声明）：去重、保持出现顺序、已去千分位。"""
     return list(dict.fromkeys(_NUM.findall(_bare(text))))
+
+
+def _tag_text(m: re.Match) -> str:
+    return m.group(1) if m.group(1) is not None else m.group(2)
+
+
+def strip_number_tags(text: str) -> str:
+    """人读产物用：`⟨8.4%⟩` → `8.4%`（形近标签同理），其余原样。"""
+    return TAG_RE.sub(_tag_text, text or "")
+
+
+def _split(text: str):
+    """→ (已声明数字, 未声明数字, 算式列表, 坏标签说明列表)。
+
+    紧挨算式之前的标签与算式里的标签先去掉（算式按既有规则核，不重复核）。"""
+    t = _BEFORE_FORMULA.sub(_tag_text, page_form(text or ""))
+    t = _FORMULA_SPAN.sub(lambda m: strip_number_tags(m.group(0)), t)
+    rest, forms = _extract_formulas(t)
+    decl: list[str] = []
+    bad: list[str] = []
+
+    def take_tag(m: re.Match) -> str:
+        body = _tag_text(m)
+        got = _NUM.findall(page_form(body))
+        if not got:
+            bad.append(f"标签 {m.group(0)} 里没有阿拉伯数字")
+        decl.extend(got)
+        return " "
+
+    rest = TAG_RE.sub(take_tag, rest)
+    if "⟨" in rest or "⟩" in rest:
+        bad.append("「⟨」「⟩」没有成对出现")
+        rest = rest.replace("⟨", " ").replace("⟩", " ")
+
+    def take_quote(m: re.Match) -> str:
+        decl.extend(numbers(m.group(1)))
+        return " "
+
+    rest = _QUOTE_RE.sub(take_quote, rest)
+    return list(dict.fromkeys(decl)), numbers(rest), forms, bad
+
+
+def declared(text: str) -> list[str]:
+    """已声明的数字（标签里、引号里），去重、按序；算式里的不在此列。"""
+    return _split(text)[0]
+
+
+def undeclared(text: str) -> list[str]:
+    """未声明的数字（豁免之外、不在标签/引号/算式里）。"""
+    return _split(text)[1]
+
+
+def unverified_fact(text: str, sentence_id: int | None = None) -> str | None:
+    """`S23 未核数字：1、10`；没有未声明数字时 None。"""
+    nums = undeclared(text)
+    if not nums:
+        return None
+    head = f"S{sentence_id} " if sentence_id is not None else ""
+    return f"{head}未核数字：{'、'.join(nums)}"
 
 
 def _cn_values(page: str) -> set[Decimal]:
@@ -185,11 +254,13 @@ def _check_formula(f: _Formula, pages: list[str], sid: int | None) -> list[NumIs
 
 
 def check(text: str, sources: list[str], *, sentence_id: int | None = None) -> list[NumIssue]:
+    """只核已声明的数字与算式；未声明的数字不在这里报（见 `unverified_fact`）。"""
     pages = [page_form(s) for s in sources]
-    issues = [NumIssue(sentence_id, n, "数字找不到", f"数字 {n} 在所引出处里找不到")
-              for n in numbers(text)
-              if not any(has_number(p, n) for p in pages)]
-    _, forms = _extract_formulas(page_form(text))
+    decl, _, forms, bad = _split(text)
+    issues = [NumIssue(sentence_id, b, "数字标签", f"数字标签写坏：{b}") for b in bad]
+    issues += [NumIssue(sentence_id, n, "数字找不到", f"数字 {n} 在所引出处里找不到")
+               for n in decl
+               if not any(has_number(p, n) for p in pages)]
     for f in forms:
         issues += _check_formula(f, pages, sentence_id)
     return issues
