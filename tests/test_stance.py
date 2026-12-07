@@ -933,12 +933,12 @@ class TestDeclaredNumbersStance:
         got = self.T._ann("多方｜价格｜涨价 ⟨15%⟩｜「建滔积层板宣布覆铜板价格上调10%」")
         assert "数字找不到" in got[0].unverified and "15" in got[0].unverified
 
-    def test_平衡点理由未声明数字找不到_不重试_进疑点(self):
+    def test_平衡点理由未声明数字找不到_也触发重写_终审I3(self):
+        """平衡点理由没有审核者，且会进判断项的数字来源：理由里的数字按「格式即声明」全核。"""
         from ir_agent.stance import run_stance
         t = self.T
         cat, led = t._setup()
-        c = t._client(t.BULL, t.BEAR, "平衡｜销量｜-2%｜8%｜18%｜公司披露产能 9999 万吨")
-        r = run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
-                       ledger=led, as_of=date(2026, 6, 1))
-        assert len(c.seen) == 3, "未声明的数字不触发重写"
-        assert any("未核数字" in d and "9999" in d for d in r.doubts), r.doubts
+        c = t._client(t.BULL, t.BEAR, "平衡｜销量｜-2%｜8%｜18%｜公司披露产能 9999 万吨", t.BAL_OK)
+        run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
+                   ledger=led, as_of=date(2026, 6, 1))
+        assert len(c.seen) == 4 and "9999" in c.seen[3]

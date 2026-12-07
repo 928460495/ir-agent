@@ -627,3 +627,9 @@ class TestDeclaredNumbers:
     def test_本行取值复述不列未核(self):
         facts = AR.number_facts(self._with_reason("中性取 20%，第3条", 0))
         assert facts[0] == "S1 未核数字：3", facts
+
+
+def test_基期行依据栏的标签照核_终审I1():
+    out = AR.code_issues("基期: 稼动率 | 78% | 年报披露稼动率 ⟨80%⟩", hay="年报：稼动率78%")
+    assert [v.subject for v in out] == ["S1 数字核对"] and "80" in out[0].why
+    assert AR.code_issues("基期: 稼动率 | 78% | 年报披露稼动率 ⟨78%⟩", hay="年报：稼动率78%") == []

@@ -68,7 +68,9 @@ def norm(s: str) -> str:
     都声称「与另两处同一套规范化」，而保证它们一致的只有那三句注释 ——
     第四轮事故后若只修一处，另外几条核验路径会继续带着同一个缺陷。
     """
-    return _WS.sub("", s).translate(_PUNCT)
+    from ir_agent.numcheck import strip_number_tags   # 数字标签不影响逐字核验（spec 2026-12-07，终审 I6）
+
+    return _WS.sub("", strip_number_tags(s)).translate(_PUNCT)
 
 
 class Tier(str, Enum):

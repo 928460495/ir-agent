@@ -888,9 +888,17 @@ def _cells(raw: str) -> list[str]:
     parts = [p.strip() for p in raw.split("|")]
     if len(parts) > 6:
         parts = parts[:5] + [" | ".join(parts[5:])]
-    # 前五段（因子、年份、三档）是本行自己的取值，模型多写了 ⟨⟩ 也照读；理由栏的标签留给数字核对
+    return parts
+
+
+def _value_cells(raw: str, values: slice) -> list[str]:
+    """`_cells`，且 `values` 那几段（本行自己的取值：`假设:` 的三档、`基期:` 的取值）去掉数字标签 ——
+    模型多写了 ⟨⟩ 也照读。依据、理由栏的标签留给数字核对（终审 I1：基期行的依据就在第 3 段）。"""
     from ir_agent.numcheck import strip_number_tags
-    return [strip_number_tags(p) for p in parts[:5]] + parts[5:]
+
+    parts = _cells(raw)
+    return [strip_number_tags(p) if i in range(len(parts))[values] else p
+            for i, p in enumerate(parts)]
 
 
 def _year(raw: str, years: int, what: str, notes: list[str]) -> int | None:
@@ -930,7 +938,7 @@ def _parse_scalar(text: str, years: int) -> AssumptionSet:
     行跳过并记进 `read_notes`，由审核者判断（子项目三）。"""
     out = AssumptionSet(code="", labels=[])
     for m in _LINE.finditer(text):
-        parts = _cells(m.group(1))
+        parts = _value_cells(m.group(1), slice(2, 5))
         if len(parts) < 6:
             out.read_notes.append(
                 f"一行字段不足 6 段（项目|年|悲观|中性|乐观|依据），没读进来：{m.group(1)}")
@@ -993,7 +1001,7 @@ def _parse_factors(text: str, years: int,
     # 「同上」按因子回指同一个 `factor_key` 之前读进来的那一行。
     last_basis: dict[str, list[Basis]] = {}
     for m in _LINE.finditer(text):
-        parts = _cells(m.group(1))
+        parts = _value_cells(m.group(1), slice(2, 5))
         if len(parts) < 6:
             out.read_notes.append(
                 f"一行字段不足 6 段（因子|年|悲观|中性|乐观|依据），没读进来：{m.group(1)}")
@@ -1025,7 +1033,7 @@ def _parse_factors(text: str, years: int,
             basis_flag=_conclusion_flags(bases, factor_data.get(f.key)),
             raw=tuple(parts[2:5])), (f.key, year), f"因子「{f.label}」")
     for m in _BASE_LINE.finditer(text):
-        parts = _cells(m.group(1))
+        parts = _value_cells(m.group(1), slice(1, 2))
         if len(parts) < 3:
             out.read_notes.append(
                 f"基期一行字段不足 3 段（因子|取值|依据），没读进来：{m.group(1)}")

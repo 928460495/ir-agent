@@ -514,9 +514,13 @@ def test_audit_bare_numbers_正文里的编号仍会被报():
     assert audit_bare_numbers("份额领先〔D:1df511〕")
 
 
-def test_audit_prose_跳过标签数字():
-    """⟨⟩ 里的数字已由 numcheck 核过（spec 2026-12-07 数字声明制）。"""
+def test_audit_prose_无标签数字照报():
     from ir_agent.citation import audit_prose
-    assert audit_prose({"d": "毛利率 ⟨29.9%⟩"}) == []
-    assert audit_prose({"d": "毛利率 <29.9%>"}) == []
     assert audit_prose({"d": "毛利率 29.9%"}) == ["d「29.9%」"]
+
+
+def test_audit_prose_标签数字仍列为账本外_终审I4():
+    """⟨⟩ 核的是出处，不是账本：描述字段里带标签的数字照样会流进分析师提示词（第九次同类错误）。"""
+    from ir_agent.citation import audit_prose
+    assert audit_prose({"d": "毛利率 ⟨29.9%⟩"}) == ["d「29.9%」"]
+    assert audit_prose({"d": "毛利率 <29.9%>"}) == ["d「29.9%」"]

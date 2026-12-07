@@ -836,8 +836,7 @@ def run_stance(client, *, round_: str, subjects: list[str], context: str,
         probs = check_interval(bals) + _note_number_problems(bals, corpus, facts, as_of, units)
         if not probs:
             return StanceResult(round_=round_, evidence=evs, balances=bals,
-                                dropped=dropped, doubts=unit_doubts(bals, units or {})
-                                + _note_unchecked(bals, corpus, facts, as_of, units))
+                                dropped=dropped, doubts=unit_doubts(bals, units or {}))
         last = "；".join(probs)
         prompt = f"{base}\n---\n**上一稿被驳回**：{last}\n请据此重写全部行。\n"
     raise StanceFailed(f"连续 {max_attempts} 次给不出可用的平衡点：{last}", raw=raw)
@@ -861,22 +860,12 @@ def _note_number_problems(bals: list[Balance], corpus, facts: str, as_of=None,
     base = [corpus_text(corpus, as_of), facts or ""]
     for b in bals:
         own = _own_values(b, units)
-        for i in numcheck.check(b.note, base + [" ".join(own)]):
+        # 理由没有审核者、又会进判断项的数字来源：按「格式即声明」全核，没加 ⟨⟩ 的也核（终审 I3）
+        for i in numcheck.check(b.note, base + [" ".join(own)], strict=True):
             out.append(f"「{b.subject}」的理由里{i.kind}：{i.detail}（理由里的数字只能照抄语料库"
                        "原文、可用事实或本行三档数值；没有出处的数不要写）")
     return out
 
-
-def _note_unchecked(bals: list[Balance], corpus, facts: str, as_of=None,
-                    units: dict[str, str] | None = None) -> list[str]:
-    """平衡点理由里没声明、且在语料库、可用事实、本行三档里都找不到的数字 → 疑点（不重写，交门② 的人看）。"""
-    out: list[str] = []
-    base = [corpus_text(corpus, as_of), facts or ""]
-    for b in bals:
-        own = _own_values(b, units)
-        if (miss := _unchecked_missing(b.note, base + [" ".join(own)])):
-            out.append(f"「{b.subject}」的理由里有未核数字：{'、'.join(miss)}（没加 ⟨⟩，出处里也找不到）")
-    return out
 
 
 def load_manual(path, *, round_: str, by: str) -> StanceResult:

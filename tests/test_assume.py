@@ -2694,7 +2694,7 @@ class TestDeviationBalanceYear:
 # ── 数字声明制：格式说明（用户 2026-12-07 追加）──────────────────
 
 def test_三档取值栏带标签也读得出_理由栏保留标签():
-    assert assume._cells("营收增速 | 第1年 | ⟨2%⟩ | ⟨6%⟩ | ⟨10%⟩ | 增速 ⟨7%⟩") == [
+    assert assume._value_cells("营收增速 | 第1年 | ⟨2%⟩ | ⟨6%⟩ | ⟨10%⟩ | 增速 ⟨7%⟩", slice(2, 5)) == [
         "营收增速", "第1年", "2%", "6%", "10%", "增速 ⟨7%⟩"]
     a = assume.parse(_line(bear="⟨2%⟩", base="⟨6%⟩", bull="⟨10%⟩"), 1)
     b = assume.parse(_line(), 1)

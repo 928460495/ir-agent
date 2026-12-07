@@ -255,7 +255,8 @@ def audit_prose(fields: dict[str, str]) -> list[str]:
         # 描述字段可挂资料编号：〔D:1df511〕里的 1、511 不是账本外数字（终审 I3）。
         # 只在这里剥 —— `audit_bare_numbers` 管研报正文，误抄进正文的编号仍要被拦下。
         t = provenance.strip_ids(text or "")
-        t = numcheck.TAG_RE.sub(" ", t)      # ⟨⟩ 里的数字已由 numcheck 核过（spec 2026-12-07）
+        # ⟨⟩ 核的是出处、不是账本：带标签的数字同样会流进分析师提示词，去掉标签照样列出（终审 I4）
+        t = numcheck.strip_number_tags(t)
         for n in audit_bare_numbers(t):
             bad.append(f"{name}「{n}」")
     return bad

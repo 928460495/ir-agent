@@ -425,3 +425,9 @@ def test_引文带标签仍逐字可核():
     assert r.problems == [] and r.verbatim
     r = P.resolve("「毛利率〈29.9%〉」〔D:0e344a〕", _corpus(g), as_of=AS_OF)
     assert r.verbatim
+
+
+def test_规范化去数字标签_终审I6():
+    from ir_agent.sources.external import norm
+    assert norm("名义产能约120万吨，同比增长⟨35%⟩") == norm("名义产能约120万吨，同比增长35%")
+    assert norm("同比增长<35%>") == norm("同比增长35%")

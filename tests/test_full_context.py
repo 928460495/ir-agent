@@ -4772,3 +4772,33 @@ def test_人读产物无数字标签_端到端(tmp_path, monkeypatch):
     for p in human:
         t = p.read_text(encoding="utf-8")
         assert "⟨" not in t and "<3.2%>" not in t, p.name
+
+
+def test_门三批准清单无数字标签_终审I5(tmp_path, monkeypatch):
+    from decimal import Decimal
+
+    from ir_agent import assume, assume_review, dcf, full
+    from ir_agent.ledger import FactLedger
+    from ir_agent.methodology_review import ReviewResult
+
+    monkeypatch.setattr(dcf, "calibrate_only", lambda code, as_of, ledger: {
+        "judg": {"g_stats": (), "gm_stats": ()}, "periods": {"proj": ["2026E"]}})
+
+    def _fake_decide(client, judg, labels, ctx, **kw):
+        a = assume.AssumptionSet(code="600584", labels=labels)
+        a.rows = [assume.Row(driver="growth", year=1, bear=Decimal("0.02"), base=Decimal("0.06"),
+                             bull=Decimal("0.10"), note="行业增速 ⟨7%⟩ 支撑", bases=[])]
+        a.judge_review = ReviewResult(verdicts=[], rounds=1,
+                                      fingerprint=assume_review.fingerprint(a))
+        a.judge_rounds = [assume_review.Round(1, "第一稿")]
+        return a
+    monkeypatch.setattr(assume, "decide", _fake_decide)
+
+    class _R:
+        ledger = FactLedger()
+        period = "2025FY"
+
+    full._propose_assumptions("600584", _R(), "body", {}, date(2026, 9, 7), tmp_path,
+                              lambda p: "", {})
+    md = (tmp_path / full.ASSUMPTIONS_MD).read_text(encoding="utf-8")
+    assert "行业增速 7% 支撑" in md and "⟨" not in md

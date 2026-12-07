@@ -418,7 +418,7 @@ def _provenance_issues(k: int, text: str, a) -> list[Verdict]:
 
     probs: list[str] = []
     if (m := assume._LINE.search(text)):
-        parts = assume._cells(m.group(1))
+        parts = assume._value_cells(m.group(1), slice(2, 5))     # 与读数同口径，才能和 r.raw 比
         ym = re.search(r"\d+", parts[1]) if len(parts) > 1 else None
         if len(parts) > 5 and ym:
             for r in a.rows:

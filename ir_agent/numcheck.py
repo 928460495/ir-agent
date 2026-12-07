@@ -31,8 +31,14 @@ _SENT_ID = re.compile(r"\[S\d+\]")
 _FORMULA_HEAD = re.compile(r"算式\s*[:：]")
 _PRE_X = re.compile(r"(\d+(?:\.\d+)?)\s*(%|个百分点|pp)?\s*$")
 # 数字标签：⟨…⟩ 任意内容；形近括号只认「数值 + 可选单位（≤4 字）」
-_LOOK_BODY = r"[+\-−]?\d[\d.,，%‰\s–—\-~～]*?(?:[\u4e00-\u9fffA-Za-z]{1,4})?"
-TAG_RE = re.compile(r"⟨([^⟨⟩\n]*)⟩|[〈<＜]\s*(" + _LOOK_BODY + r")\s*[〉>＞]")
+# 形近标签只认「数值（可带千分位、小数、%‰）[– 数值] [一个空格] [≤4 字单位]」，不跨行、不含逗号顿号；
+# 闭括号后紧跟数字或正负号、小数点的是比较式（`1<2>3`、`增速<5%或>10%`），`〈2024年度报告〉` 是篇名 —— 都不认（终审 I2）。
+_LOOK_NUM = r"[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?[%‰]?"
+_LOOK_BODY = (r"(?!(?:19|20)\d{2}年)" + _LOOK_NUM + r"(?: ?[–—\-~～] ?" + _LOOK_NUM + r")?"
+              r"(?: ?[\u4e00-\u9fffA-Za-z]{1,4})?")
+# ⟨⟩ 只认含阿拉伯数字的：代码自己写的说明（「没加 ⟨⟩」「加 `⟨⟩` 标签」）去标签时不被吃掉（终审 M1）；
+# 撰写者写的 `⟨百分之十⟩` 在 `_split` 里照样判「数字标签」。
+TAG_RE = re.compile(r"⟨([^⟨⟩\n]*\d[^⟨⟩\n]*)⟩|[〈<＜] ?(" + _LOOK_BODY + r") ?[〉>＞](?![\d+\-−.])")
 _QUOTE_RE = re.compile(r"「([^「」]*)」")
 _BEFORE_FORMULA = re.compile(r"(?:" + TAG_RE.pattern + r")(?=\s*[（(]?\s*算式)")
 _FORMULA_SPAN = re.compile(r"算式\s*[:：][^）)。；;\n]*")
@@ -147,6 +153,9 @@ def _split(text: str):
         return " "
 
     rest = TAG_RE.sub(take_tag, rest)
+    for m in re.finditer(r"⟨[^⟨⟩\n]*⟩", rest):
+        bad.append(f"标签 {m.group(0)} 里没有阿拉伯数字")
+    rest = re.sub(r"⟨[^⟨⟩\n]*⟩", " ", rest)
     if "⟨" in rest or "⟩" in rest:
         bad.append("「⟨」「⟩」没有成对出现")
         rest = rest.replace("⟨", " ").replace("⟩", " ")

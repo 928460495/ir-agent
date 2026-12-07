@@ -136,3 +136,25 @@ def test_strict_未声明数字也核():
     out = N.check("80% | 年报", ["78%"], strict=True)
     assert [(i.text, i.kind) for i in out] == [("80", "数字找不到")]
     assert N.check("⟨78%⟩ | 年报", ["78%"], strict=True) == []
+
+
+# ---- 终审修复（2026-12-07）----
+def test_形近括号_比较式与书名不当标签_终审I2():
+    for x in ("PE<10，PB>1", "a<10, b>5", "增速<5%或>10%", "毛利率<5%且净利率>3%",
+              "x<5 y>3", "1<2>3", "温度 <5\n> 引用", "〈2024年度报告〉"):
+        assert N.strip_number_tags(x) == x, x
+        assert N.declared(x) == [], x
+        assert N.check(x, [""]) == [], x
+
+
+def test_形近括号_正例仍认_终审I2():
+    for x, want in (("<3–5%>", ["3", "5"]), ("<19,839 万台>", ["19839"]),
+                    ("〈2.5亿美元〉", ["2.5"]), ("毛利率<8.4%>，同比", ["8.4"]),
+                    ("<3个百分点>。", ["3"])):
+        assert N.declared(x) == want, x
+
+
+def test_去标签不吃代码自己写的说明_终审M1():
+    for x in ("没加 ⟨⟩，出处里也找不到", "要求加 `⟨⟩` 标签", "写成 `⟨数值⟩`"):
+        assert N.strip_number_tags(x) == x, x
+    assert N.strip_number_tags("毛利率 ⟨8.4%⟩") == "毛利率 8.4%"

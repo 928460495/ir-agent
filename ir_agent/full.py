@@ -3584,9 +3584,10 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
         return (f"DCF 判断项（{e.__class__.__name__}: {str(e)[:160]}）"
                 "—— 模型接口问题，原样重跑 --assume 即可")
 
-    (out / ASSUMPTIONS_MD).write_text(
+    from ir_agent.numcheck import strip_number_tags          # 门③ 批准清单是人读产物（终审 I5）
+    (out / ASSUMPTIONS_MD).write_text(strip_number_tags(
         _anchor_banner(cal, labels, rebased=a.margin_rebased()) + a.describe()
-        + _APPROVE_NOTE.format(js=ASSUMPTIONS_JSON),
+        + _APPROVE_NOTE.format(js=ASSUMPTIONS_JSON)),
         encoding="utf-8")
     (out / ASSUMPTIONS_JSON).write_text(
         json.dumps(assume.to_json(a, code=code, approved_by="",
