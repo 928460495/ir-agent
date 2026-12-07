@@ -557,8 +557,11 @@ def render_ids_prose(text: str, corpus, sections_pages: dict[str, int] | None = 
                      annual_tag: str = "年报") -> str:
     """人读产物用的 `render_ids`：编号换回出处前补上分隔，读起来同旧写法 ——
     `「原文」〔D:…〕` → `「原文」——出版方《标题》（日期）`；`转述〔D:a〕〔D:b〕` → `转述：A、B`。
-    认不出的编号原样保留；没有编号的文本逐字不变。"""
-    t = text or ""
+    认不出的编号原样保留。数字标签 ⟨…⟩（含形近写法）无条件去掉，只留数值 —— 在早退之前做，
+    没有编号的文本也去（spec 2026-12-07 §5）；除此之外没有编号的文本逐字不变。"""
+    from ir_agent.numcheck import strip_number_tags
+
+    t = strip_number_tags(text or "")
     if not ID_RE.search(t):
         return t
     marks = []

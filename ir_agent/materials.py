@@ -338,7 +338,8 @@ def _render(items: list[_Item], notes: list[str], ledger, as_of: date, ids=None)
                              + neutralize_refs(it.body, ledger, as_of))
     text = "\n\n".join(parts)
     if ids is None:
-        return text
+        from ir_agent.numcheck import strip_number_tags     # 人读：数字标签无条件去掉（spec 2026-12-07）
+        return strip_number_tags(text)
     from ir_agent.provenance import render_ids_prose
     return render_ids_prose(text, *ids)
 

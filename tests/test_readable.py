@@ -141,3 +141,22 @@ def test_前面已写中文名时不重复(text):
 def test_前面已写中文名且后面没有同值时显示数值():
     body, _ = readable.render_readable("行业 CR5 [[industry.cr5@2025FY]]，偏高", _ledger(), AS_OF)
     assert body == "行业 CR5 81.72%[^1]，偏高"
+
+
+def test_无编号只有标签的文本也去标签():
+    """render_ids_prose 在没有资料编号时会早退；去标签不能依赖它顺带做（spec 2026-12-07 §5）。"""
+    from ir_agent.provenance import render_ids_prose
+    assert render_ids_prose("毛利率 ⟨8.4%⟩，库存 <3.2%>，PE<10", None) == "毛利率 8.4%，库存 3.2%，PE<10"
+    assert readable.render_inline("毛利率 ⟨8.4%⟩", _ledger(), AS_OF) == "毛利率 8.4%"
+
+
+def test_争议记录与辩论摘要包装去标签(tmp_path):
+    from types import SimpleNamespace
+
+    from ir_agent import escalation, full
+    d = SimpleNamespace(kind="五力", item="买方议价", anchor="五力买方议价", sentences=(1,),
+                        history=["S1 毛利率 ⟨8.4%⟩"], self_edit="改 S1: 毛利率 ⟨8.5%⟩。", second="")
+    p = escalation.write_record(tmp_path, "战略分析", [d], howto="处理")
+    t = p.read_text(encoding="utf-8")
+    assert "⟨" not in t and "毛利率 8.5%" in t
+    assert full._render_ids(None, "毛利率 ⟨8.4%⟩") == "毛利率 8.4%"

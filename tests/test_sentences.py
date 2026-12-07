@@ -176,3 +176,16 @@ def test_删末句修复后_往返与空补丁不变():
     for t in ("## 二、经营\n\n收入增长。利润下滑。\n\n## 三、风险", "- 论断：A。B\n- 依据：C。"):
         assert "".join(s.text + s.sep for s in S.split(t)) == t
         assert S.apply(t, [], named=set(), allow_append=False).text == t
+
+
+# ---- 数字声明制（spec 2026-12-07 §5）：断句、补丁遇到 ⟨⟩ 与形近标签不出错 ----
+def test_断句不被标签打断():
+    assert [s.text for s in S.split("毛利率 ⟨29.9%⟩。下一句。")] == ["毛利率 ⟨29.9%⟩。", "下一句。"]
+    assert [s.text for s in S.split("毛利率 <29.9%>。下一句。")] == ["毛利率 <29.9%>。", "下一句。"]
+
+
+def test_补丁行带标签正常应用():
+    ps, bad = S.parse_patches("改 S1: 毛利率 ⟨30.1%⟩。")
+    assert bad == [] and ps[0].text == "毛利率 ⟨30.1%⟩。"
+    a = S.apply("毛利率 ⟨29.9%⟩。下一句。", ps, named={1}, allow_append=False)
+    assert a.text == "毛利率 ⟨30.1%⟩。下一句。"

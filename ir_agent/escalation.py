@@ -497,7 +497,8 @@ def write_record(out: Path, module: str, disputes: list, *, howto: str, render=N
     parts += ["- [ ] 采用撰写者稿", "- [ ] 采用审核者亲改稿", "- [ ] 自行修改",
               "", howto, ""]
     text = "\n".join(parts)
-    path.write_text(render(text) if render is not None else text, encoding="utf-8")
+    from ir_agent.numcheck import strip_number_tags          # 人读：数字标签无条件去掉（spec 2026-12-07）
+    path.write_text(strip_number_tags(render(text) if render is not None else text), encoding="utf-8")
     return path
 
 

@@ -303,6 +303,10 @@ def build_dashboard(
                   + (f'<ul>{"".join(f"""<li><a href="#{ki}">{kt}</a></li>""" for ki, kt in kids)}</ul>' if kids else "")
                   + "</li>" for i, t, kids in toc)
     head = company or run.code
+    # 人读：数字标签无条件去掉（spec 2026-12-07）。只过正文段，不碰脚本与样式；HTML 元素不以数字开头，
+    # 不会被形近标签误认
+    from ir_agent.numcheck import strip_number_tags
+    secs = [strip_number_tags(x) for x in secs]
     doc = (f"<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
            f"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
            f"<meta name=\"color-scheme\" content=\"light dark\">"

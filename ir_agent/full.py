@@ -720,9 +720,10 @@ def _restore_section_pages(r, out: Path) -> None:
 
 def _render_ids(r, text: str) -> str:
     """人看的产物（门清单、辩论摘要）里的资料编号 → `出版方《标题》（日期）` / `年报·章节（原文第 N 页）`。
-    `r` 为 None（单元测试直接调用）时原样返回。"""
+    `r` 为 None（单元测试直接调用）时只去数字标签。"""
     if r is None:
-        return text
+        from ir_agent.numcheck import strip_number_tags
+        return strip_number_tags(text)
     from ir_agent import provenance
     return provenance.render_ids_prose(text, **_id_kw(r))
 
@@ -2944,8 +2945,10 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
         peers=_peer_names(code),
         annual=(annual_url, (_annual_cache_dir() / annual_url.rsplit("/", 1)[-1])
                 if annual_url else None))
-    (out / SOURCES_MD).write_text(render(rows, _snapshot_gaps(r))
-                                  + _qual_section(statuses, r=r), encoding="utf-8")
+    from ir_agent.numcheck import strip_number_tags          # 人读：数字标签无条件去掉（spec 2026-12-07）
+    (out / SOURCES_MD).write_text(strip_number_tags(
+        render(rows, _snapshot_gaps(r)) + _qual_section(statuses, r=r)),
+        encoding="utf-8")
     (out / SOURCES_JSON).write_text(
         json.dumps({"rows": [vars(x) for x in rows], "verified_by": ""},
                    ensure_ascii=False, indent=2), encoding="utf-8")

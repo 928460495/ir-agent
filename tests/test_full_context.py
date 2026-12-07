@@ -4740,3 +4740,35 @@ def test_重跑brief_采集后没有争议_不写空的因子争议记录(tmp_pa
     assert "因子采集" in seq
     assert not (tmp_path / "factor_conclusions_loop.json").exists()
     assert not (tmp_path / "争议记录_因子联网结论.md").exists()
+
+
+def test_人读产物无数字标签_端到端(tmp_path, monkeypatch):
+    """数字声明制（spec 2026-12-07 §5）：稿子里的 ⟨⟩ 与形近标签只给代码核对用，人读产物（阅读版、
+    sources.md、看板、争议记录、review.md）一律去掉；程序读回的稿子与 JSON 保留原样。"""
+    from ir_agent import full
+    from ir_agent.sources.external import Document, Tier
+
+    class _R(_QualR):
+        def __init__(self):
+            super().__init__()
+            self.corpus.docs[-1] = Document(
+                doc_id="dg_1", url="https://example.com/dg", title="玻纤行业深度报告",
+                publisher="东莞证券", tier=Tier.SELLSIDE, published=date(2026, 9, 1),
+                retrieved=date(2026, 10, 1),
+                text="玻纤行业：产品价格回升低于预期，玻纤价格回落8.4%，能源成本上行3.2%。")
+
+    monkeypatch.setitem(globals(), "_QUAL_STRATEGY", _QUAL_STRATEGY.replace(
+        "不确定性: 玻纤价格回落 |", "不确定性: 玻纤价格回落 ⟨8.4%⟩ |").replace(
+        "不确定性: 能源成本上行 |", "不确定性: 能源成本上行 <3.2%> |"))
+    _qual_e2e(monkeypatch, full, tmp_path, Judge())
+    o = full.run_analyse("600176", _R(), date(2026, 10, 17), tmp_path)
+    assert o.stage is full.Stage.AWAITING_SOURCES, o.skipped
+    assert "⟨8.4%⟩" in (tmp_path / "strategy.md").read_text(encoding="utf-8"), "程序读回的稿子保留原样"
+    human = [p for p in tmp_path.rglob("*")
+             if p.is_file() and (p.name.endswith(".html") or p.name == full.SOURCES_MD
+                                 or p.name.startswith("争议记录_") or p.name == full.REVIEW_MD
+                                 or "阅读版" in p.name)]
+    assert human, sorted(p.name for p in tmp_path.rglob("*"))
+    for p in human:
+        t = p.read_text(encoding="utf-8")
+        assert "⟨" not in t and "<3.2%>" not in t, p.name
