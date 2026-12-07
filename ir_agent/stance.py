@@ -189,6 +189,8 @@ def parse_balance(raw: str) -> list[Balance]:
                 f"平衡点必须是六段「平衡｜主题｜空方值｜平衡值｜多方值｜理由」，"
                 f"得到 {len(bits)} 段：{line[:60]}", raw=raw)
         _, subject, bear, mid, bull, note = bits
+        from ir_agent.numcheck import strip_number_tags   # 值栏多写了 ⟨⟩ 也照读
+        bear, mid, bull = (strip_number_tags(x) for x in (bear, mid, bull))
         vals = [_num(x, f"「{subject}」的平衡点", raw) for x in (bear, mid, bull)]
         given = [v is not None for v in vals]
         if any(given) and not all(given):
@@ -497,6 +499,8 @@ _RULES_COMMON = """本轮为内部研究评审。你的产出只进辩论记录�
 
   <侧别>｜<主题>｜<论点>｜<依据>
 
+  例（只示意写法）：多方｜覆铜板价格｜建滔宣布涨价 ⟨10%⟩｜「建滔积层板宣布覆铜板价格上调10%」〔编号〕
+
 依据只能是三种之一：
   · 账本占位符    [[字段@期间]]
   · 资料引文      「原文」〔编号〕（能逐字就逐字；概括须不走样，数字照抄）
@@ -555,6 +559,7 @@ pp 填百分点数字本身，+1.4 个百分点写 1.4 或 1.4pp，不写 0.014�
 理由里写清：这项争议的胜负由哪个可观察的指标判定、大约何时能看到；依据走样的论点不采信。
 平衡值要能用历史基率（本公司近几年的实际、同业的增速分布）解释；明显偏离的，理由里写明为什么。
 理由里的数字只能写语料库原文、可用事实或你自己这一行三档数值里有的数，不要自己估一个。
+空方值、平衡值、多方值三栏只写数值，不加 `⟨⟩`（那是你的判断，不是引用）；理由里引用的原文数据才加。
 """ + RP.NUMBER_RULES
 
 

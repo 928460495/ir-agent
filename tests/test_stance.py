@@ -896,3 +896,20 @@ class TestSourceIds:
         once = annotate(evs, **kw)
         assert "占位符不合法" in once[0].unverified and "出处不存在：〔D:ffffff〕" in once[0].unverified
         assert annotate(once, **kw)[0].unverified == once[0].unverified
+
+
+class TestDeclaredNumberFormat:
+    """数字声明制：格式说明（用户 2026-12-07 追加）。"""
+
+    def test_平衡点值栏带标签也读得出(self):
+        a = parse_balance("平衡｜销量｜⟨-2%⟩｜⟨8%⟩｜⟨18%⟩｜理由")
+        b = parse_balance("平衡｜销量｜-2%｜8%｜18%｜理由")
+        assert [(x.bear, x.mid, x.bull) for x in a] == [(x.bear, x.mid, x.bull) for x in b]
+
+    def test_裁决者提示词说明值栏不加标签(self):
+        from ir_agent import stance as ST
+        assert "三栏只写数值，不加 `⟨⟩`" in ST._JUDGE_B
+
+    def test_采证格式有带标签的示例(self):
+        from ir_agent import stance as ST
+        assert "涨价 ⟨10%⟩｜「" in ST._RULES_COMMON

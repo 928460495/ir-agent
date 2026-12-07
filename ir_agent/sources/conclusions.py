@@ -83,7 +83,8 @@ REVIEW_NOTE = (RP.REVIEW_NOTE.split("**只改被点名的句子**")[0]
 # 审核循环路径（`gaps._from_web`）用 PROMPT；不经审核的单次检索（`search`，宏观跟踪指标用）用
 # PROMPT_PLAIN —— 不描述它没有的审核循环，数字仍按旧写法提示。
 PROMPT = (_PROMPT.replace("{number_rules}", RP.NUMBER_RULES.rstrip("\n"))
-          .replace("{review_note}", REVIEW_NOTE))
+          .replace("{review_note}", REVIEW_NOTE)
+          .replace("「稼动率约 78%」", "「稼动率约 ⟨78%⟩」"))      # 示例按数字声明制写
 PROMPT_PLAIN = (_PROMPT.replace("{number_rules}", "- 结论里的数字**尽量沿用原文的写法与单位**。代码会拿每个数字去你列的文章里\n"
                                 "  找出处，找不到的会被标出来请人重点核对。")
                 .replace("{review_note}\n", ""))

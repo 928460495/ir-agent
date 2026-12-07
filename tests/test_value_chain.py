@@ -329,3 +329,14 @@ def test_全部用转述_不报未提供依据():
     assert len(v.links) == 3 and v.read_notes == []
     facts = VC.facts(v, FactLedger(), "", date(2026, 10, 17), _Corpus)
     assert not [x for x in facts if x.startswith("依据核验不过")], facts
+
+
+# ── 数字声明制：格式说明（用户 2026-12-07 追加）──────────────────
+
+def test_格式说明_行业规模数值栏加标签():
+    assert "行业规模: <口径描述> | ⟨数值⟩ |" in VC.PROMPT
+
+
+def test_行业规模数值栏带标签_读得出():
+    v = VC.parse(_out().replace("| 7803 |", "| ⟨7803⟩ |"))
+    assert v.size.value == D("7803") and v.size.period == "2025FY"

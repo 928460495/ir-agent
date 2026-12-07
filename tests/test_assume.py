@@ -2689,3 +2689,18 @@ class TestDeviationBalanceYear:
     def test_deviation_only_year1_when_not_anchored(self):
         out = assume.check_deviation(self._rows(3, False), self._bal())
         assert len(out) == 1 and out[0].startswith("第 1 年") and "（平衡点对应第 1 年）" in out[0]
+
+
+# ── 数字声明制：格式说明（用户 2026-12-07 追加）──────────────────
+
+def test_三档取值栏带标签也读得出_理由栏保留标签():
+    assert assume._cells("营收增速 | 第1年 | ⟨2%⟩ | ⟨6%⟩ | ⟨10%⟩ | 增速 ⟨7%⟩") == [
+        "营收增速", "第1年", "2%", "6%", "10%", "增速 ⟨7%⟩"]
+    a = assume.parse(_line(bear="⟨2%⟩", base="⟨6%⟩", bull="⟨10%⟩"), 1)
+    b = assume.parse(_line(), 1)
+    assert a.rows == b.rows
+
+
+def test_填写者提示词说明三档栏不加标签():
+    txt = assume.build_prompt({"g_stats": (), "gm_stats": ()}, ["2026E"], "")
+    assert "三档取值栏只写数值，不加 `⟨⟩`" in txt

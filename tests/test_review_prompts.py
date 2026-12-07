@@ -51,3 +51,7 @@ def test_NUMBER_RULES_教标签():
 def test_REVIEW_NUMBERS_教审核未核数字():
     for kw in ("未核数字", "判致命", "判通过"):
         assert kw in RP.REVIEW_NUMBERS, kw
+
+
+def test_SELF_EDIT_说明数字写法():
+    assert "`⟨数值⟩`" in RP.SELF_EDIT

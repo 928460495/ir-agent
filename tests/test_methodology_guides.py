@@ -116,3 +116,9 @@ def test_审核规则说明覆盖披露怎么判():
     # 终审：提出者被告知「不是必须全用」，审核者不能因没用列明指标判致命
     line = next(x for x in R.RULES.splitlines() if x.startswith("- 覆盖·披露："))
     assert "不算问题" in line and "不判致命" in line
+
+
+def test_提示词说明数字写法():
+    """数字声明制（用户 2026-12-07 追加）：常量数值栏、数据线索照抄原文、代码都核、不必加标签。"""
+    p = methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
+    assert "**数字的写法**" in p and "不必加 `⟨⟩`" in p

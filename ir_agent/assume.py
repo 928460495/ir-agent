@@ -888,7 +888,9 @@ def _cells(raw: str) -> list[str]:
     parts = [p.strip() for p in raw.split("|")]
     if len(parts) > 6:
         parts = parts[:5] + [" | ".join(parts[5:])]
-    return parts
+    # 前五段（因子、年份、三档）是本行自己的取值，模型多写了 ⟨⟩ 也照读；理由栏的标签留给数字核对
+    from ir_agent.numcheck import strip_number_tags
+    return [strip_number_tags(p) for p in parts[:5]] + parts[5:]
 
 
 def _year(raw: str, years: int, what: str, notes: list[str]) -> int | None:
@@ -2358,7 +2360,10 @@ def build_prompt(judg: dict, labels: list[str], context: str,
                          context=context, brief=brief or "（无）",
                          review_note=(review_note + "\n" + RP.DISPUTE_NOTE.rstrip()) if notes else "",
                          number_rules=("\n**数字的写法**（理由里引用的原文数字照此写）\n"
-                                       + RP.NUMBER_RULES.split("\n", 1)[1]) if notes else "")
+                                       + RP.NUMBER_RULES.split("\n", 1)[1]
+                                       + "- 三档取值栏只写数值，不加 `⟨⟩`（那是你的判断，不是引用）；"
+                                         "`⟨⟩` 只用在理由、依据栏里引用的原文数据上。\n")
+                                      if notes else "")
 
 
 
