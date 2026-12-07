@@ -165,8 +165,8 @@ class TestRun:
         assert "上一次回答不完整" in j.prompts[1] and len(rounds) == 1
 
     def test_代码致命并入_带出处_数字写错被退回(self):
-        """R3 端到端：只挂占位符的句子写了字面数字 → 代码致命，来源 code，带句号退回。"""
-        w = _Writer("项: 增长 15% [[g@2025FY]]", "改 S1: 项: 增长 [[g@2025FY]]")
+        """R3 端到端：只挂占位符的句子写了声明的数字 → 代码致命，来源 code，带句号退回。"""
+        w = _Writer("项: 增长 ⟨15%⟩ [[g@2025FY]]", "改 S1: 项: 增长 [[g@2025FY]]")
         view, res, rounds, _ = _run(w, Judge(), ledger=_ledger())
         assert res.rounds == 2 and view.lines == ["项: 增长 [[g@2025FY]]"]
         first = rounds[0].code
@@ -265,7 +265,7 @@ def _issues(draft, **kw):
 
 
 def test_只挂占位符的句子里写字面数字_视为找不到():    # R3
-    out = _issues("护城河: 增长达到 15% | [[g@2025FY]]")
+    out = _issues("护城河: 增长达到 ⟨15%⟩ | [[g@2025FY]]")
     assert len(out) == 1
     v = out[0]
     assert (v.kind, v.level, v.origin, v.subject) == ("代码", "致命", "code", "S1 数字核对")
@@ -300,7 +300,7 @@ def test_出处不存在成为代码致命_附最接近标题():
 
 
 def test_每句的代码致命项标题带句号_同轮内唯一():
-    out = _issues("a: 15% [[g@2025FY]]\nb: 20% [[g@2025FY]]")
+    out = _issues("a: ⟨15%⟩ [[g@2025FY]]\nb: ⟨20%⟩ [[g@2025FY]]")
     assert [v.subject for v in out] == ["S1 数字核对", "S2 数字核对"]
 
 
@@ -372,9 +372,9 @@ class TestCitationForms:
         assert [v.subject for v in out] == ["S1 出处"] and "出处不存在" in out[0].why
 
     def test_提示_没有任何引用(self):
-        out = _issues("增长 15%", corpus=self.DOCS)
+        out = _issues("增长 ⟨15%⟩", corpus=self.DOCS)
         assert "本句没有外部出处" in out[0].why
-        assert "引文缺" not in out[0].why and "只挂占位符" not in out[0].why
+        assert "引文缺" not in out[0].why and "改用占位符" not in out[0].why
 
     def test_提示_引文缺出处且逐字找不到(self):
         out = _issues("规模 | 「营业收入9999亿元」", corpus=self.DOCS)
@@ -382,6 +382,52 @@ class TestCitationForms:
         assert "本句没有外部出处" not in out[0].why
 
     def test_提示_只挂占位符(self):
-        out = _issues("增长 15% [[g@2025FY]]", corpus=self.DOCS)
-        assert "只挂占位符的句子不能写字面数字" in out[0].why
+        out = _issues("增长 ⟨15%⟩ [[g@2025FY]]", corpus=self.DOCS)
+        assert "声明的数字要有出处，或改用占位符" in out[0].why
         assert "本句没有外部出处" not in out[0].why
+
+
+# ---- 数字声明制（spec 2026-12-07-declared-numbers）----
+def test_格力误判三例不再致命():
+    d = "不确定性第1条成立。\n行业 1 级能效[[g@2025FY]]。\n共10家。"
+    assert [v for v in _issues(d) if "数字核对" in v.subject] == []
+    facts = Q.number_facts(d)
+    for f in ("S1 未核数字：1", "S2 未核数字：1", "S3 未核数字：10"):
+        assert f in facts, (f, facts)
+
+
+def test_声明数字找不到仍致命():
+    from ir_agent.sources.external import Corpus, Document, Tier
+    doc = Document(doc_id="ow_0e344a608a8b", url="https://x.com/a", title="空调行业竞争格局",
+                   publisher="电器杂志", tier=Tier.MEDIA, published=date(2026, 5, 4),
+                   retrieved=AS_OF, text="格力空调毛利率 7.9%，市占率保持行业第一")
+    c = Corpus(as_of=AS_OF)
+    c.docs.append(doc)
+    out = _issues("毛利率 ⟨8.4%⟩，「市占率保持行业第一」〔D:0e344a〕", corpus=c)
+    assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "致命")]
+    assert "8.4" in out[0].why
+    assert _issues("毛利率 ⟨7.9%⟩，「市占率保持行业第一」〔D:0e344a〕", corpus=c) == []
+
+
+def test_只挂占位符句里的标签数字致命_提示改写():
+    out = _issues("增长 ⟨15%⟩ [[g@2025FY]]")
+    assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "致命")]
+    assert "声明的数字要有出处，或改用占位符" in out[0].why
+
+
+def test_旧稿无标签读回_不新增致命():
+    old = "a: 增长 15% [[g@2025FY]]\nb: 规模 7803 亿元"
+    assert _issues(old) == []
+    assert Q.number_facts(old) == ["S1 未核数字：15", "S2 未核数字：7803"]
+
+
+def test_number_facts_进审核者事实():
+    seen = []
+
+    class J(Judge):
+        def __call__(self, prompt):
+            seen.append(prompt)
+            return super().__call__(prompt)
+
+    _run(_Writer("项: 第1条 [[g@2025FY]]"), J(), ledger=_ledger())
+    assert "S1 未核数字：1" in seen[0]

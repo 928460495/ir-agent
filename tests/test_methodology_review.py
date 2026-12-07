@@ -533,3 +533,28 @@ def test_judge_stub_致命写句号():
     out = j("**必须逐条作答的条目**\n- [因子] a\n- [因子] b\n\n**x**")
     assert "[因子] a：致命　理由：因子a　句：S2,S5　建议：改因子a" in out
     assert "[因子] b：致命　理由：因子b　建议：改因子b" in out
+
+
+class TestDeclaredNumbers:
+    """数字声明制（spec 2026-12-07）：方法论的常量数值、数据线索本身就是数据位，照旧全核；
+    写了 ⟨⟩ 标签也不能把 `|` 分列与常量读数弄坏。"""
+
+    def test_方法论表格行带标签_分列不坏(self):
+        from ir_agent import methodology as M
+        ok = CHANGE.replace("常量: 上期稼动率 | 78%", "常量: 上期稼动率 | ⟨78%⟩")
+        assert ok != CHANGE
+        m = M.parse(ok)
+        assert m.model.constants[0].value is not None
+        _, _, rounds, _ = _run(_Proposer(ok), Judge(), sections="年报：产能利用率约78%。")
+        assert rounds[0].code == []
+        bad = ok.replace("⟨78%⟩", "⟨77%⟩")
+        _, _, rounds, _ = _run(_Proposer(bad, bad, bad), Judge(),
+                               sections="年报：产能利用率约78%。")
+        assert [v.subject for v in rounds[0].code] == ["S6 数字核对"]
+        assert "77" in rounds[0].code[0].why
+
+    def test_常量数值不带标签照旧核(self):
+        bad = CHANGE.replace("常量: 上期稼动率 | 78%", "常量: 上期稼动率 | 77%")
+        _, _, rounds, _ = _run(_Proposer(bad, bad, bad), Judge(),
+                               sections="年报：产能利用率约78%。")
+        assert [v.subject for v in rounds[0].code] == ["S6 数字核对"]

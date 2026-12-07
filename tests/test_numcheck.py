@@ -128,3 +128,11 @@ def test_形近括号非数值不当标签():
 
 def test_numbers语义不变():
     assert N.numbers("⟨8.4%⟩ 第1条") == ["8.4", "1"]
+
+
+def test_strict_未声明数字也核():
+    """方法论的 `常量:` 数值、`因子:` 数据线索本身就是数据位，格式即声明（Task 3 裁决）。"""
+    assert N.check("80% | 年报", ["78%"]) == []
+    out = N.check("80% | 年报", ["78%"], strict=True)
+    assert [(i.text, i.kind) for i in out] == [("80", "数字找不到")]
+    assert N.check("⟨78%⟩ | 年报", ["78%"], strict=True) == []

@@ -416,3 +416,12 @@ def test_转述编号后跟编造标题_仍判出处不存在():
     # 标题真实：不报问题、同一篇不重复记
     r = P.resolve("转述〔D:0e344a〕电器杂志《空调行业竞争格局》", _corpus(G, H), as_of=AS_OF)
     assert r.docs == [G] and r.problems == []
+
+
+def test_引文带标签仍逐字可核():
+    """引号里多写了 ⟨⟩ 标签：逐字查找前先去掉，不因标签判成非逐字（spec 2026-12-07）。"""
+    g = _doc("ow_0e344a608a8b", "空调行业竞争格局", "格力空调毛利率29.9%，市占率保持行业第一")
+    r = P.resolve("「毛利率⟨29.9%⟩」〔D:0e344a〕", _corpus(g), as_of=AS_OF)
+    assert r.problems == [] and r.verbatim
+    r = P.resolve("「毛利率〈29.9%〉」〔D:0e344a〕", _corpus(g), as_of=AS_OF)
+    assert r.verbatim

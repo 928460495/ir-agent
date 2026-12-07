@@ -253,10 +253,16 @@ def _check_formula(f: _Formula, pages: list[str], sid: int | None) -> list[NumIs
                      f"写的结果 {f.x}{f.unit}，重算得 {float(v):.6g}")]
 
 
-def check(text: str, sources: list[str], *, sentence_id: int | None = None) -> list[NumIssue]:
-    """只核已声明的数字与算式；未声明的数字不在这里报（见 `unverified_fact`）。"""
+def check(text: str, sources: list[str], *, sentence_id: int | None = None,
+          strict: bool = False) -> list[NumIssue]:
+    """只核已声明的数字与算式；未声明的数字不在这里报（见 `unverified_fact`）。
+
+    `strict=True`：未声明的数字也照核 —— 给格式本身就是数据位的字段用（方法论 `常量:` 的数值
+    与出处、`因子:` 的数据线索），那里没有「序号、等级」之类的非数据数字要放过。"""
     pages = [page_form(s) for s in sources]
-    decl, _, forms, bad = _split(text)
+    decl, undecl, forms, bad = _split(text)
+    if strict:
+        decl = list(dict.fromkeys(decl + undecl))
     issues = [NumIssue(sentence_id, b, "数字标签", f"数字标签写坏：{b}") for b in bad]
     issues += [NumIssue(sentence_id, n, "数字找不到", f"数字 {n} 在所引出处里找不到")
                for n in decl

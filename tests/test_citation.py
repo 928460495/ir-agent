@@ -512,3 +512,11 @@ def test_audit_bare_numbers_正文里的编号仍会被报():
     """正文不该出现编号：误抄进正文的编号仍要被裸数字审计拦下。"""
     from ir_agent.citation import audit_bare_numbers
     assert audit_bare_numbers("份额领先〔D:1df511〕")
+
+
+def test_audit_prose_跳过标签数字():
+    """⟨⟩ 里的数字已由 numcheck 核过（spec 2026-12-07 数字声明制）。"""
+    from ir_agent.citation import audit_prose
+    assert audit_prose({"d": "毛利率 ⟨29.9%⟩"}) == []
+    assert audit_prose({"d": "毛利率 <29.9%>"}) == []
+    assert audit_prose({"d": "毛利率 29.9%"}) == ["d「29.9%」"]

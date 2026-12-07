@@ -113,7 +113,9 @@ def parse(text: str) -> Methodology:
 
 
 def _fields(raw: str) -> list[str]:
-    return [p.strip() for p in raw.split("|")]
+    from ir_agent.numcheck import strip_number_tags   # 数值写成 ⟨78%⟩ 也读得出（spec 2026-12-07）
+
+    return [p.strip() for p in strip_number_tags(raw).split("|")]
 
 
 def _parse_formulas(text: str) -> Methodology:

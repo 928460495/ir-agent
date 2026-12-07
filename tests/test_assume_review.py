@@ -216,7 +216,7 @@ class TestCodeIssues:
     """理由栏、依据栏里的数字交 numcheck；三档取值与年份标签不核（spec 5.6）。"""
 
     def _bad(self):
-        return _draft().replace("铜箔高位", "铜箔涨价 37.5%", 1)
+        return _draft().replace("铜箔高位", "铜箔涨价 ⟨37.5%⟩", 1)
 
     def test_理由里的数字在简报和因子原文里找不到_代码致命(self):
         f = _Filler(self._bad(), "改 S4: " + _row(4))
@@ -267,22 +267,22 @@ class TestCodeIssuesSources:
         return "\n".join(rows)
 
     def test_本行三档取值里的数字写进理由不算找不到(self):
-        d = self._with_reason("中性取 20%，高于历史", 0)       # 本行三档 10% | 20% | 30%
+        d = self._with_reason("中性取 ⟨20%⟩，高于历史", 0)       # 本行三档 10% | 20% | 30%
         _, _, rounds = _run(_Filler(d), Judge())
         assert rounds[0].code == []
 
     def test_别的行的取值写进理由仍要核(self):
-        d = self._with_reason("中性取 27%，高于历史", 0)
+        d = self._with_reason("中性取 ⟨27%⟩，高于历史", 0)
         _, _, rounds = _run(_Filler(d, "改 S1: " + _row(1)), Judge())
         assert [v.subject for v in rounds[0].code] == ["S1 数字核对"]
 
     def test_锚定说明里的锚定数字出自首年锚定提示(self):
-        d = _draft() + "\n锚定说明: 首年合成偏离锚定值，锚定营收增速 50.05%、毛利率 31.27%"
+        d = _draft() + "\n锚定说明: 首年合成偏离锚定值，锚定营收增速 ⟨50.05%⟩、毛利率 ⟨31.27%⟩"
         _, _, rounds = _run(_Filler(d), Judge(), anchor=ANCHOR)
         assert rounds[0].code == []
 
     def test_年份口径里的数字放行(self):
-        d = self._with_reason("基期营收 37.5 亿，行业参照", 0)
+        d = self._with_reason("基期营收 ⟨37.5 亿⟩，行业参照", 0)
         _, _, rounds = _run(_Filler(d), Judge(), year_frame="基期营收 37.5 亿元")
         assert rounds[0].code == []
 
@@ -605,3 +605,25 @@ class TestUnreadableEscalatedDraft:
         assert s.disputed and [(d.kind, d.item) for d in s.disputes] == [("后果", "营收路径")]
         assert "合成稿读不出" in s.loop.escalation
         assert s.last is not None and s.last.rows, "退回第 3 稿，可当底稿"
+
+
+class TestDeclaredNumbers:
+    """数字声明制（spec 2026-12-07）：理由栏里没加标签的数字不判致命，列为未核数字交审核者。"""
+
+    def _with_reason(self, reason: str, idx: int = 0) -> str:
+        rows = _draft().splitlines()
+        cells = rows[idx].split(" | ")
+        cells[5] = reason
+        rows[idx] = " | ".join(cells)
+        return "\n".join(rows)
+
+    def test_判断项行未声明数字成事实不致命(self):
+        j = Judge()
+        d = self._with_reason("不确定性第1条，共7家", 0)
+        _, res, rounds = _run(_Filler(d), j)
+        assert rounds[0].code == [] and res.rounds == 1
+        assert "S1 未核数字：1、7" in j.prompts[0]
+
+    def test_本行取值复述不列未核(self):
+        facts = AR.number_facts(self._with_reason("中性取 20%，第3条", 0))
+        assert facts[0] == "S1 未核数字：3", facts

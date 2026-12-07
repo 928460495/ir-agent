@@ -55,33 +55,33 @@ def run_stage(w, j, rounds=3, **kw):
 
 
 def test_第一轮无致命即通过():
-    res = run_stage(Writer(["甲。出货 77 万台。"]), Judge({}))
+    res = run_stage(Writer(["甲。出货 ⟨77 万台⟩。"]), Judge({}))
     assert len(res.rounds) == 1
     assert res.disputes == [] and res.escalated is False
-    assert res.draft == "甲。出货 77 万台。"
+    assert res.draft == "甲。出货 ⟨77 万台⟩。"
     assert res.review.fatal() == []
 
 
 def test_数字找不到成为代码致命_带句号():
-    res = run_stage(Writer(["出货 78 万台。", "改 S1: 出货 77 万台。"]), Judge({}))
+    res = run_stage(Writer(["出货 ⟨78 万台⟩。", "改 S1: 出货 ⟨77 万台⟩。"]), Judge({}))
     r1 = res.rounds[0]
     assert r1.code[0].sentences == (1,)
     assert r1.code[0].origin == "code" and r1.code[0].level == "致命"
-    assert len(res.rounds) == 2 and res.draft == "出货 77 万台。"
+    assert len(res.rounds) == 2 and res.draft == "出货 ⟨77 万台⟩。"
 
 
 def test_第二轮只应用补丁_未点名句不变():
-    res = run_stage(Writer(["甲。出货 78 万台。", "改 S2: 出货 77 万台。"]), Judge({}))
-    assert res.draft == "甲。出货 77 万台。"
+    res = run_stage(Writer(["甲。出货 ⟨78 万台⟩。", "改 S2: 出货 ⟨77 万台⟩。"]), Judge({}))
+    assert res.draft == "甲。出货 ⟨77 万台⟩。"
     assert res.rounds[1].patches[0].op == "改"
     assert res.rounds[1].rejected == []
 
 
 def test_改未点名句子_补丁不生效_只记越界提醒():
-    w = Writer(["甲。出货 78 万台。", "改 S1: 乙。\n改 S2: 出货 77 万台。"])
+    w = Writer(["甲。出货 ⟨78 万台⟩。", "改 S1: 乙。\n改 S2: 出货 ⟨77 万台⟩。"])
     res = run_stage(w, Judge({}), rounds=2)
     r2 = res.rounds[1]
-    assert r2.draft == "甲。出货 77 万台。"
+    assert r2.draft == "甲。出货 ⟨77 万台⟩。"
     assert any("S1 未被点名" in x for x in r2.rejected)
     oos = [v for v in r2.code if v.subject == "越界补丁"]
     assert len(oos) == 1 and oos[0].level == "提醒" and oos[0].origin == "code"
@@ -92,10 +92,10 @@ def test_改未点名句子_补丁不生效_只记越界提醒():
 
 
 def test_第二轮输出全稿而非补丁_不应用_记格式问题():
-    w = Writer(["甲。出货 78 万台。", "甲。出货 77 万台。"])
+    w = Writer(["甲。出货 ⟨78 万台⟩。", "甲。出货 ⟨77 万台⟩。"])
     res = run_stage(w, Judge({}), rounds=2)
     r2 = res.rounds[1]
-    assert r2.draft == "甲。出货 78 万台。"
+    assert r2.draft == "甲。出货 ⟨78 万台⟩。"
     assert any(v.subject == "补丁格式" and v.origin == "code" for v in r2.code)
 
 
@@ -113,15 +113,15 @@ def test_读不出来_不调审核者_下一轮允许全稿():
 
 def test_审核者第二轮看到改前改后与上一轮结论():
     j = Judge({"论点": "致命"}, {}, sentences={"论点": (2,)})
-    w = Writer(["甲。出货 78 万台。", "改 S2: 出货 77 万台。"])
+    w = Writer(["甲。出货 ⟨78 万台⟩。", "改 S2: 出货 ⟨77 万台⟩。"])
     res = run_stage(w, j)
     assert len(res.rounds) == 2
     assert "这是第 2 轮" not in j.prompts[0]
     p2 = j.prompts[1]
     assert "这是第 2 轮" in p2
     assert "[论点] 甲：致命" in p2
-    assert "改前：出货 78 万台。" in p2 and "改后：出货 77 万台。" in p2
-    assert "[S2] 出货 77 万台。" in p2
+    assert "改前：出货 ⟨78 万台⟩。" in p2 and "改后：出货 ⟨77 万台⟩。" in p2
+    assert "[S2] 出货 ⟨77 万台⟩。" in p2
     assert "[S1] 甲。" in w.prompts[1]          # 撰写者看到编号稿
     assert "建议：改论点甲" in w.prompts[1]      # 反馈带审核者建议
 
@@ -155,7 +155,7 @@ def test_三轮仍致命_进入升级(monkeypatch):
 
 def test_dump_不含建议_含句号与轮末剩余():
     j = Judge({"论点": "致命"}, {}, sentences={"论点": (2,)})
-    w = Writer(["甲。出货 78 万台。", "改 S2: 出货 77 万台。"])
+    w = Writer(["甲。出货 ⟨78 万台⟩。", "改 S2: 出货 ⟨77 万台⟩。"])
     res = run_stage(w, j)
     out = RL.dump(res)
     assert "改论点甲" not in out and "建议" not in out
@@ -164,7 +164,7 @@ def test_dump_不含建议_含句号与轮末剩余():
     assert r1["fatal"] and 2 in r1["fatal"][0]["sentences"]
     assert r1["remaining_fatal"] and r2["remaining_fatal"] == []
     assert r2["patches"] == [{"op": "改", "target": 2}]
-    assert "出货 77 万台" not in json.dumps(r2["patches"], ensure_ascii=False)
+    assert "出货 ⟨77 万台⟩" not in json.dumps(r2["patches"], ensure_ascii=False)
     assert d["escalated"] is False and d["escalation"] == {}
 
 
@@ -228,22 +228,22 @@ def test_审核者提示词由循环附上作答格式_不重复():
 
 
 def test_start_draft_第一轮不调撰写者_第二轮打补丁():
-    w = Writer(["改 S2: 出货 77 万台。"])
+    w = Writer(["改 S2: 出货 ⟨77 万台⟩。"])
     j = Judge({})
-    res = run_stage(w, j, start_draft="甲。出货 78 万台。")
+    res = run_stage(w, j, start_draft="甲。出货 ⟨78 万台⟩。")
     assert res.rounds[0].raw == ""
-    assert "[S2] 出货 78 万台。" in j.prompts[0]
+    assert "[S2] 出货 ⟨78 万台⟩。" in j.prompts[0]
     assert len(w.prompts) == 1 and "[S1] 甲。" in w.prompts[0]   # 唯一一次是第 2 轮
-    assert res.draft == "甲。出货 77 万台。" and len(res.rounds) == 2
+    assert res.draft == "甲。出货 ⟨77 万台⟩。" and len(res.rounds) == 2
 
 
 def test_新增句致命才允许末尾追加():
     j = Judge({}, extra=["补充：致命　缺一句　句：新增　建议：补上"])
     res = run_stage(Writer(["甲。", "增 末尾: 乙。"]), j, rounds=2)
     assert res.rounds[1].draft == "甲。乙。" and not res.rounds[1].rejected
-    res2 = run_stage(Writer(["甲。出货 78 万台。", "增 末尾: 乙。\n改 S2: 出货 77 万台。"]),
+    res2 = run_stage(Writer(["甲。出货 ⟨78 万台⟩。", "增 末尾: 乙。\n改 S2: 出货 ⟨77 万台⟩。"]),
                      Judge({}), rounds=2)
-    assert res2.rounds[1].draft == "甲。出货 77 万台。"
+    assert res2.rounds[1].draft == "甲。出货 ⟨77 万台⟩。"
     assert any(v.subject == "越界补丁" and v.level == "提醒" for v in res2.rounds[1].code)
 
 
@@ -355,8 +355,8 @@ def test_逐轮检查的致命项并入代码致命_整稿重写轮点名句号�
 
 def test_start_draft不带start_fatal_行为不变_仍跳过撰写者():
     w = Writer(["不该被调用"])
-    res = RL.run(w, Judge({}), stage(), start_draft="甲。出货 77 万台。")
-    assert w.prompts == [] and res.draft == "甲。出货 77 万台。"
+    res = RL.run(w, Judge({}), stage(), start_draft="甲。出货 ⟨77 万台⟩。")
+    assert w.prompts == [] and res.draft == "甲。出货 ⟨77 万台⟩。"
 
 
 # ---- 点名范围：任一级别条目点名的句子都可改 ----

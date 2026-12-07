@@ -549,7 +549,8 @@ def code_issues(draft: str, hay: str) -> list[Verdict]:
         text = _REF_ANY.sub("", _checked_fields(sent.text))
         if not text.strip():
             continue
-        issues = numcheck.check(text, sources, sentence_id=k)
+        # 常量数值、数据线索本身就是数据位：格式即声明，照旧全核（数字声明制 Task 3 裁决）
+        issues = numcheck.check(text, sources, sentence_id=k, strict=True)
         if issues:
             out.append(Verdict(
                 "代码", f"S{k} 数字核对", "致命",

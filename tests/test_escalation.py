@@ -117,20 +117,20 @@ def test_第二审核者补答后接受():
 
 
 def test_代码致命_亲改后仍核不过_复核者说已解决也交人工():
-    d = "甲。出货 78 万台。丙。"
+    d = "甲。出货 ⟨78 万台⟩。丙。"
     f = [fv("数字核对", [2], kind="代码", origin="code", why="78 在资料里找不到。")]
-    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 79 万台。"),
+    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 ⟨79 万台⟩。"),
                                    Script(second("数字核对", "成立", "已解决", kind="代码")), f, draft=d)
     assert final == d
     assert [(x.kind, x.item) for x in disputes] == [("代码", "数字核对")]
 
 
 def test_代码致命_亲改后核过_复核者撤销无效但已解决则采用():
-    d = "甲。出货 78 万台。丙。"
+    d = "甲。出货 ⟨78 万台⟩。丙。"
     f = [fv("数字核对", [2], kind="代码", origin="code", why="78 在资料里找不到。")]
-    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 77 万台。"),
+    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 ⟨77 万台⟩。"),
                                    Script(second("数字核对", "成立", "已解决", kind="代码")), f, draft=d)
-    assert final == "甲。出货 77 万台。丙。" and not disputes
+    assert final == "甲。出货 ⟨77 万台⟩。丙。" and not disputes
 
 
 def test_两组已解决改同一句_取最后一组_记录注明():
@@ -154,18 +154,18 @@ def test_已解决与不成立改同一句_只应用已解决():
 
 def test_合成后新出现代码致命_直接交人工():
     f = [fv("买方议价", [1])]
-    j = Script("[五力] 买方议价\n改 S1: 出货 99 万台。")
+    j = Script("[五力] 买方议价\n改 S1: 出货 ⟨99 万台⟩。")
     j2 = Script(second("买方议价", "成立", "已解决"))
     final, disputes = run_escalate(j, j2, f)
-    assert final == "出货 99 万台。乙。丙。"
+    assert final == "出货 ⟨99 万台⟩。乙。丙。"
     assert [(d.kind, d.item, d.sentences) for d in disputes] == [("代码", "数字核对", (1,))]
     assert len(j2.prompts) == 1                      # 不再循环
 
 
 def test_回到撰写者版本后仍有代码致命_交人工():
-    d = "甲。出货 78 万台。丙。"
+    d = "甲。出货 ⟨78 万台⟩。丙。"
     f = [fv("数字核对", [2], kind="代码", origin="code")]
-    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 77 万台。"),
+    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 ⟨77 万台⟩。"),
                                    Script(second("数字核对", "不成立", "—", kind="代码")), f, draft=d)
     assert final == d and [x.item for x in disputes] == ["数字核对"]
 
@@ -244,10 +244,10 @@ def test_第二审核者提示词独立_带资料_含亲改稿与记录():
 
 
 def test_第二审核者看到仍存在的代码问题():
-    d = "甲。出货 78 万台。丙。"
+    d = "甲。出货 ⟨78 万台⟩。丙。"
     f = [fv("数字核对", [2], kind="代码", origin="code")]
     j2 = Script(second("数字核对", "成立", "已解决", kind="代码"))
-    run_escalate(Script("[代码] 数字核对\n改 S2: 出货 79 万台。"), j2, f, draft=d)
+    run_escalate(Script("[代码] 数字核对\n改 S2: 出货 ⟨79 万台⟩。"), j2, f, draft=d)
     assert "仍存在的代码核出问题" in j2.prompts[0] and "79" in j2.prompts[0]
 
 
@@ -352,17 +352,17 @@ def test_前缀相同_仍致命时各记各的第二审核者行():
 
 
 def test_代码致命被判不成立_合成后仍不过_保留完整记录():
-    d = "甲。出货 78 万台。丙。"
+    d = "甲。出货 ⟨78 万台⟩。丙。"
     f = [fv("数字核对", [2], kind="代码", origin="code")]
     line = second("数字核对", "不成立", "—", kind="代码", why="复核者认为不要紧")
-    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 77 万台。"),
+    final, disputes = run_escalate(Script("[代码] 数字核对\n改 S2: 出货 ⟨77 万台⟩。"),
                                    Script(line), f, draft=d)
     assert final == d and len(disputes) == 1
     dp = disputes[0]
     assert len(dp.history) == 4 and "合成后代码核对" in dp.history[-1]
-    assert dp.self_edit == "改 S2: 出货 77 万台。" and dp.second == line
+    assert dp.self_edit == "改 S2: 出货 ⟨77 万台⟩。" and dp.second == line
     rec = disputes.record["[代码] 数字核对"]
-    assert rec["self_edit"] == "改 S2: 出货 77 万台。" and rec["second"] == line
+    assert rec["self_edit"] == "改 S2: 出货 ⟨77 万台⟩。" and rec["second"] == line
     assert rec["final"] == E.FINAL_FATAL
     assert rec["note"] == "复核判不成立，但合成后代码核对仍不过"
 

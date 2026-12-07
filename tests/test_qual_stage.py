@@ -514,8 +514,8 @@ def test_数字在所引编号文档里找到():
     ok = "销量: 下滑 | 空调销量同比下降8.4% | 「空调销量同比下降8.4%」〔D:0e344a〕"
     issues = Q.code_issues_for(ok, corpus=_gcorpus(_GD, _GK), annual="", ledger=None, as_of=_AS_OF)
     assert not any("数字找不到" in v.why for v in issues), [v.why for v in issues]
-    # 数字只在另一篇未被引用的文档里：照现有规则只对所引出处核，仍报找不到（行为不变）
-    bad = "库存: 上升 | 库存同比增长12.5% | 「空调销量同比下降8.4%」〔D:0e344a〕"
+    # 声明的数字只在另一篇未被引用的文档里：只对所引出处核，仍报找不到（行为不变）
+    bad = "库存: 上升 | 库存同比增长⟨12.5%⟩ | 「空调销量同比下降8.4%」〔D:0e344a〕"
     issues = Q.code_issues_for(bad, corpus=_gcorpus(_GD, _GK), annual="", ledger=None, as_of=_AS_OF)
     assert any("数字找不到" in v.why and "12.5" in v.why for v in issues)
 

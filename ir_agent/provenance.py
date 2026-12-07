@@ -480,8 +480,12 @@ def _by_ids(s: str, ids: _Ids, as_of: date, out: Resolved, flags: list[bool]) ->
 
 def resolve(sentence: str, corpus, *, annual: str = "", as_of: date,
             sections: dict[str, str] | None = None, annual_tag: str = "年报") -> Resolved:
-    """`sections`：年报章节名 → 章节正文（`〔年报·章节〕` 查它）；`annual_tag`：us 传 "10-K"。"""
-    s = sentence or ""
+    """`sections`：年报章节名 → 章节正文（`〔年报·章节〕` 查它）；`annual_tag`：us 传 "10-K"。
+
+    数字标签 ⟨…⟩ 先去掉（只留数值），引文里多写的标签不妨碍逐字查找（spec 2026-12-07）。"""
+    from ir_agent.numcheck import strip_number_tags
+
+    s = strip_number_tags(sentence or "")
     ids = _Ids(corpus, annual, sections, annual_tag)
     out = Resolved()
     flags: list[bool] = []

@@ -439,6 +439,38 @@ def _provenance_issues(k: int, text: str, a) -> list[Verdict]:
                     sentences=(k,), origin="code")]
 
 
+def _checked_sentences(draft: str):
+    """逐句给出 `(句号, 句子, 要核数字的文本, 本行取值, 是否格式行)`。
+
+    同一行里「句号之后」的续句也是理由，整句核；占位符先剥掉。`code_issues` 与
+    `number_facts` 共用，保证两边句号、范围一致。"""
+    in_row = False
+    own = ""
+    for k, sent in enumerate(S.split(draft), 1):
+        got = _checked_text(sent.text)
+        is_row = got is not None
+        if got is not None:
+            text, own = got
+        else:
+            text = sent.text if in_row else ""
+        in_row = "\n" not in sent.sep and (in_row or is_row)
+        yield k, sent, _REF_ANY.sub("", text), own, is_row
+
+
+def number_facts(draft: str) -> list[str]:
+    """理由、依据栏里的「未核数字」（spec 2026-12-07 数字声明制）：没加 ⟨⟩ 标签、不在引号与
+    算式里的数字不核，列给审核者判断是不是数据。复述本行三档取值的数字不列。"""
+    from ir_agent import numcheck
+
+    out = []
+    for k, _sent, text, own, _row in _checked_sentences(draft):
+        nums = [n for n in numcheck.undeclared(text) if not (own and numcheck.has_number(
+            numcheck.page_form(own), n))]
+        if nums:
+            out.append(f"S{k} 未核数字：{'、'.join(nums)}")
+    return out
+
+
 def code_issues(draft: str, *, hay: str, catalog: str = "", history: str = "",
                 facts=None, view=None, extra: tuple = ()) -> list[Verdict]:
     """代码核出的致命项（统一循环，spec 5.6、5.6a）。
@@ -454,19 +486,9 @@ def code_issues(draft: str, *, hay: str, catalog: str = "", history: str = "",
 
     out: list[Verdict] = []
     sources = [x for x in (hay, catalog, history, *extra) if x]
-    in_row = False                       # 同一行里「句号之后」的续句也是理由
-    own = ""                             # 本行自己的取值
-    for k, sent in enumerate(S.split(draft), 1):
-        got = _checked_text(sent.text)
-        is_row = got is not None
-        if got is not None:
-            text, own = got
-        else:
-            text = sent.text if in_row else ""
+    for k, sent, text, own, is_row in _checked_sentences(draft):
         if view is not None and is_row:
             out += _provenance_issues(k, sent.text, view)
-        in_row = "\n" not in sent.sep and (in_row or is_row)
-        text = _REF_ANY.sub("", text)
         if not text.strip():
             continue
         issues = numcheck.check(text, sources + ([own] if own else []), sentence_id=k)
@@ -540,8 +562,10 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
     extra += [f"{k} = {bv.value}" for k, bv in (ledger_bases or {}).items()]
     extra += [f"{b.subject} {b.bear} {b.mid} {b.bull} {b.note}" for b in balances or ()]
     last: list = [None]                      # 最后一次读得出的稿（停下时当底稿）
+    seen = {"draft": ""}                     # 当前稿原文：未核数字事实按它编句号
 
     def _read(raw: str):
+        seen["draft"] = raw
         # 补丁套用会给没有句末标点的行补「。」；读数前去掉行尾的「。」。
         text = re.sub(r"。+[ \t]*$", "", raw, flags=re.M)
         try:
@@ -566,7 +590,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
     stage = RL.Stage(
         name="判断项", prompt=prompt, read=_read,
         facts=lambda a: [facts_for_judge(a, balances=balances, ledger=ledger, as_of=as_of,
-                                         anchor=anchor, judg=judg)],
+                                         anchor=anchor, judg=judg)] + number_facts(seen["draft"]),
         checklist=lambda a: checklist(a, balances),
         code_issues=lambda draft, a: code_issues(draft, hay=hay, catalog=catalog,
                                                  history=history, facts=a.facts, view=a,

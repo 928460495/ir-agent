@@ -248,7 +248,7 @@ def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of,
             elif provenance._BARE.search(sent.text):
                 hint = "（引文缺出处编号，且逐字找不到：请在引文后补上资料编号〔…〕，或改成资料里的原话）"
             elif REF_RE.search(sent.text):
-                hint = "（只挂占位符的句子不能写字面数字）"
+                hint = "（声明的数字要有出处，或改用占位符）"
             else:
                 hint = "（本句没有外部出处）"
             out.append(Verdict("代码", f"S{k} 数字核对", "致命", why + hint,
@@ -256,6 +256,15 @@ def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of,
                                        "[[key@期间]]，或删去这个数字；算式的操作数也要照抄",
                                sentences=(k,), origin="code"))
     return out
+
+
+def number_facts(draft: str) -> list[str]:
+    """逐句的「未核数字」事实（spec 2026-12-07 数字声明制）：没加 ⟨⟩ 标签、不在引号与算式里的
+    数字，代码不核，列给审核者判断是不是数据。"""
+    from ir_agent import numcheck
+
+    return [f for k, sent in enumerate(S.split(draft), 1)
+            if (f := numcheck.unverified_fact(sent.text, k))]
 
 
 def provenance_facts(draft: str, *, corpus, annual: str, as_of,
@@ -309,7 +318,8 @@ def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
     def _facts(view):
         return list(facts(view)) + provenance_facts(
             seen["draft"], corpus=corpus, annual=annual, as_of=as_of,
-            sections=sections, annual_tag=annual_tag)
+            sections=sections, annual_tag=annual_tag) + (
+            number_facts(seen["draft"]) if as_of is not None else [])
 
     stage = RL.Stage(
         name=name, prompt=prompt, read=_read, facts=_facts, checklist=checklist,
