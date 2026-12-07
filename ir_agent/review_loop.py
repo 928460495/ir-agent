@@ -6,8 +6,10 @@
    与代码致命项都带句号，另有提醒与待采集）。撰写者输出补丁；`named` = 上一轮所有非「通过」
    条目（任一级别、审核者与代码）句号之并，`allow_append` = 任一非通过条目 `new`。整稿重写与
    格式重试仍只看致命项（`prev_fatal`）。
-3. 被拒的补丁与解析失败的补丁行，以 `Verdict(kind="代码", subject="补丁格式", level="致命",
-   origin="code")` 并入本轮代码致命项，不额外调用模型。
+3. 被拒的补丁分两类（用户 2026-12-07 定）：**越界**（改未点名的句子、未获许可增末尾）不进稿，
+   记 `Verdict(kind="代码", subject="越界补丁", level="提醒", origin="code")`，不带句号（不扩大下一轮
+   点名），不算致命；其余被拒补丁与解析失败的补丁行，以 `Verdict(kind="代码", subject="补丁格式",
+   level="致命", origin="code")` 并入本轮代码致命项。都不额外调用模型。
 4. `read` 抛 `Unreadable`：本轮记为一轮，代码致命项写「无法读数：<原因>」，**不调用审核者**；
    下一轮提示词附 `FULL_REDRAFT`，撰写者的输出整体作为新稿（唯一允许整稿重写的情形）。
 5. 审核者看到 `numbered(稿)`；第 2 轮起附 `REVIEW_ROUND2`、上一轮结论和 `before_after`。
@@ -33,6 +35,8 @@ from ir_agent.methodology_review import ReviewIncomplete, ReviewResult, Verdict
 JUDGE_TRIES = MR.JUDGE_TRIES
 MAX_ROUNDS = 3
 FORMAT = "补丁格式"
+OUT_OF_SCOPE = "越界补丁"
+_OUT_OF_SCOPE_ENDS = ("未被点名", "本轮未获新增许可")
 
 
 class Unreadable(Exception):
@@ -90,6 +94,15 @@ def _escalate(judge, judge2, stage, rounds, draft, fatal):
 
 def _code_v(subject: str, why: str) -> Verdict:
     return Verdict("代码", subject, "致命", why, origin="code")
+
+
+def _reject_v(why: str) -> Verdict:
+    """被拒补丁 → 代码项：越界只提醒（补丁本就没进稿，原句保留）；其余仍是补丁格式致命。"""
+    if why.endswith(_OUT_OF_SCOPE_ENDS):
+        return Verdict("代码", OUT_OF_SCOPE, "提醒",
+                       f"补丁未生效（越界）：{why} —— 只能改审核者点名的句子，原句保留",
+                       origin="code")
+    return _code_v(FORMAT, why)
 
 
 def _feedback(n: int, verdicts: list, seeded: bool = False) -> str:
@@ -208,7 +221,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
                 rejected = list(applied.rejected) + bad
                 if not patches and not bad:
                     rejected.append("没有可识别的补丁")
-                code += [_code_v(FORMAT, r) for r in rejected]
+                code += [_reject_v(r) for r in rejected]
                 prev_named, prev_append = named, append
         if stage.round_check is not None and not (n == 1 and not seeded):
             code += list(stage.round_check(old, draft, set() if full else set(named)))

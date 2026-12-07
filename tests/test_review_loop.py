@@ -77,15 +77,18 @@ def test_第二轮只应用补丁_未点名句不变():
     assert res.rounds[1].rejected == []
 
 
-def test_改未点名句子_记为补丁格式致命_稿子不变():
+def test_改未点名句子_补丁不生效_只记越界提醒():
     w = Writer(["甲。出货 78 万台。", "改 S1: 乙。\n改 S2: 出货 77 万台。"])
     res = run_stage(w, Judge({}), rounds=2)
     r2 = res.rounds[1]
     assert r2.draft == "甲。出货 77 万台。"
-    assert r2.rejected
-    assert any(v.subject == "补丁格式" and v.origin == "code" and v.level == "致命"
-               for v in r2.code)
-    assert res.review.fatal()
+    assert any("S1 未被点名" in x for x in r2.rejected)
+    oos = [v for v in r2.code if v.subject == "越界补丁"]
+    assert len(oos) == 1 and oos[0].level == "提醒" and oos[0].origin == "code"
+    assert list(oos[0].sentences) == [] and not oos[0].new
+    assert "补丁未生效（越界）" in oos[0].why and "原句保留" in oos[0].why
+    assert not any(v.subject == "补丁格式" for v in r2.code)
+    assert not res.review.fatal()
 
 
 def test_第二轮输出全稿而非补丁_不应用_记格式问题():
@@ -241,7 +244,7 @@ def test_新增句致命才允许末尾追加():
     res2 = run_stage(Writer(["甲。出货 78 万台。", "增 末尾: 乙。\n改 S2: 出货 77 万台。"]),
                      Judge({}), rounds=2)
     assert res2.rounds[1].draft == "甲。出货 77 万台。"
-    assert any(v.subject == "补丁格式" for v in res2.rounds[1].code)
+    assert any(v.subject == "越界补丁" and v.level == "提醒" for v in res2.rounds[1].code)
 
 
 # ---- Task 7：真实升级 ----
@@ -308,10 +311,21 @@ def test_start_fatal_第一轮撰写者直接出补丁_不先出全稿():
 
 def test_start_fatal_补丁改到未点名句_被拒_进入第二轮():
     seed = [Verdict("挑战", "第 1 项", "致命", "此句有误", suggest="改成乙", sentences=(2,))]
-    w = Writer(["改 S1: 戊。", "改 S2: 乙。"])
+    w = Writer(["改 S1: 戊。\n改 S9: 己。", "改 S2: 乙。"])
     res = RL.run(w, Judge({}), stage(), start_draft="甲。丙。", start_fatal=seed)
     assert res.draft == "甲。乙。" and len(res.rounds) == 2
-    assert res.rounds[0].rejected and "补丁格式" in res.rounds[0].code[0].subject
+    assert res.rounds[0].rejected
+    assert any(v.subject == "补丁格式" and "S9 不存在" in v.why for v in res.rounds[0].code)
+
+
+def test_start_fatal_越界补丁_只提醒():
+    seed = [Verdict("挑战", "第 1 项", "致命", "此句有误", suggest="改成乙", sentences=(2,))]
+    w = Writer(["改 S1: 戊。\n改 S2: 乙。"])
+    res = RL.run(w, Judge({}), stage(), start_draft="甲。丙。", start_fatal=seed)
+    r1 = res.rounds[0]
+    assert res.draft == "甲。乙。" and len(res.rounds) == 1
+    assert not any(v.subject == "补丁格式" for v in r1.code)
+    assert any(v.subject == "越界补丁" and v.level == "提醒" for v in r1.code)
 
 
 def test_start_fatal_逐轮检查拿到改前稿_改后稿_点名句号():
@@ -397,10 +411,10 @@ def test_格式重试_保留上一轮提醒级点名的句子():
                       ["补充：提醒　表述含糊　句：S3　建议：改一下"],
                       []])
     w = Writer(["第一句。第二句。第三句。",
-                "改 S1：新第一句。\n改 S2：越界第二句。",
+                "改 S1：新第一句。\n改 S9：不存在的句。",
                 "改 S3：新第三句。"])
     res = run_stage(w, j, rounds=3)
-    assert any("S2 未被点名" in x for x in res.rounds[1].rejected)
+    assert any("S9 不存在" in x for x in res.rounds[1].rejected)
     r3 = res.rounds[2]
     assert r3.rejected == [], r3.rejected
     assert not any(v.subject == "补丁格式" for v in r3.code)
@@ -428,3 +442,45 @@ def test_提醒级句新增_允许增末尾():
     res = run_stage(w, j, rounds=2)
     assert res.rounds[1].rejected == [], res.rounds[1].rejected
     assert res.draft == "新甲。乙。丙。"
+
+
+def test_只有越界补丁且审核通过_本轮通过不升级():
+    j = _JudgeByCall([["补充：致命　数字编造　句：S1　建议：改一下"], []])
+    w = Writer(["第一句。第二句。", "改 S1：新第一句。\n改 S2：越界。"])
+    res = run_stage(w, j, rounds=3)
+    assert len(res.rounds) == 2 and res.escalated is False
+    assert "越界" not in res.draft and "新第一句" in res.draft
+
+
+def test_越界与真格式错误同轮_只有格式错误致命():
+    j = _JudgeByCall([["补充：致命　数字编造　句：S1　建议：改一下"]])
+    w = Writer(["第一句。第二句。",
+                "改 S1：新第一句。\n改 S2：越界。\n改 S9：x。",
+                "改 S2：再越界。"])
+    res = run_stage(w, j, rounds=3)
+    r2 = res.rounds[1]
+    fmt = [v for v in r2.code if v.subject == "补丁格式"]
+    oos = [v for v in r2.code if v.subject == "越界补丁"]
+    assert len(fmt) == 1 and "S9 不存在" in fmt[0].why and fmt[0].level == "致命"
+    assert len(oos) == 1 and oos[0].level == "提醒"
+    assert any("S2 未被点名" in x for x in res.rounds[2].rejected)
+    assert "越界" not in res.draft
+
+
+def test_无许可增末尾_只记越界提醒():
+    j = _JudgeByCall([["补充：致命　数字编造　句：S1　建议：改一下"], []])
+    w = Writer(["甲。乙。", "改 S1：新甲。\n增 末尾：丙。"])
+    res = run_stage(w, j, rounds=2)
+    r2 = res.rounds[1]
+    assert "丙" not in res.draft
+    assert any(v.subject == "越界补丁" and v.level == "提醒" for v in r2.code)
+    assert not any(v.subject == "补丁格式" for v in r2.code)
+
+
+def test_越界提醒进下一轮撰写者反馈的提醒段():
+    j = _JudgeByCall([["补充：致命　数字编造　句：S1　建议：改一下"]])
+    w = Writer(["第一句。第二句。", "改 S1：新第一句。\n改 S2：越界。", "改 S1：再改。"])
+    run_stage(w, j, rounds=3)
+    p3 = w.prompts[2]
+    assert "补丁未生效（越界）" in p3
+    assert p3.index("以下为提醒") < p3.index("补丁未生效（越界）")
