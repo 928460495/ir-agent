@@ -55,3 +55,9 @@ def test_REVIEW_NUMBERS_教审核未核数字():
 
 def test_SELF_EDIT_说明数字写法():
     assert "`⟨数值⟩`" in RP.SELF_EDIT
+
+
+def test_审核者知道常量数值栏不能写占位符():
+    from ir_agent import methodology_review as MR
+    for t in (RP.SELF_EDIT, MR.RULES):
+        assert "常量数值栏不能写占位符" in t

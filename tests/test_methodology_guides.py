@@ -122,3 +122,9 @@ def test_提示词说明数字写法():
     """数字声明制（用户 2026-12-07 追加）：常量数值栏、数据线索照抄原文、代码都核、不必加标签。"""
     p = methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
     assert "**数字的写法**" in p and "不必加 `⟨⟩`" in p
+
+
+def test_提示词说明账本取值常量的写法():
+    """spec 2026-12-07-methodology-ledger-constants：数值栏照抄账本值、出处栏挂占位符。"""
+    p = methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
+    assert "常量取自账本时" in p and "数值栏本身不能写占位符" in p
