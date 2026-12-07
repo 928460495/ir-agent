@@ -559,8 +559,10 @@ def code_issues(draft: str, hay: str, *, ledger=None, as_of=None) -> list[Verdic
         if issues:
             out.append(Verdict(
                 "代码", f"S{k} 数字核对", "致命",
-                "；".join(f"{i.kind}：{i.detail}" for i in issues) + "（对照年报全文与语料）",
-                suggest="数字照抄年报或语料里的原数，或换成账本占位符 [[key@期间]]，或删去这个数字",
+                "；".join(f"{i.kind}：{i.detail}" for i in issues)
+                + "（对照年报全文、语料与本行占位符的账本值）",
+                suggest="数字照抄年报或语料里的原数；取自账本的，数值照抄账本值、出处栏挂占位符"
+                        " [[key@期间]]（数值栏不能写占位符）；或删去这个数字",
                 sentences=(k,), origin="code"))
     return out
 

@@ -607,3 +607,37 @@ class TestLedgerConstants:
                      as_of=date(2027, 1, 1), source_id="t", method=Method.REPORTED))
         out = R.code_issues("常量: 甲 | 50.00% | [[g@2025FY]]", "", ledger=led, as_of=AS_OF)
         assert [v.subject for v in out] == ["S1 数字核对"]
+
+
+class TestLedgerConstantsReview:
+    """方法论常量取自账本：审查修复（2026-12-07）。"""
+
+    @staticmethod
+    def _issues(line, value, unit="ratio"):
+        led = FactLedger()
+        led.put(Fact(key="k", value=value, unit=unit, period="2025FY", as_of=date(2026, 4, 30),
+                     source_id="t", method=Method.REPORTED))
+        return R.code_issues(line, "", ledger=led, as_of=AS_OF)
+
+    def test_尾随零_按撰写者看到的写法也认_I2(self):
+        assert self._issues("常量: 甲 | 0.5 | [[k@2025FY]]", D("0.50")) == []
+        assert self._issues("常量: 甲 | 50.00% | [[k@2025FY]]", D("0.50")) == []
+
+    def test_科学记数_按定点写法认_不放宽_I2(self):
+        v = D("100") / D("0.1")                     # str → '1.00E+3'
+        assert self._issues("常量: 甲 | 1000 | [[k@2025FY]]", v, unit="x") == []
+        assert [x.subject for x in self._issues("常量: 甲 | 3 | [[k@2025FY]]", v, unit="x")] == [
+            "S1 数字核对"]
+
+    def test_同一行多个占位符都算来源(self):
+        led = FactLedger()
+        for k, v in (("a", "0.3452"), ("b", "0.2454")):
+            led.put(Fact(key=k, value=D(v), unit="ratio", period="2025FY", as_of=date(2026, 4, 30),
+                         source_id="t", method=Method.REPORTED))
+        line = "常量: 差 | 34.52% | [[a@2025FY]] 减 [[b@2025FY]] 24.54%"
+        assert R.code_issues(line, "", ledger=led, as_of=AS_OF) == []
+
+    def test_致命建议不再叫撰写者把数值栏换成占位符_I1(self):
+        (v,) = self._issues("常量: 甲 | 0.51 | [[k@2025FY]]", D("0.50"))
+        assert "换成账本占位符" not in v.suggest and "数值栏不能写占位符" in v.suggest
+        assert "账本值" in v.why

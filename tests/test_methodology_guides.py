@@ -128,3 +128,8 @@ def test_提示词说明账本取值常量的写法():
     """spec 2026-12-07-methodology-ledger-constants：数值栏照抄账本值、出处栏挂占位符。"""
     p = methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
     assert "常量取自账本时" in p and "数值栏本身不能写占位符" in p
+
+
+def test_提示词说明只抄数字与单位一致_审查M1M2():
+    p = methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
+    assert "只抄数字和 %" in p and "与营收单位" in p

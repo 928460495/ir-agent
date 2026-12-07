@@ -213,9 +213,12 @@ def _fmt_refs(sentence: str, ledger, as_of) -> list[str]:
 
 
 def ledger_values(sentence: str, ledger, as_of) -> list[str]:
-    """本句占位符在账本里的值：渲染值（`citation.format_value`，同 `_fmt_refs`）与原值 `str(value)`。
+    """本句占位符在账本里的值：渲染值（`citation.format_value`，同 `_fmt_refs`）与原值的定点写法
+    （`f"{v:f}"` 及去尾零的 `analyst._trim`，即撰写者在账本清单里看到的写法；不用 `str(v)`，
+    免得科学记数 `1.00E+3` 里的零碎数字被当成出处）。
     账本里没有、或晚于研究时点的占位符跳过（不提供来源）。方法论常量取自账本时用它核数值
     （spec 2026-12-07-methodology-ledger-constants）。"""
+    from ir_agent.analyst import _trim
     from ir_agent.citation import REF_RE, format_value
     out: list[str] = []
     if ledger is None or as_of is None:
@@ -225,7 +228,8 @@ def ledger_values(sentence: str, ledger, as_of) -> list[str]:
             fact = ledger.get(m.group(2), m.group(3), as_of)
         except Exception:      # 账本里没有 / 未来函数：占位符本身的合法性不归这里管
             continue
-        out += [format_value(fact), str(fact.value)]
+        raw = f"{fact.value:f}"
+        out += [format_value(fact), raw, _trim(raw)]
     return out
 
 
