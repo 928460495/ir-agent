@@ -558,3 +558,52 @@ class TestDeclaredNumbers:
         _, _, rounds, _ = _run(_Proposer(bad, bad, bad), Judge(),
                                sections="年报：产能利用率约78%。")
         assert [v.subject for v in rounds[0].code] == ["S6 数字核对"]
+
+
+class TestLedgerConstants:
+    """方法论常量可以取自账本（spec 2026-12-07-methodology-ledger-constants，格力 000651 阶段②）。"""
+
+    @staticmethod
+    def _led():
+        led = FactLedger()
+        for k, v, u in (("seg_gm.geo.内销_主营业务", "0.3452418199902464712458254707", "ratio"),
+                        ("seg_gm.geo.外销_主营业务", "0.2453830781419105747989532274", "ratio"),
+                        ("depreciation_amortization", "5055000000", "元")):
+            led.put(Fact(key=k, value=D(v), unit=u, period="2025FY", as_of=date(2026, 4, 30),
+                         source_id="t", method=Method.REPORTED))
+        return led
+
+    def _issues(self, line):
+        return R.code_issues("模式: 变化\n" + line, "年报全文里没有这些数", ledger=self._led(), as_of=AS_OF)
+
+    def test_常量取自账本_原值通过(self):
+        assert self._issues("常量: 内销毛利率 | 0.3452418199902464712458254707 | "
+                            "[[seg_gm.geo.内销_主营业务@2025FY]]") == []
+
+    def test_常量取自账本_渲染值通过(self):
+        assert self._issues("常量: 内销毛利率 | 34.52% | [[seg_gm.geo.内销_主营业务@2025FY]]") == []
+        assert self._issues("常量: 折旧摊销 | 50.55 | [[depreciation_amortization@2025FY]]，单位亿元") == []
+
+    def test_常量不在账本里_仍致命(self):
+        out = self._issues("常量: 内销毛利率 | 36.1% | [[seg_gm.geo.内销_主营业务@2025FY]]")
+        assert [v.subject for v in out] == ["S2 数字核对"]
+
+    def test_占位符不存在_仍致命(self):
+        out = self._issues("常量: 内销毛利率 | 34.52% | [[seg_gm.geo.不存在@2025FY]]")
+        assert [v.subject for v in out] == ["S2 数字核对"]
+
+    def test_自行舍入_仍致命(self):
+        out = self._issues("常量: 内销毛利率 | 0.3452 | [[seg_gm.geo.内销_主营业务@2025FY]]")
+        assert [v.subject for v in out] == ["S2 数字核对"]
+
+    def test_别行占位符不算来源(self):
+        out = self._issues("常量: 甲 | 34.52% | 年报\n"
+                           "常量: 乙 | 0.1 | [[seg_gm.geo.内销_主营业务@2025FY]]")
+        assert "S2 数字核对" in [v.subject for v in out]
+
+    def test_晚于研究时点的账本值不算来源(self):
+        led = FactLedger()
+        led.put(Fact(key="g", value=D("0.5"), unit="ratio", period="2025FY",
+                     as_of=date(2027, 1, 1), source_id="t", method=Method.REPORTED))
+        out = R.code_issues("常量: 甲 | 50.00% | [[g@2025FY]]", "", ledger=led, as_of=AS_OF)
+        assert [v.subject for v in out] == ["S1 数字核对"]

@@ -536,21 +536,25 @@ def _checked_fields(line: str) -> str:
     return ""
 
 
-def code_issues(draft: str, hay: str) -> list[Verdict]:
-    """`常量:`、`因子:` 行里的数字，对照年报全文 + 语料文档原文（spec 5.6、5.6a）。
+def code_issues(draft: str, hay: str, *, ledger=None, as_of=None) -> list[Verdict]:
+    """`常量:`、`因子:` 行里的数字，对照年报全文 + 语料文档原文 + 本行占位符的账本值（spec 5.6、5.6a；
+    账本值见 spec 2026-12-07-methodology-ledger-constants：渲染值与原值都认）。
 
     字段范围见 `_checked_fields`；公式里的 100、期数等不核。占位符 `[[key@期间]]` 先剥掉，
     期间标签不当数字。每行最多一条，标题带句号，保证同轮唯一。没有数字的行不产生结论。"""
     from ir_agent import numcheck
+    from ir_agent.qual_review import ledger_values
 
     out: list[Verdict] = []
     sources = [hay] if hay else []
     for k, sent in enumerate(S.split(draft), 1):
-        text = _REF_ANY.sub("", _checked_fields(sent.text))
+        fields = _checked_fields(sent.text)
+        text = _REF_ANY.sub("", fields)
         if not text.strip():
             continue
         # 常量数值、数据线索本身就是数据位：格式即声明，照旧全核（数字声明制 Task 3 裁决）
-        issues = numcheck.check(text, sources, sentence_id=k, strict=True)
+        issues = numcheck.check(text, sources + ledger_values(fields, ledger, as_of),
+                                sentence_id=k, strict=True)
         if issues:
             out.append(Verdict(
                 "代码", f"S{k} 数字核对", "致命",
@@ -604,7 +608,7 @@ def propose_and_review(proposer, judge, *, industry: str, code: str,
     stage = RL.Stage(
         name="方法论", prompt=prompt, read=_read, facts=_facts,
         checklist=lambda m: checklist(m.model, list(themes), disclosure=disclosure),
-        code_issues=lambda draft, m: code_issues(draft, hay),
+        code_issues=lambda draft, m: code_issues(draft, hay, ledger=ledger, as_of=as_of),
         rules=RULES, kinds=KINDS, materials=f"**提出者看到的资料**\n{materials}", hay=hay)
     loop = RL.run(proposer, judge, stage, max_rounds=max_rounds, judge2=judge2,
                   ledger=ledger, as_of=as_of)
