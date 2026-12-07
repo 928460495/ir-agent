@@ -96,6 +96,12 @@ def _code_v(subject: str, why: str) -> Verdict:
     return Verdict("代码", subject, "致命", why, origin="code")
 
 
+def _outcome(verdicts: list) -> list:
+    """进审核结论（模块总结、门清单、提醒计数）的条目：去掉越界提醒 —— 它是代码记的过程记录，
+    只给下一轮撰写者与审核者看（`LoopRound.code`、`prev_verdicts`、`*_loop.json` 仍保留）。"""
+    return [v for v in verdicts if not (v.origin == "code" and v.subject == OUT_OF_SCOPE)]
+
+
 def _reject_v(why: str) -> Verdict:
     """被拒补丁 → 代码项：越界只提醒（补丁本就没进稿，原句保留）；其余仍是补丁格式致命。"""
     if why.endswith(_OUT_OF_SCOPE_ENDS):
@@ -221,7 +227,9 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
                 rejected = list(applied.rejected) + bad
                 if not patches and not bad:
                     rejected.append("没有可识别的补丁")
-                code += [_reject_v(r) for r in rejected]
+                # 只有 apply 给出的拒绝按越界分类；解析失败的行与「没有可识别的补丁」一律补丁格式致命
+                code += [_reject_v(r) for r in applied.rejected]
+                code += [_code_v(FORMAT, r) for r in rejected[len(applied.rejected):]]
                 prev_named, prev_append = named, append
         if stage.round_check is not None and not (n == 1 and not seeded):
             code += list(stage.round_check(old, draft, set() if full else set(named)))
@@ -232,8 +240,8 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
             code.append(_code_v("读数", f"无法读数：{e}"))
             rounds.append(LoopRound(n, raw, draft, patches, rejected, code))
             prev_verdicts = list(code)
-            prev_fatal = list(code)
-            res = ReviewResult(verdicts=list(code), rounds=n)
+            prev_fatal = [v for v in code if v.level == "致命"]   # 越界提醒不进升级
+            res = ReviewResult(verdicts=_outcome(code), rounds=n)
             continue
         prev_unreadable = ""
         last_ok = (draft, view)
@@ -264,7 +272,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
         rounds.append(LoopRound(n, raw, draft, patches, rejected, code, review=jr,
                                 attempts=list(jr.attempts)))
         allv = list(jr.verdicts) + code
-        res = ReviewResult(verdicts=allv, rounds=n, attempts=jr.attempts)
+        res = ReviewResult(verdicts=_outcome(allv), rounds=n, attempts=jr.attempts)
         prev_verdicts = allv
         prev_fatal = [v for v in allv if v.level == "致命"]
         if not prev_fatal:

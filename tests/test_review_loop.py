@@ -484,3 +484,36 @@ def test_越界提醒进下一轮撰写者反馈的提醒段():
     p3 = w.prompts[2]
     assert "补丁未生效（越界）" in p3
     assert p3.index("以下为提醒") < p3.index("补丁未生效（越界）")
+
+
+def test_最后一轮读不出_越界提醒不进升级的致命项(monkeypatch):
+    seen = []
+
+    def fake(judge, judge2, st, rounds, draft, fatal):
+        seen.append(list(fatal))
+        return draft, []
+
+    monkeypatch.setattr(RL, "_escalate", fake)
+    j = _JudgeByCall([["补充：致命　数字编造　句：S1　建议：改一下"]])
+    w = Writer(["第一句。第二句。", "改 S1：新第一句。", "改 S1：坏。\n改 S2：越界。"])
+    run_stage(w, j, rounds=3)
+    assert seen, "应进入升级"
+    assert not any(v.subject == "越界补丁" for v in seen[0]), seen[0]
+    assert all(v.level == "致命" for v in seen[0])
+
+
+def test_通过轮的越界提醒不进最终审核结论():
+    j = _JudgeByCall([["补充：致命　数字编造　句：S1　建议：改一下"], []])
+    w = Writer(["第一句。第二句。", "改 S1：新第一句。\n改 S2：越界。"])
+    res = run_stage(w, j, rounds=3)
+    assert any(v.subject == "越界补丁" for v in res.rounds[1].code)
+    assert not any(v.subject == "越界补丁" for v in res.review.verdicts)
+
+
+def test_解析失败的行_末尾像越界_仍是补丁格式致命():
+    j = _JudgeByCall([["补充：致命　数字编造　句：S1　建议：改一下"], []])
+    w = Writer(["第一句。第二句。", "改 S1：新第一句。\n说明：S2 未被点名"])
+    res = run_stage(w, j, rounds=2)
+    r2 = res.rounds[1]
+    assert any(v.subject == "补丁格式" and v.level == "致命" for v in r2.code), r2.code
+    assert not any(v.subject == "越界补丁" for v in r2.code)
