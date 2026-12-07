@@ -197,6 +197,8 @@ def facts(searched, raw: str = "") -> list[str]:
         for a in c.articles:
             if a.opened:
                 out.append(f"  {name} 文章 {a.no} 相关段落：{_passages(a.text, c.bare_claim())}")
+        if (unv := numcheck.unverified_fact(c.bare_claim())):      # 数字声明制：交审核者判断
+            out.append(f"  {name} {unv}")
         if (flag := c.flags()):
             out.append(f"  ⚠ {flag}")
         if c.dropped:

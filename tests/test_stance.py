@@ -625,7 +625,7 @@ class TestStanceNumberRules:
     BULL = "多方｜销量｜需求放量｜[[revenue.yoy@2025FY]]"
     BEAR = "空方｜销量｜周期下行｜[[revenue.yoy@2025FY]]"
     BAL_OK = "平衡｜销量｜-2%｜8%｜18%｜中性取份额小幅提升"
-    BAL_BADNUM = "平衡｜销量｜-2%｜8%｜18%｜公司披露产能 9999 万吨，故取中性"
+    BAL_BADNUM = "平衡｜销量｜-2%｜8%｜18%｜公司披露产能 ⟨9999 万吨⟩，故取中性"
 
     def _setup(self):
         from ir_agent.analyst import FactCatalog
@@ -658,7 +658,7 @@ class TestStanceNumberRules:
     def test_平衡点引用自己的三档数值不算找不到(self):
         from ir_agent.stance import run_stance
         cat, led = self._setup()
-        ok = "平衡｜销量｜-2%｜8%｜18%｜取 8%：介于 -2% 与 18% 之间"
+        ok = "平衡｜销量｜-2%｜8%｜18%｜取 ⟨8%⟩：介于 ⟨-2%⟩ 与 ⟨18%⟩ 之间"
         c = self._client(self.BULL, self.BEAR, ok)
         # 修复一轮：×100 的百分数写法只给比例类单位，所以要给单位
         run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
@@ -756,16 +756,16 @@ class TestFixRound1:
         return None
 
     def test_pp单位的行数值1点4_写140被拦(self):
-        assert self._run("取 140 个百分点", {"销量": "pp"}) is not None
+        assert self._run("取 ⟨140 个百分点⟩", {"销量": "pp"}) is not None
 
     def test_pp单位的行数值1点4_写1点4通过(self):
-        assert self._run("取 1.4 个百分点", {"销量": "pp"}) is None
+        assert self._run("取 ⟨1.4 个百分点⟩", {"销量": "pp"}) is None
 
     def test_变化率单位_8个百分号写法通过(self):
         from ir_agent.stance import run_stance
         cat, led = self._setup()
         t = TestStanceNumberRules()
-        c = t._client(t.BULL, t.BEAR, "平衡｜销量｜-2%｜8%｜18%｜取 8%")
+        c = t._client(t.BULL, t.BEAR, "平衡｜销量｜-2%｜8%｜18%｜取 ⟨8%⟩")
         run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat, ledger=led,
                    as_of=date(2026, 6, 1), units={"销量": "变化率"})
         assert len(c.seen) == 3
@@ -913,3 +913,32 @@ class TestDeclaredNumberFormat:
     def test_采证格式有带标签的示例(self):
         from ir_agent import stance as ST
         assert "涨价 ⟨10%⟩｜「" in ST._RULES_COMMON
+
+
+class TestDeclaredNumbersStance:
+    """数字声明制（spec 2026-12-07；Task 4 裁决）：论点里声明过的数字找不到照旧写进 unverified；
+    没声明的数字只在本条出处里也找不到时标一条「未核数字」，不算「数字找不到」。"""
+
+    T = TestStanceNumberRules()
+
+    def test_辩论论点未声明数字_标注未核不进数字找不到(self):
+        got = self.T._ann("多方｜价格｜涨价 15%｜「建滔积层板宣布覆铜板价格上调10%」")
+        assert "未核数字：15" in got[0].unverified and "数字找不到" not in got[0].unverified
+
+    def test_辩论未声明数字在出处里找得到_不标注(self):
+        got = self.T._ann("多方｜价格｜涨价 10%｜「建滔积层板宣布覆铜板价格上调10%」")
+        assert got[0].unverified == ""
+
+    def test_辩论声明数字找不到_照旧unverified(self):
+        got = self.T._ann("多方｜价格｜涨价 ⟨15%⟩｜「建滔积层板宣布覆铜板价格上调10%」")
+        assert "数字找不到" in got[0].unverified and "15" in got[0].unverified
+
+    def test_平衡点理由未声明数字找不到_不重试_进疑点(self):
+        from ir_agent.stance import run_stance
+        t = self.T
+        cat, led = t._setup()
+        c = t._client(t.BULL, t.BEAR, "平衡｜销量｜-2%｜8%｜18%｜公司披露产能 9999 万吨")
+        r = run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
+                       ledger=led, as_of=date(2026, 6, 1))
+        assert len(c.seen) == 3, "未声明的数字不触发重写"
+        assert any("未核数字" in d and "9999" in d for d in r.doubts), r.doubts

@@ -28,7 +28,7 @@ A2 = "https://www.stats.gov.cn/b"
 PAGES = {A1: "名义产能约120万吨。", A2: "同比增长35%。"}
 ART1 = f"文章: 1 | {A1} | 国家统计局 | 2026-07-01"
 ART2 = f"文章: 2 | {A2} | 国家统计局 | 2026-07-02"
-BAD = "结论: capacity | 名义产能约120万吨，同比增长35% | 依据 1"      # 35% 不在文章 1 里
+BAD = "结论: capacity | 名义产能约120万吨，同比增长⟨35%⟩ | 依据 1"      # 35% 不在文章 1 里
 GOOD = "结论: capacity | 名义产能约120万吨 | 依据 1"
 MARK = "【待人工裁决：争议记录_因子联网结论.md#"
 
@@ -85,7 +85,7 @@ def test_第二轮撰写者可补文章_需审核者写句新增(fetched):
     needs = ("[转述] capacity·结论1：致命　理由：依据单薄　句：S2　建议：补一篇文章并改引\n"
              "补充：致命　缺第二篇来源　句：新增　建议：补一行文章")
     ok = ("增 末尾: " + ART2 + "\n"
-          "改 S2: 结论: capacity | 名义产能约120万吨，同比增长35% | 依据 1,2")
+          "改 S2: 结论: capacity | 名义产能约120万吨，同比增长⟨35%⟩ | 依据 1,2")
 
     def judge(prompt):
         judge.n += 1
@@ -105,7 +105,7 @@ def test_第二轮撰写者可补文章_需审核者写句新增(fetched):
 def test_第二轮未获新增许可时增末尾被拒(fetched):
     judge = Judge({("转述", "capacity·结论1"): "致命"}, sentences={"转述": (2,)})
     writer = Writer(f"{ART1}\n{GOOD}\n",
-                    "增 末尾: " + ART2 + "\n改 S2: 结论: capacity | 名义产能约120万吨，同比增长35% | 依据 1,2")
+                    "增 末尾: " + ART2 + "\n改 S2: 结论: capacity | 名义产能约120万吨，同比增长⟨35%⟩ | 依据 1,2")
     fd = _web(writer, judge)
     rejected = [x for r in fd.loop.rounds for x in r.rejected]
     assert any("新增" in x for x in rejected)
@@ -118,7 +118,7 @@ def test_三轮仍致命_结论保留并带标记_写争议记录(fetched, tmp_p
     assert fd.status == "外部来源", "争议结论保留，不停下"
     assert fd.disputes and fd.loop.escalated
     claim = fd.findings[0].claim
-    assert claim.startswith("名义产能约120万吨，同比增长35%") and MARK in claim
+    assert claim.startswith("名义产能约120万吨，同比增长⟨35%⟩") and MARK in claim
     anchor = fd.disputes[0].anchor
     assert MARK + anchor + "】" in claim
     assert fd.findings[0].missing_numbers() == ["35"]      # 标记里的数字不进核对
@@ -240,7 +240,7 @@ class TestFix1幸存结论里的作废出处:
         assert fatal and "出处不存在" in fatal[0].why and fatal[0].sentences == (2,)
 
     def test_出处都有效_没有代码致命(self, fetched):
-        w = Writer(f"{ART1}\n{ART2}\n结论: capacity | 名义产能约120万吨，同比增长35% | 依据 1,2\n")
+        w = Writer(f"{ART1}\n{ART2}\n结论: capacity | 名义产能约120万吨，同比增长⟨35%⟩ | 依据 1,2\n")
         fd = _web(w, Judge())
         assert not [v for v in fd.loop.rounds[0].code if v.level == "致命"]
         assert len(w.prompts) == 1
@@ -320,7 +320,7 @@ class TestFix6争议落不到幸存结论:
 
 class TestFix7致命带句号:
     def test_结论内含句号且数字找不到_补丁而非整稿重写(self, fetched):
-        w = Writer(f"{ART1}\n结论: capacity | 名义产能约120万吨。同比增长35% | 依据 1\n",
+        w = Writer(f"{ART1}\n结论: capacity | 名义产能约120万吨。同比增长⟨35%⟩ | 依据 1\n",
                    "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1\n删 S3")
         fd = _web(w, Judge())
         fatal = [v for v in fd.loop.rounds[0].code if v.level == "致命"]
@@ -616,3 +616,23 @@ def test_assume的判断项材料按人裁决后的factors_json重渲染因子�
     assert not escalation.MARKER_RE.search(got), "人已裁决，旧标记不得再进判断项材料"
     assert "以下因子结论经三轮审核与升级仍有争议" not in got
     assert "名义产能约120万吨（人工改写）" in got
+
+
+# ---- 数字声明制（spec 2026-12-07）----
+def test_联网结论未声明数字不驳回_列为事实(fetched):
+    raw = f"{ART1}\n结论: capacity | 名义产能约120万吨，同比增长35% | 依据 1\n"
+    got = C.read(raw, AS_OF)
+    assert [v for v in CR.code_issues(raw, got) if "数字核对" in v.subject] == []
+    assert any("未核数字：120、35" in f for f in CR.facts(got, raw)), CR.facts(got, raw)
+
+
+def test_联网结论声明数字找不到仍驳回(fetched):
+    raw = f"{ART1}\n{BAD}\n"
+    got = C.read(raw, AS_OF)
+    assert [v.subject for v in CR.code_issues(raw, got)] == ["capacity·结论1 数字核对"]
+
+
+def test_number_marks仍覆盖全部数字(fetched):
+    got = C.read(f"{ART1}\n{BAD}\n", AS_OF)
+    assert [(m.number, bool(m.found_in)) for m in got.items[0].marks] == [
+        ("120", True), ("35", False)]

@@ -334,14 +334,27 @@ def check_interval(balances: list[Balance]) -> list[str]:
     return out
 
 
+def _unchecked_missing(text: str, sources: list[str]) -> list[str]:
+    """没声明（不在 ⟨⟩、引号、算式里）、且在 `sources` 里也找不到的数字（数字声明制 Task 4 裁决）。"""
+    from ir_agent import numcheck
+
+    pages = [numcheck.page_form(s) for s in sources]
+    return [n for n in numcheck.undeclared(text)
+            if not any(numcheck.has_number(p, n) for p in pages)]
+
+
 def _num_problems(claim: str, texts: list[str], ledger, as_of, refs: str = "") -> list[str]:
-    """论点里的数字都要能在所引出处，或本条占位符（论点里写的、依据列里挂的）的渲染值里
-    找到（U1–U4）。`refs` 是依据列里的占位符文字。"""
+    """论点里**声明过**的数字（⟨⟩、引号、算式）要能在所引出处，或本条占位符（论点里写的、依据列里
+    挂的）的渲染值里找到（U1–U4）。没声明的数字在出处里也找不到的，标一条「未核数字」交门② 的人看
+    （裁决者看不到这些标注，spec 2026-12-07 Task 4 裁决）。`refs` 是依据列里的占位符文字。"""
     from ir_agent import numcheck
     from ir_agent.qual_review import _fmt_refs
 
     sources = list(texts) + _fmt_refs(claim + " " + refs, ledger, as_of)
-    return [f"{i.kind}：{i.detail}" for i in numcheck.check(claim, sources)]
+    out = [f"{i.kind}：{i.detail}" for i in numcheck.check(claim, sources)]
+    if (miss := _unchecked_missing(claim, sources)):
+        out.append(f"未核数字：{'、'.join(miss)}（没加 ⟨⟩，出处里也找不到，请看是不是数据）")
+    return out
 
 
 def _doc_cite(d) -> str:
@@ -823,10 +836,19 @@ def run_stance(client, *, round_: str, subjects: list[str], context: str,
         probs = check_interval(bals) + _note_number_problems(bals, corpus, facts, as_of, units)
         if not probs:
             return StanceResult(round_=round_, evidence=evs, balances=bals,
-                                dropped=dropped, doubts=unit_doubts(bals, units or {}))
+                                dropped=dropped, doubts=unit_doubts(bals, units or {})
+                                + _note_unchecked(bals, corpus, facts, as_of, units))
         last = "；".join(probs)
         prompt = f"{base}\n---\n**上一稿被驳回**：{last}\n请据此重写全部行。\n"
     raise StanceFailed(f"连续 {max_attempts} 次给不出可用的平衡点：{last}", raw=raw)
+
+
+def _own_values(b: Balance, units: dict[str, str] | None) -> list[str]:
+    """本行三档数值的写法。×100 的百分数写法只给比例类单位；pp 等单位的 1.4 不能让「140」通过（U1）。"""
+    unit = _unit_for(b.subject, units or {})
+    return [x for v in (b.bear, b.mid, b.bull) if v is not None
+            for x in ((str(v), f"{(v * 100).normalize():f}%")
+                      if unit is not None and _is_rate(unit) else (str(v),))]
 
 
 def _note_number_problems(bals: list[Balance], corpus, facts: str, as_of=None,
@@ -838,14 +860,22 @@ def _note_number_problems(bals: list[Balance], corpus, facts: str, as_of=None,
     out: list[str] = []
     base = [corpus_text(corpus, as_of), facts or ""]
     for b in bals:
-        # ×100 的百分数写法只给比例类单位；pp 等单位的 1.4 不能让「140」通过（U1）
-        unit = _unit_for(b.subject, units or {})
-        own = [x for v in (b.bear, b.mid, b.bull) if v is not None
-               for x in ((str(v), f"{(v * 100).normalize():f}%")
-                         if unit is not None and _is_rate(unit) else (str(v),))]
+        own = _own_values(b, units)
         for i in numcheck.check(b.note, base + [" ".join(own)]):
             out.append(f"「{b.subject}」的理由里{i.kind}：{i.detail}（理由里的数字只能照抄语料库"
                        "原文、可用事实或本行三档数值；没有出处的数不要写）")
+    return out
+
+
+def _note_unchecked(bals: list[Balance], corpus, facts: str, as_of=None,
+                    units: dict[str, str] | None = None) -> list[str]:
+    """平衡点理由里没声明、且在语料库、可用事实、本行三档里都找不到的数字 → 疑点（不重写，交门② 的人看）。"""
+    out: list[str] = []
+    base = [corpus_text(corpus, as_of), facts or ""]
+    for b in bals:
+        own = _own_values(b, units)
+        if (miss := _unchecked_missing(b.note, base + [" ".join(own)])):
+            out.append(f"「{b.subject}」的理由里有未核数字：{'、'.join(miss)}（没加 ⟨⟩，出处里也找不到）")
     return out
 
 

@@ -1045,7 +1045,7 @@ class TestExternalConclusions:
         monkeypatch.setattr(_CC, "fetch", _pages(
             {"https://www.stats.gov.cn/a": "名义产能约120万吨。",
              "https://news.example.com/b": "同比有所提升。"}))
-        fd = _one(_Client(_REPLY))["capacity"]
+        fd = _one(_Client(_REPLY.replace("提升3个百分点", "提升⟨3个百分点⟩")))["capacity"]
         assert fd.findings[0].missing_numbers() == ["3"]
         assert "其中 1 条带 ⚠" in fd.note and "待人工复核" in fd.note
         assert fd.disputes and "待人工裁决" in fd.findings[0].claim
