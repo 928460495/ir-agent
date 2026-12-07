@@ -39,3 +39,15 @@ def test_all_constants_are_nonempty_strings():
 def test_format_placeholders_are_safe():
     assert RP.FULL_REDRAFT.format(reason="x")
     assert RP.REVIEW_ROUND2.format(n=2)
+
+
+# ---- 数字声明制（spec 2026-12-07-declared-numbers）----
+def test_NUMBER_RULES_教标签():
+    for kw in ("`⟨数值⟩`", "未核数字", "不要加标签"):
+        assert kw in RP.NUMBER_RULES, kw
+    assert "代码会拿每个数字去你引的出处里找" not in RP.NUMBER_RULES
+
+
+def test_REVIEW_NUMBERS_教审核未核数字():
+    for kw in ("未核数字", "判致命", "判通过"):
+        assert kw in RP.REVIEW_NUMBERS, kw
