@@ -230,3 +230,17 @@ def test_线索不存疑_不带警示():
     fd = G.FactorData(factor=BY_TERM, status=G.ANNOUNCE, source_url="https://sec/x",
                       source_excerpt="…multi-year procurement of memory supply…")
     assert assume._conclusion_flags(_clue_bases(), fd) == ""
+
+
+def test_联网结论全作废回退到原命中_争议与审核记录随之带上(monkeypatch):
+    """格力 000651 阶段三被拒（2026-12-08）：联网结论全作废、留下孤儿争议时，回退到检索词命中，
+    只拼了说明（含「待人工裁决」标记）却丢了 disputes / loop —— 争议记录没写出，标记指向不存在的文件。"""
+    _web(monkeypatch)
+    dispute, loop, review = object(), object(), object()
+    web = G.FactorData(factor=BY_TERM, status=G.MISSING,
+                       note="结论全部作废 —— 取值为估计；【待人工裁决：争议记录_因子联网结论.md#fa第1条】",
+                       disputes=[dispute], review=review, escalation={"x": 1}, loop=loop)
+    monkeypatch.setattr(G, "_from_web_or_missing", lambda *a, **k: web)
+    fd = _collect([BY_TERM], ["f_a"])["f_a"]
+    assert fd.status == G.ANNOUNCE and "待人工裁决" in fd.note
+    assert fd.disputes == [dispute] and fd.loop is loop and fd.review is review and fd.escalation == {"x": 1}

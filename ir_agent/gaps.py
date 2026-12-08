@@ -548,6 +548,10 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
         if got.status != EXTERNAL:
             fd.note += f"（审核判「待采集」，已联网：{got.note}）"
             fd.clue_doubt = True
+            # 联网那一轮的审核记录与争议跟着走：说明里拼进了孤儿争议的「待人工裁决」标记，
+            # 争议记录却要靠 `disputes` 写出（格力 000651 2026-12-08：标记指向不存在的文件）
+            fd.disputes, fd.review, fd.escalation, fd.loop = (
+                got.disputes, got.review, got.escalation, got.loop)
             out[f.key] = fd
             return
         got.clue_status, got.clue_note, got.clue_doubt = fd.status, fd.note, True
