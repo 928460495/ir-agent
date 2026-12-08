@@ -234,11 +234,82 @@ def fetch_quote(code: str) -> dict:
     except Exception as e: errs.append(f"新浪: {type(e).__name__}")
     raise DataError("三个行情通道全部失败：" + "；".join(errs))
 
-def fetch_prices(code: str, years: int = 6) -> pd.DataFrame:
+# 腾讯日 K（新浪日线的备用，2026-12-08 格力 000651：新浪 stock.finance.sina.com.cn 间歇性 SSLEOF /
+# 读超时，而这里原来只走新浪，一个源抖动就让阶段三崩溃）。行 = [日期, 开, 收, 高, 低, 量]。
+_TX_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"         # 不复权
+_TX_FQKLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"      # 前复权（回 qfqday）
+_TX_PAGE = 640          # 每页最多这么多根：取区间内最后 640 根，长序列按日期倒着翻页
+_TX_TIMEOUT = 15
+
+
+def _tencent_daily(symbol: str, start: dt.date, end: dt.date, fq: str = "") -> pd.DataFrame:
+    """腾讯日 K 收盘，[start, end]。fq="qfq" 前复权：接口只回 `day`（不复权数据）时报错，不当前复权用。"""
+    import requests
+    url, key = (_TX_FQKLINE, "qfqday") if fq else (_TX_KLINE, "day")
+    got: dict = {}
+    hi = end
+    for _ in range(20):                                    # 6 年约 3 页；上限防死循环
+        r = requests.get(url, params={"param": f"{symbol},day,{start.isoformat()},{hi.isoformat()},{_TX_PAGE},{fq}"},
+                         timeout=_TX_TIMEOUT)
+        r.raise_for_status()
+        node = (((r.json() or {}).get("data") or {}).get(symbol) or {})
+        if fq and key not in node and node.get("day"):
+            raise DataError("腾讯前复权接口只回了不复权数据")
+        page = [(str(x[0])[:10], float(x[2])) for x in (node.get(key) or []) if len(x) > 2]
+        page = [(d, c) for d, c in page if start.isoformat() <= d <= hi.isoformat()]
+        if not page:
+            break
+        first = min(d for d, _ in page)
+        new = {d: c for d, c in page if d not in got}
+        got.update(new)
+        if not new or len(page) < _TX_PAGE or first <= start.isoformat():
+            break
+        hi = dt.date.fromisoformat(first) - dt.timedelta(days=1)
+    if not got:
+        raise DataError(f"腾讯日 K 没有 {symbol} 在 {start}–{end} 的数据")
+    s = pd.Series(got, name="close")
+    s.index = pd.to_datetime(s.index)
+    return s.sort_index().to_frame()
+
+
+def _sina_daily(symbol: str, adjust: str) -> pd.DataFrame:
     import akshare as ak
-    d = ak.stock_zh_a_daily(symbol=_mk(code) + code, adjust="qfq")[["date", "close"]]
+    d = ak.stock_zh_a_daily(symbol=symbol, adjust=adjust)[["date", "close"]]
     d["date"] = pd.to_datetime(d["date"])
     return d.set_index("date").sort_index()
+
+
+def _why(e: Exception) -> str:
+    return f"{e.__class__.__name__}: {str(e)[:80]}"
+
+
+def fetch_prices(code: str, years: int = 6) -> pd.DataFrame:
+    """β 回归用的前复权收盘。新浪前复权 → 腾讯前复权 → 腾讯不复权（标 ⚠：除权除息跳空未剔除，
+    用户 2026-12-08 定退回不复权并标注）。来源记在 `attrs["src"]`。"""
+    sym = _mk(code) + code
+    errs = []
+    try:
+        d = _sina_daily(sym, "qfq")
+        d.attrs["src"] = "新浪前复权日线"
+        return d
+    except Exception as e:                                  # noqa: BLE001
+        errs.append(f"新浪前复权：{_why(e)}")
+    today = dt.date.today()
+    start = today - dt.timedelta(days=366 * years)
+    try:
+        d = _tencent_daily(sym, start, today, "qfq")
+        d.attrs["src"] = f"腾讯前复权日线（新浪不可用：{errs[0]}）"
+        return d
+    except Exception as e:                                  # noqa: BLE001
+        errs.append(f"腾讯前复权：{_why(e)}")
+    try:
+        d = _tencent_daily(sym, start, today)
+        d.attrs["src"] = ("⚠ 腾讯不复权日线 —— 新浪、腾讯前复权都不可用，除权除息日的跳空未剔除，β 有偏差"
+                          f"（{'；'.join(errs)}）")
+        return d
+    except Exception as e:                                  # noqa: BLE001
+        errs.append(f"腾讯不复权：{_why(e)}")
+    raise DataError(f"{code} 日线取不到 —— " + "；".join(errs))
 
 # 分析时点的收盘距时点超过这么多天就不算「当时的价格」（长期停牌）
 MAX_QUOTE_GAP_DAYS = 10
@@ -256,19 +327,42 @@ def last_close_on_or_before(df: pd.DataFrame, as_of: dt.date) -> tuple[dt.date, 
     return day, float(d["close"].iloc[-1])
 
 
-def close_asof(code: str, as_of: dt.date) -> tuple[dt.date, float]:
-    """不复权收盘 —— 与总股本相乘得当时市值；前复权价会被之后的分红送转改写。"""
-    import akshare as ak
-    d = ak.stock_zh_a_daily(symbol=_mk(code) + code, adjust="")[["date", "close"]]
-    d["date"] = pd.to_datetime(d["date"])
-    return last_close_on_or_before(d.set_index("date").sort_index(), as_of)
+def close_asof(code: str, as_of: dt.date) -> tuple[dt.date, float, str]:
+    """不复权收盘 —— 与总股本相乘得当时市值；前复权价会被之后的分红送转改写。
+    新浪日线 → 腾讯日 K（两者都是不复权收盘，数值同一口径）。返回 (日, 收盘, 来源)。"""
+    sym = _mk(code) + code
+    errs = []
+    for name, get in (("新浪日线", lambda: _sina_daily(sym, "")),
+                      ("腾讯日线", lambda: _tencent_daily(sym, as_of - dt.timedelta(days=MAX_QUOTE_GAP_DAYS + 30),
+                                                         as_of))):
+        try:
+            df = get()
+        except Exception as e:                              # noqa: BLE001
+            errs.append(f"{name[:2]}：{_why(e)}")
+            continue
+        day, px = last_close_on_or_before(df, as_of)
+        return day, px, name if not errs else f"{name}（新浪不可用：{errs[0]}）"
+    raise DataError(f"{code} 在 {as_of} 的收盘取不到 —— " + "；".join(errs))
 
 
 def fetch_index(symbol: str = "sh000001") -> pd.DataFrame:
-    import akshare as ak
-    d = ak.stock_zh_index_daily(symbol=symbol)[["date", "close"]]
-    d["date"] = pd.to_datetime(d["date"])
-    return d.set_index("date").sort_index()
+    """β 回归的指数收盘。新浪 → 腾讯日 K（指数没有复权问题）。来源记在 `attrs["src"]`。"""
+    try:
+        import akshare as ak
+        d = ak.stock_zh_index_daily(symbol=symbol)[["date", "close"]]
+        d["date"] = pd.to_datetime(d["date"])
+        d = d.set_index("date").sort_index()
+        d.attrs["src"] = "新浪指数日线"
+        return d
+    except Exception as e:                                  # noqa: BLE001
+        sina = _why(e)
+    today = dt.date.today()
+    try:
+        d = _tencent_daily(symbol, today - dt.timedelta(days=366 * 6), today)
+    except Exception as e:                                  # noqa: BLE001
+        raise DataError(f"{symbol} 指数日线取不到 —— 新浪：{sina}；腾讯：{_why(e)}") from e
+    d.attrs["src"] = f"腾讯指数日线（新浪不可用：{sina}）"
+    return d
 
 def fetch_riskfree(as_of: dt.date | None = None) -> tuple[float, str]:
     """10 年国债收益率，取分析时点当日或之前最近一笔（不给时点即今天）。"""

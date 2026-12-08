@@ -14,6 +14,8 @@ def _v0(df, item, p):
 # 静默 clamp 会把「口径错误」伪装成「推导结果」——均胜电子实测税率 29.75%
 # 被 hi=.25 悄悄截断，工作簿里只看得到 25%，看不出它曾被动过手脚。
 _CLAMPS: list = []
+# 本次校准 β 回归用的行情来源（2026-12-08 取价加了腾讯备用；`calibrate` 开头清空，同 _CLAMPS）
+_PRICE_SRC: dict = {}
 
 
 def _mean(xs, lo=None, hi=None, default=None, what=None):
@@ -483,6 +485,8 @@ def interim_block(inc, interim: str) -> dict | None:
 def beta_blume(code: str, years: int = 5, as_of: dt.date | None = None) -> tuple[float, float, int]:
     """给了分析时点就只用时点及之前的行情回归 —— 之后的价格当时看不到。"""
     px = D.fetch_prices(code); ix = D.fetch_index()
+    _PRICE_SRC["beta"] = (f"{px.attrs.get('src', '新浪前复权日线')}；"
+                          f"指数 {ix.attrs.get('src', '新浪指数日线')}")
     m = px.join(ix, lsuffix="_s", rsuffix="_i").dropna()
     if as_of is not None:
         m = m[m.index <= pd.Timestamp(as_of)]
@@ -494,12 +498,12 @@ def beta_blume(code: str, years: int = 5, as_of: dt.date | None = None) -> tuple
 
 def _quote_at(code: str, q: dict, as_of: dt.date) -> dict:
     """实时报价换成分析时点收盘：股本沿用实时口径，市值/PE/PB 按价格同比缩放。"""
-    day, px = D.close_asof(code, as_of)
+    day, px, src = D.close_asof(code, as_of)
     k = px / q["price"] if q.get("price") else np.nan
     scale = lambda v: v * k if v is not None and v == v else v
     return dict(q, price=px, mktcap=scale(q.get("mktcap")), pe=scale(q.get("pe")), pb=scale(q.get("pb")),
                 quote_date=day.isoformat(),
-                source=f"{day.isoformat()} 收盘（不复权，新浪日线）；股本取 {q.get('source')}")
+                source=f"{day.isoformat()} 收盘（不复权，{src}）；股本取 {q.get('source')}")
 
 
 def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
@@ -513,6 +517,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
     而悄悄分叉。形状须与 fetch_statements 一致: {表: DataFrame}，
     索引为报告日 YYYYMMDD，列为中文科目名，值以元计。"""
     _CLAMPS.clear()      # 本次校准的截断/默认值记录，随 cal 一起交付
+    _PRICE_SRC.clear()
     st = stmts if stmts is not None else D.fetch_statements(code)
     inc, bal, cf = st["income"], st["balance"], st["cashflow"]
     ann0 = D.annual_periods(inc, 5)
@@ -781,6 +786,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
                   shares=q.get("shares") if q.get("shares") and np.isfinite(q["shares"]) else np.nan,
                   quote_source=q["source"], quote_date=q["quote_date"], asof=today.isoformat(), rf=rf, rf_date=rfd,
                   beta=round(beta,4), beta_raw=round(beta_raw,4), beta_n=nobs,
+                  beta_src=_PRICE_SRC.get("beta", ""),
                   nyears=nyears, last_annual=last),
         periods=dict(annual=ann, interim=interim, all=hp,
                      labels=[p[:4]+"A" for p in ann] + ([interim[:4]+"H1A" if interim[4:6]=="06" else interim[:4]+"Q"+str(int(interim[4:6])//3)+"A"] if interim else []),

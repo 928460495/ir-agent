@@ -529,6 +529,8 @@ def build(cal: dict, path: str) -> dict:
         c_=ws.cell(r,2,val); c_.font=Font(size=10,bold=bold,color=color); r+=1
     _note("财报来源","新浪（AkShare stock_financial_report_sina）")
     _note("行情来源",f"{M.get('quote_source','?')}｜现价基准日 {M.get('asof','?')}")
+    if M.get("beta_src"):      # 取价有腾讯备用；退到不复权价格时带 ⚠，标红（2026-12-08）
+        _note("β 行情来源", M["beta_src"], "C00000" if "⚠" in M["beta_src"] else "808080")
     _note("无风险利率",f"中债10Y {M.get('rf',0)*100:.3f}%（{M.get('rf_date','?')}）")
     _note("折旧摊销来源",DA_SRC,"C00000" if "⚠" in DA_SRC else "006400",True)
     # 标签刻意不以「债务成本 Kd」开头 —— 验证器按前缀查行，同前缀会触发歧义报错

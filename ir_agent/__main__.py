@@ -277,5 +277,21 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if passed else 1
 
 
+def _entry(argv: list[str] | None = None) -> int:
+    """命令行入口。未接住的异常在 except 里打印回溯后丢掉，再 `gc.collect()`，返回 1。
+
+    不能让异常冒到解释器顶层：回溯链会让 akshare 函数里的 MiniRacer(V8) 活到解释器收尾，析构时 join
+    自己的线程，而收尾阶段线程已不能运行 —— 进程挂住不退出（2026-12-08 格力阶段三：新浪日线 SSLEOF
+    之后挂了 40 多分钟）。在这里接住，帧与 MiniRacer 在解释器还活着时就析构。"""
+    import gc
+    import traceback
+    try:
+        return main(argv)
+    except Exception:                                       # noqa: BLE001
+        traceback.print_exc()
+    gc.collect()
+    return 1
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_entry())

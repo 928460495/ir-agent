@@ -84,7 +84,7 @@ def _offline(monkeypatch, cal_dict, seen):
 
     def close(code, as_of):
         seen["close"] = as_of
-        return dt.date(2026, 10, 21), 118.99
+        return dt.date(2026, 10, 21), 118.99, seen.get("close_src", "新浪日线")
     monkeypatch.setattr(C.D, "fetch_riskfree", rf)
     monkeypatch.setattr(C, "beta_blume", beta)
     monkeypatch.setattr(C.D, "close_asof", close)
@@ -107,3 +107,52 @@ def test_分析时点就是今天时仍用实时报价(monkeypatch, cal_dict):
     _offline(monkeypatch, cal_dict, seen)
     cal = C.calibrate("600183", 10, stmts=cal_dict["stmts"], as_of=dt.date.today())
     assert cal["meta"]["price"] == 58.61 and "close" not in seen
+
+
+_REAL_BETA = C.beta_blume
+
+
+def test_收盘来源按实际取到的源写_不写死新浪(monkeypatch, cal_dict):
+    """2026-12-08 格力：新浪日线不可用退到腾讯，来源不能还写「新浪日线」。"""
+    seen = {"close_src": "腾讯日线（新浪不可用：SSLError）"}
+    _offline(monkeypatch, cal_dict, seen)
+    m = C.calibrate("600183", 10, stmts=cal_dict["stmts"], as_of=AS_OF)["meta"]
+    assert "腾讯日线（新浪不可用" in m["quote_source"] and "不复权" in m["quote_source"]
+
+
+def test_β来源进meta_退到不复权时带警示(monkeypatch, cal_dict):
+    _offline(monkeypatch, cal_dict, {})
+    monkeypatch.setattr(C, "beta_blume", _REAL_BETA)
+    idx, ix = _series("2021-03-01", 1500, 1)
+    px = pd.DataFrame({"close": ix ** 1.2}, index=idx)
+    px.attrs["src"] = "⚠ 腾讯不复权日线 —— 新浪、腾讯前复权都不可用"
+    ixd = pd.DataFrame({"close": ix}, index=idx)
+    ixd.attrs["src"] = "新浪指数日线"
+    monkeypatch.setattr(C.D, "fetch_prices", lambda code: px)
+    monkeypatch.setattr(C.D, "fetch_index", lambda: ixd)
+    m = C.calibrate("600183", 10, stmts=cal_dict["stmts"], as_of=AS_OF)["meta"]
+    assert "⚠ 腾讯不复权日线" in m["beta_src"] and "新浪指数日线" in m["beta_src"]
+
+
+def test_β来源_桩没有来源时给默认值不报错(monkeypatch, cal_dict):
+    _offline(monkeypatch, cal_dict, {})
+    monkeypatch.setattr(C, "beta_blume", _REAL_BETA)
+    idx, ix = _series("2021-03-01", 1500, 1)
+    monkeypatch.setattr(C.D, "fetch_prices", lambda code: pd.DataFrame({"close": ix}, index=idx))
+    monkeypatch.setattr(C.D, "fetch_index", lambda: pd.DataFrame({"close": ix}, index=idx))
+    m = C.calibrate("600183", 10, stmts=cal_dict["stmts"], as_of=AS_OF)["meta"]
+    assert m["beta_src"] == "新浪前复权日线；指数 新浪指数日线"
+
+
+def test_工作簿注记写β行情来源_不复权标红(tmp_path, cal_dict):
+    import copy
+    import ashare_build as B
+    from openpyxl import load_workbook
+    c = copy.deepcopy(cal_dict)
+    c["meta"]["beta_src"] = "⚠ 腾讯不复权日线 —— 除权除息日的跳空未剔除"
+    p = str(tmp_path / "b.xlsx")
+    B.build(c, p)
+    hit = [(ws.cell(r, 2).value, ws.cell(r, 2).font.color.rgb)
+           for ws in load_workbook(p).worksheets for r in range(1, ws.max_row + 1)
+           if ws.cell(r, 1).value == "β 行情来源"]
+    assert len(hit) == 1 and "⚠ 腾讯不复权" in hit[0][0] and hit[0][1].endswith("C00000")

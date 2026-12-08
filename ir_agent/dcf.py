@@ -268,6 +268,15 @@ def _load(dirpath: Path):
     return D, C, B, V
 
 
+def _price_notes(meta: dict) -> tuple[list[str], list[str]]:
+    """行情源与 β 来源进 notes；β 退到不复权价格（取价备用的最后一档，带 ⚠）时另进 warnings 交审核
+    （2026-12-08 格力：新浪日线间歇不可用，取价加了腾讯备用）。"""
+    src = meta.get("beta_src") or ""
+    note = (f"行情源 {meta.get('quote_source')}　β {meta.get('beta')}"
+            f"（原始 {meta.get('beta_raw')}，{meta.get('beta_n')} 期）" + (f"；β 行情 {src}" if src else ""))
+    return [note], ([f"β 用不复权价格回归（除权除息日的跳空未剔除）：{src}"] if "⚠" in src else [])
+
+
 def _asof_note(as_of: date, meta: dict | None = None) -> list[str]:
     """as_of 与今天不一致时必须说出来 —— 否则就是个不报错的未来函数。
 
@@ -813,11 +822,9 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         nonop_fin_net=(Decimal(str(round((cal.get("fin_bridge") or {}).get("net", 0) * 1e8, 2)))
                        if (cal.get("fin_bridge") or {}).get("kind") == "finance" else None),
         **_rd_fields(cal.get("rdcap") or {}),
-        warnings=[str(w) for w in warns],
-        notes=notes + _asof_note(as_of, meta) + [
-            f"行情源 {meta.get('quote_source')}　β {meta.get('beta')}"
-            f"（原始 {meta.get('beta_raw')}，{meta.get('beta_n')} 期）",
-        ] + [f"校准被截断：{x}" for x in (cal.get("clamps") or [])],
+        warnings=[str(w) for w in warns] + _price_notes(meta)[1],
+        notes=notes + _asof_note(as_of, meta) + _price_notes(meta)[0]
+        + [f"校准被截断：{x}" for x in (cal.get("clamps") or [])],
     )
     # 量级对账在前、验算失败在后 —— 插入顺序相反，于是验算失败最终排第一。
     # 公式引擎都没跑通是更根本的断言，该排在最前面。
