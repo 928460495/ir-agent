@@ -26,6 +26,7 @@ rates.py 生成，模型碰不到，所以安全。一旦放开外部资料，EX
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -160,9 +161,18 @@ REF_LEN = 6
 _REF_PREFIX = re.compile(r"^[A-Za-z0-9]+_")
 
 
+# 编号本体只许这些字符（与 `provenance._DBODY` 同口径）：出处解析按它切编号，含中文就会切断。
+_REF_SAFE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_.\-/+=]*")
+
+
 def ref_body(doc_id: str) -> str:
-    """doc_id 里参与编号的一段：去掉来源前缀（`ow_`、`ann_`…）；没有前缀就是整个 doc_id。"""
-    return _REF_PREFIX.sub("", doc_id or "", count=1) or (doc_id or "")
+    """doc_id 里参与编号的一段：去掉来源前缀（`ow_`、`ann_`…）；没有前缀就是整个 doc_id。
+    这一段含编号以外的字符（因子联网文档 `web_f_<中文因子名>_<序号>`）时改用它的 sha1 摘要，
+    编号一律 ASCII，出处解析才切得出（spec 2026-12-08-ascii-ref-ids）。"""
+    body = _REF_PREFIX.sub("", doc_id or "", count=1) or (doc_id or "")
+    if body and not _REF_SAFE.fullmatch(body):
+        body = hashlib.sha1(body.encode("utf-8")).hexdigest()
+    return body
 
 
 def _lcp(a: str, b: str) -> int:

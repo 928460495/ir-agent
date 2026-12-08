@@ -321,3 +321,24 @@ def test_ref_ids_冲突加长到唯一():
     corpus2.docs.extend([p, q])
     assert corpus2.ref_of(p) != corpus2.ref_of(q)
     assert corpus2.ref_ids()[corpus2.ref_of(p)] is p and corpus2.ref_ids()[corpus2.ref_of(q)] is q
+
+
+def test_中文doc_id_编号为ASCII摘要():
+    """因子联网文档 doc_id 含中文（gaps：web_{因子键}_{序号}）：编号须是 ASCII，出处解析才切得出（2026-12-08）。"""
+    import re
+    d = _with_id("web_f_内销板块同口径出货量同比增速_不含价格与结构_91")
+    corpus = Corpus(as_of=AS_OF)
+    corpus.docs.append(d)
+    assert re.fullmatch(r"D:[0-9a-f]{6,}", d.ref_id)
+    assert re.fullmatch(r"D:[0-9a-f]{6,}", corpus.ref_of(d)) and corpus.ref_ids()[corpus.ref_of(d)] is d
+
+
+def test_中文doc_id_两篇编号不同_且与ASCII篇不冲突():
+    a = _with_id("web_f_内销量增速_8")
+    b = _with_id("web_f_内销量增速_91")
+    c = _with_id("ow_0e344a608a8b")
+    corpus = Corpus(as_of=AS_OF)
+    corpus.docs.extend([a, b, c])
+    refs = [corpus.ref_of(x) for x in (a, b, c)]
+    assert len(set(refs)) == 3 and refs[2] == "D:0e344a"
+    assert all(corpus.ref_ids()[r] is x for r, x in zip(refs, (a, b, c)))

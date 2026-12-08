@@ -431,3 +431,11 @@ def test_规范化去数字标签_终审I6():
     from ir_agent.sources.external import norm
     assert norm("名义产能约120万吨，同比增长⟨35%⟩") == norm("名义产能约120万吨，同比增长35%")
     assert norm("同比增长<35%>") == norm("同比增长35%")
+
+
+def test_中文doc_id文档_编号命中_逐字可核():
+    """格力阶段② 实跑：〔D:f_内销…_91〕 被切成 D:f_ 判不存在（最接近却是它自己）。"""
+    F = _doc("web_f_内销板块同口径出货量同比增速_不含价格与结构_91", "空调内销出货", "11月家用空调内销出货同比下降")
+    c = _corpus(G, F)
+    r = P.resolve(f"「11月家用空调内销出货同比下降」〔{c.ref_of(F)}〕", c, as_of=AS_OF)
+    assert r.docs == [F] and r.verbatim and r.problems == []
