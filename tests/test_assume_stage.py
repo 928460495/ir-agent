@@ -328,3 +328,57 @@ def test_有争议后重跑_干净通过或接口出错_不留旧争议记录与
     msg, arts = _propose(tmp_path, _Client(Judge()))
     assert full.ASSUMPTIONS_ART in arts, msg
     assert not rec.exists(), "干净通过后不得留旧争议记录"
+
+
+def _value_with_debate(tmp_path, monkeypatch, *, debate_md: str, dnote: str) -> str:
+    """跑 run_valuation 到写 report.md 为止：撰写与辩论由 `_write_full_report` 桩给出。返回 report.md。"""
+    import shutil
+    from types import SimpleNamespace
+
+    from ir_agent import assume_review, dcf, full
+    _setup5(monkeypatch)
+    judge = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
+    _propose(tmp_path, _Client(judge, _full_rows()))
+    shutil.copy(tmp_path / full.ASSUMPTIONS_FAILED_JSON, tmp_path / full.ASSUMPTIONS_JSON)
+    (tmp_path / full.BRIEF).write_text("## 一、结论\n正文。", encoding="utf-8")
+
+    def boom(*a, **k):
+        raise AssertionError("不该调模型 / 送审")
+    for mod, name in ((full, "make_client"), (assume_review, "fill_and_review"), (assume_review, "review")):
+        monkeypatch.setattr(mod, name, boom)
+    for name, val in (("_analyse_facts", ({}, {}, [])), ("_restore_openweb", []), ("_restore_announce", []),
+                      ("_refresh_external_md", None), ("_safe_dashboard", None), ("_readable_views", {}),
+                      ("_media_tier_note", []), ("_audit_note", "")):
+        monkeypatch.setattr(full, name, lambda *a, _v=val, **k: _v)
+    res = SimpleNamespace(workbook=str(tmp_path / "model.xlsx"), summary=lambda: "DCF",
+                          verified=True, crosscheck=[], warnings=[], anchor_note="",
+                          anchor_doubt="", anchor_rule="", upside=None, value_per_share=1.0,
+                          price=1.0, wacc=0.08, terminal_share=0.5)
+    monkeypatch.setattr(dcf, "run", lambda *a, **k: res)
+    monkeypatch.setattr(dcf, "to_facts", lambda *a, **k: [])
+    monkeypatch.setattr(full, "_relative_valuation", lambda *a, **k: (None, []))
+    monkeypatch.setattr(full, "audit", lambda body, *a, **k: SimpleNamespace(with_sources=lambda: body))
+    monkeypatch.setattr(full, "_write_full_report",
+                        lambda *a, **k: ("## 投资要点\n撰写好的正文。\n", 0.0, "", debate_md, dnote))
+
+    class R(_R):
+        corpus = None
+        store = None
+        as_of = date(2026, 9, 7)
+    full.run_valuation("600584", R(), date(2026, 9, 7), tmp_path, "甲")
+    return (tmp_path / full.REPORT).read_text(encoding="utf-8")
+
+
+def test_成稿辩论未完成_研报开头带警示(tmp_path, monkeypatch):
+    """2026-12-09 格力阶段四：辩论因额度用完没跑，「未经证伪」只进终端清单，研报 / 阅读版 / 看板都看不到。"""
+    note = ("多空辩论未完成（claude 返回错误：You've hit your 5-hour limit）—— "
+            "正文**未经证伪环节**，其结论未被交叉质疑过，阅读时请留意")
+    md = _value_with_debate(tmp_path, monkeypatch, debate_md="", dnote=note)
+    head = md.split("## 投资要点")[0]
+    assert head.lstrip().startswith("> ⚠") and "未经证伪环节" in head and "5-hour limit" in head
+    assert "撰写好的正文" in md
+
+
+def test_成稿辩论完成_研报开头不加警示(tmp_path, monkeypatch):
+    md = _value_with_debate(tmp_path, monkeypatch, debate_md="# 成稿辩论\n8 项挑战", dnote="辩论回写：…")
+    assert md.lstrip().startswith("## 投资要点")

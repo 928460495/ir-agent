@@ -272,6 +272,40 @@ def _tencent_daily(symbol: str, start: dt.date, end: dt.date, fq: str = "") -> p
     return s.sort_index().to_frame()
 
 
+_DIV_STEP = 0.002        # 累计分红的变动小于它算报价舍入噪声（腾讯前复权三位小数）
+
+
+def _tencent_ratio_adjusted(symbol: str, start: dt.date, end: dt.date) -> pd.DataFrame:
+    """用腾讯日 K 重建**等比**前复权收盘（β 回归要的是收益率口径）。
+
+    腾讯 fqkline 的「前复权」是**等差**复权：前复权 = 不复权 − 之后才派的累计分红。直接拿来回归，
+    价格被减小、日涨跌幅被放大（2026-12-09 格力：与不复权日收益相差 >0.5% 的有 325 天，β 0.74→0.88）。
+    这里反推：c = 不复权 − 前复权 是「之后累计分红」，除息日 c 下降的量即每股分红 div；
+    日收益按 (不复权 + div) / 前收 计，累乘后锚在最新不复权价。
+
+    c 不像等差复权（变动天数超过 5%、出现负的或超过前收三成的「分红」、或按反推的分红复算前复权
+    与腾讯给的差 1 分钱以上）就不重建、报错 —— 口径不明的序列不拿来算 β。"""
+    q = _tencent_daily(symbol, start, end, "qfq")["close"]
+    r = _tencent_daily(symbol, start, end)["close"]
+    j = pd.concat([r, q], axis=1, keys=["r", "q"]).dropna()
+    if len(j) < 2:
+        raise DataError("腾讯不复权与前复权对不齐")
+    c = j["r"] - j["q"]
+    step = c.shift(1) - c
+    step = step.where(step.abs() > _DIV_STEP, 0.0).fillna(0.0)
+    hits = step[step != 0]
+    if len(hits) > 0.05 * len(j):
+        raise DataError(f"腾讯前复权不像等差复权（累计分红 {len(hits)} 天在变）")
+    if (hits < 0).any() or (hits > 0.3 * j["r"].shift(1).reindex(hits.index)).any():
+        raise DataError("腾讯前复权反推出负的或过大的分红（可能有送转），口径不明")
+    fut = step[::-1].cumsum()[::-1].shift(-1).fillna(0.0)          # t 之后（不含 t）的累计分红
+    if (j["r"] - fut - j["q"]).abs().max() > 0.01:
+        raise DataError("按反推的分红复算前复权与腾讯不符，口径不明")
+    ret = (j["r"] + step) / j["r"].shift(1)
+    adj = ret.fillna(1.0).cumprod()
+    return (adj / adj.iloc[-1] * j["r"].iloc[-1]).to_frame("close")
+
+
 def _sina_daily(symbol: str, adjust: str) -> pd.DataFrame:
     import akshare as ak
     d = ak.stock_zh_a_daily(symbol=symbol, adjust=adjust)[["date", "close"]]
@@ -284,8 +318,9 @@ def _why(e: Exception) -> str:
 
 
 def fetch_prices(code: str, years: int = 6) -> pd.DataFrame:
-    """β 回归用的前复权收盘。新浪前复权 → 腾讯前复权 → 腾讯不复权（标 ⚠：除权除息跳空未剔除，
-    用户 2026-12-08 定退回不复权并标注）。来源记在 `attrs["src"]`。"""
+    """β 回归用的前复权收盘。新浪前复权 → 腾讯日 K 按分红等比重建（腾讯自己的前复权是等差复权，
+    不能直接用）→ 腾讯不复权（标 ⚠：除权除息跳空未剔除，用户 2026-12-08 定退回不复权并标注）。
+    来源记在 `attrs["src"]`。"""
     sym = _mk(code) + code
     errs = []
     try:
@@ -297,14 +332,14 @@ def fetch_prices(code: str, years: int = 6) -> pd.DataFrame:
     today = dt.date.today()
     start = today - dt.timedelta(days=366 * years)
     try:
-        d = _tencent_daily(sym, start, today, "qfq")
-        d.attrs["src"] = f"腾讯前复权日线（新浪不可用：{errs[0]}）"
+        d = _tencent_ratio_adjusted(sym, start, today)
+        d.attrs["src"] = f"腾讯日线按分红等比复权（新浪不可用：{errs[0]}）"
         return d
     except Exception as e:                                  # noqa: BLE001
-        errs.append(f"腾讯前复权：{_why(e)}")
+        errs.append(f"腾讯等比复权：{_why(e)}")
     try:
         d = _tencent_daily(sym, start, today)
-        d.attrs["src"] = ("⚠ 腾讯不复权日线 —— 新浪、腾讯前复权都不可用，除权除息日的跳空未剔除，β 有偏差"
+        d.attrs["src"] = ("⚠ 腾讯不复权日线 —— 新浪前复权与腾讯等比复权都不可用，除权除息日的跳空未剔除，β 有偏差"
                           f"（{'；'.join(errs)}）")
         return d
     except Exception as e:                                  # noqa: BLE001

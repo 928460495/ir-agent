@@ -1378,6 +1378,18 @@ def _build_evidence(r, code: str):
                     corpus=r.corpus, peers=_peer_names(code))
 
 
+def _debate_banner(debate_md: str, dnote: str) -> str:
+    """成稿辩论没产出记录（`_debate_and_revise` 的失败分支）时，研报开头的警示段；跑完了给空串。
+
+    说明原先只进终端清单（skipped），report.md、阅读版、看板都看不到 —— 拿到研报的人会以为它照常
+    过了证伪环节（2026-12-09 格力阶段四：额度用完，辩论没跑）。写在 audit 之后拼上，代码写的，
+    不进裸数字审计；阅读版与看板都由 report.md 生成，随之带上。"""
+    if debate_md:
+        return ""
+    why = (dnote or "").splitlines()[0] if dnote else "多空辩论未完成 —— 正文**未经证伪环节**"
+    return f"> ⚠ **本研报未经成稿多空辩论。** {why}\n\n"
+
+
 def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
                        material_notes: list[str] | None = None, out=None):
     """辩论 → 回写。返回 (正文, 成立挑战数, 辩论记录, 说明)。
@@ -3907,7 +3919,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
             # 附录追加在 `audit()` **之后**：它是代码写的、不是模型写的，
             # 里面的行数不该被当成正文里的裸数字（与数据来源附录同一处
             # 待遇）。
-            (out / REPORT).write_text(r.audit.with_sources() + caveats_md,
+            (out / REPORT).write_text(_debate_banner(debate_md, dnote) + r.audit.with_sources() + caveats_md,
                                       encoding="utf-8")
             arts["完整研报"] = str(out / REPORT)
             if (note := _audit_note("完整研报", r.audit)):

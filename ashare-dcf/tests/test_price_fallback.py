@@ -42,20 +42,34 @@ def _sina_down(monkeypatch):
     monkeypatch.setattr(ak, "stock_zh_index_daily", boom)
 
 
-def _tencent(monkeypatch, *, fq_key="qfqday", calls=None, ignore_end=False):
+def _raw(i: int) -> float:
+    return 40.0 + i * 0.01
+
+
+def _tencent(monkeypatch, *, fq_key="qfqday", calls=None, ignore_end=False, qfq=None):
     """腾讯日 K 桩：param = 代码,day,起,止,根数,复权；回区间内最后 n 根（与真接口一样每页 ≤640）。
-    fq_key：复权接口回哪个键（真接口前复权回 qfqday；只回 day 的就是不复权数据）。"""
+    fq_key：复权接口回哪个键（真接口前复权回 qfqday；只回 day 的就是不复权数据）。
+    qfq(i, 日期) -> 前复权价；不给就与不复权相同（区间里没有分红）。"""
     def get(url, params=None, timeout=None, **k):
         sym, _, beg, end, n, *rest = params["param"].split(",")
         fq = rest[0] if rest else ""
         if calls is not None:
             calls.append((url.rsplit("/", 2)[-2], beg, end, fq))
         hi = DAYS[-1] if ignore_end else end
-        sel = [(d, 40.0 + i * 0.01) for i, d in enumerate(DAYS) if beg <= d <= hi][-int(n):]
+        px = (lambda i, d: qfq(i, d)) if (fq and qfq) else (lambda i, d: _raw(i))
+        sel = [(d, px(i, d)) for i, d in enumerate(DAYS) if beg <= d <= hi][-int(n):]
         rows = [[d, "0", f"{c:.3f}", "0", "0", "0"] for d, c in sel]
         key = fq_key if fq else "day"
         return _Resp({"code": 0, "data": {sym: {key: rows}}})
     monkeypatch.setattr(requests, "get", get)
+
+
+# 两次除息（真实腾讯：前复权 = 不复权 − 之后才派的累计分红，即等差复权）
+EX = {DAYS[-400]: 2.0, DAYS[-150]: 1.0}
+
+
+def _subtractive(i, d):
+    return _raw(i) - sum(v for x, v in EX.items() if x > d)
 
 
 def test_收盘_新浪失败退到腾讯并写明来源(monkeypatch):
@@ -74,14 +88,41 @@ def test_收盘_新浪正常时来源是新浪(monkeypatch):
     assert (day, px) == (dt.date(2026, 12, 4), 40.6) and src == "新浪日线"
 
 
-def test_前复权序列_新浪失败_腾讯前复权分页拼全(monkeypatch):
+def test_前复权序列_新浪失败_腾讯按分红等比重建_分页拼全(monkeypatch):
     _sina_down(monkeypatch)
     calls = []
     _tencent(monkeypatch, calls=calls)
     df = D.fetch_prices("000651")
     assert len(df) == IN_WINDOW and df.index.is_monotonic_increasing and not df.index.duplicated().any()
-    assert all(c[3] == "qfq" for c in calls) and len(calls) >= 3          # 每页 ≤640 根，约 6 年要 3 页
-    assert "腾讯前复权" in df.attrs["src"] and "⚠" not in df.attrs["src"]
+    assert sum(c[3] == "qfq" for c in calls) >= 3 and sum(c[3] == "" for c in calls) >= 3
+    assert "腾讯" in df.attrs["src"] and "等比" in df.attrs["src"] and "⚠" not in df.attrs["src"]
+
+
+def test_腾讯前复权是等差复权_按分红等比重建_日收益与等比口径一致(monkeypatch):
+    """2026-12-09 格力：腾讯前复权减去累计分红，直接拿来回归 β 0.74→0.88。"""
+    import numpy as np
+    _sina_down(monkeypatch)
+    _tencent(monkeypatch, qfq=_subtractive)
+    df = D.fetch_prices("000651")
+    raw = pd.Series({pd.Timestamp(d): _raw(i) for i, d in enumerate(DAYS)}).reindex(df.index)
+    div = pd.Series({pd.Timestamp(d): v for d, v in EX.items()}).reindex(df.index).fillna(0.0)
+    want = np.log((raw + div) / raw.shift(1)).dropna()
+    got = np.log(df["close"]).diff().dropna()
+    assert (got - want).abs().max() < 1e-6
+    assert abs(df["close"].iloc[-1] - raw.iloc[-1]) < 1e-9                    # 锚在最新价（前复权）
+    assert "等比" in df.attrs["src"] and "⚠" not in df.attrs["src"]
+
+
+@pytest.mark.parametrize("bad", [
+    lambda i, d: _raw(i) * 0.9,                                    # 累计分红不呈阶梯（每天都变）
+    lambda i, d: _raw(i) + (1.0 if d > DAYS[-300] else 0.0),       # 负的「分红」
+    lambda i, d: _raw(i) - (30.0 if d < DAYS[-300] else 0.0),      # 一步分红超过前收的三成
+])
+def test_腾讯前复权口径不像等差复权_不重建_退不复权并标注(monkeypatch, bad):
+    _sina_down(monkeypatch)
+    _tencent(monkeypatch, qfq=bad)
+    df = D.fetch_prices("000651")
+    assert "⚠" in df.attrs["src"] and "不复权" in df.attrs["src"]
 
 
 def test_腾讯复权接口只回不复权数据_不当前复权用_退不复权并标注(monkeypatch):
@@ -97,7 +138,9 @@ def test_分页接口不理会截止日也不死循环(monkeypatch):
     calls = []
     _tencent(monkeypatch, calls=calls, ignore_end=True)
     df = D.fetch_prices("000651")
-    assert len(calls) <= 3 and len(df) > 0 and not df.index.duplicated().any()
+    # 等比重建要取不复权与前复权两条序列：每条都翻页止住（≤3 页）
+    assert all(sum(c[3] == fq for c in calls) <= 3 for fq in ("qfq", ""))
+    assert len(df) > 0 and not df.index.duplicated().any()
 
 
 def test_各源都失败_DataError列出每个源的原因(monkeypatch):
