@@ -505,6 +505,15 @@ _NO_MATCH_NOTE = (
     "若确是数据，请改用清单里的占位符。")
 
 
+# 「1 减去 X」这种补数写法（spec 2026-12-10）：1 是整体、不是数据，但正文不许出现字面数字。通用说明
+# （改文字或中文数字）排在末尾，ADBE-1210 简报三稿都照原句重写、连挂三次。直接给出改写。
+_COMPLEMENT_ONE = _re.compile(r"(?<![0-9A-Za-z._\-])1\s*(?:减去|[−\-–])\s*(?=\[\[|[\u4e00-\u9fff(（])")
+COMPLEMENT_ONE_HINT = (
+    "　「1 减去 …」这种补数写法：不要写 1，把补数直接写成两个占位符的差或用文字，"
+    "如「其余地区收入为总收入 [[revenue@…]] 减去该地区收入 [[seg_rev.geo.…@…]]」，"
+    "或「该地区以外的部分」。")
+
+
 def _hint(literal: str, catalog: FactCatalog) -> str:
     """能对上账本的数字，直接把占位符告诉模型。
 
@@ -639,6 +648,8 @@ def _violations(body: str, catalog: FactCatalog) -> list[str]:
         msg = BARE_NUMBER_MSG + "、".join(hints)
         if any(_NO_MATCH in h for h in hints):
             msg += _NO_MATCH_NOTE
+        if "1" in bare and _COMPLEMENT_ONE.search(body):
+            msg += COMPLEMENT_ONE_HINT
         out.append(msg)
 
     if catalog.ledger is not None and catalog.as_of is not None:

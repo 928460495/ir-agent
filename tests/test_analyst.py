@@ -531,3 +531,35 @@ def test_提示词禁止把正文写进文件():
     for brief in (True, False):
         p = build_prompt(cat, code="600183", period="2025FY", brief=brief)
         assert "不要把正文写入文件" in p, f"brief={brief} 缺这条规则"
+
+
+class TestComplementOneHint:
+    """spec 2026-12-10：「1 减去 …」补数写法给针对性改写提示（ADBE-1210 简报连挂三稿）。"""
+
+    ADBE = ("美国以外地区收入占比为 1 减去 [[seg_rev.geo.US@2025FY]] 与 [[revenue@2025FY]] 之比。"
+            "[[revenue@2025FY]]")
+
+    def _msgs(self, body):
+        from ir_agent.analyst import FactCatalog, _violations
+        from ir_agent.ledger import FactLedger
+        return "\n".join(_violations(body, FactCatalog(ledger=None, as_of=None)))
+
+    def test_补数写法_给出具体改写(self):
+        from ir_agent.analyst import COMPLEMENT_ONE_HINT
+        out = self._msgs(self.ADBE)
+        assert out.count(COMPLEMENT_ONE_HINT) == 1
+        assert "减去" in COMPLEMENT_ONE_HINT and "不要写 1" in COMPLEMENT_ONE_HINT
+
+    @pytest.mark.parametrize("w", ["1 − [[a@2025FY]]", "1-[[a@2025FY]]", "1 – [[a@2025FY]]"])
+    def test_各种减号都认(self, w):
+        from ir_agent.analyst import COMPLEMENT_ONE_HINT
+        assert COMPLEMENT_ONE_HINT in self._msgs(f"占比为 {w}。")
+
+    def test_不是补数写法_不加提示(self):
+        from ir_agent.analyst import COMPLEMENT_ONE_HINT
+        assert COMPLEMENT_ONE_HINT not in self._msgs("β 明显高于 1。[[a@2025FY]]")
+        assert COMPLEMENT_ONE_HINT not in self._msgs("增长 11 减去 [[a@2025FY]]。")
+
+    def test_契约不放宽_1仍是违规(self):
+        from ir_agent.analyst import BARE_NUMBER_MSG
+        assert BARE_NUMBER_MSG in self._msgs(self.ADBE)
