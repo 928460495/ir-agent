@@ -158,3 +158,70 @@ def test_去标签不吃代码自己写的说明_终审M1():
     for x in ("没加 ⟨⟩，出处里也找不到", "要求加 `⟨⟩` 标签", "写成 `⟨数值⟩`"):
         assert N.strip_number_tags(x) == x, x
     assert N.strip_number_tags("毛利率 ⟨8.4%⟩") == "毛利率 8.4%"
+
+
+# ── spec 2026-12-09 ②：算式里的账本占位符；标签体套用正文豁免（原推迟项 M5）─────────
+
+from datetime import date  # noqa: E402
+from decimal import Decimal  # noqa: E402
+
+REV, US = "[[revenue@2025FY]]", "[[seg_rev.geo.US@2025FY]]"
+REFS = {REV: Decimal("23769000000"), US: Decimal("12529000000")}
+ADBE_R1 = f"非美国收入占比约 47.3%（算式：({REV} − {US}) ÷ {REV}），本公司比行业更敏感"
+
+
+def test_算式占位符_换成账本值重算_对得上不报():
+    assert N.check(ADBE_R1, [], refs=REFS) == []
+
+
+def test_算式占位符_重算对不上_报算式不等():
+    out = N.check(ADBE_R1.replace("47.3%", "52.3%"), [], refs=REFS)
+    assert [i.kind for i in out] == ["算式不等"]
+
+
+def test_算式占位符_账本取不到值_说清楚不报语法错误():
+    out = N.check(ADBE_R1, [], refs={REV: REFS[REV]})
+    assert [i.kind for i in out] == ["算式占位符取不到值"]
+    assert US in out[0].detail
+    out = N.check(ADBE_R1, [])                         # 不传 refs 同样说清楚
+    assert {i.kind for i in out} == {"算式占位符取不到值"}
+
+
+def test_算式占位符与字面操作数混用_字面数仍要有出处():
+    t = f"折算 4.7（算式：({REV} − {US}) ÷ {REV} × 10）"
+    assert N.check(t, [], refs=REFS)[0].kind == "算式操作数找不到"
+    assert N.check(t, ["系数 10"], refs=REFS) == []
+
+
+def test_标签里写占位符算式_期间年份不当声明数字():
+    t = f"非美国收入占比 ⟨({REV} - {US}) / {REV}⟩，影响有限"
+    assert N.check(t, []) == []
+    assert N.declared(t) == []
+
+
+def test_标签里的年份期间豁免_只核数据数字_M5():
+    t = "⟨2025 年营收 38.2 亿⟩"
+    assert N.declared(t) == ["38.2"]
+    assert N.check(t, ["营收 38.2 亿元"]) == []
+
+
+def test_标签里本来就没有阿拉伯数字_照旧报数字标签():
+    assert N.check("规模 ⟨百分之十⟩", [])[0].kind == "数字标签"
+
+
+class _Led:
+    def __init__(self, vals):
+        self.vals = vals
+
+    def get(self, key, period, as_of):
+        try:
+            return type("F", (), {"value": self.vals[(key, period)]})()
+        except KeyError:
+            raise KeyError(key) from None
+
+
+def test_ref_values_取账本值_取不到的跳过():
+    led = _Led({("revenue", "2025FY"): Decimal("23769000000")})
+    got = N.ref_values(f"{REV} 与 {US}", led, date(2026, 12, 9))
+    assert got == {REV: Decimal("23769000000")}
+    assert N.ref_values(REV, None, date(2026, 12, 9)) == {}

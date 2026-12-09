@@ -942,3 +942,18 @@ class TestDeclaredNumbersStance:
         run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
                    ledger=led, as_of=date(2026, 6, 1))
         assert len(c.seen) == 4 and "9999" in c.seen[3]
+
+
+# spec 2026-12-09 ②：论点里的算式可以写账本占位符
+
+def test_论点算式写账本占位符_按账本值重算通过():
+    from ir_agent.ledger import Fact, FactLedger, Method
+    from ir_agent.stance import _num_problems
+
+    led = FactLedger()
+    for k, v in (("revenue", "200"), ("cost", "150")):
+        led.put(Fact(key=k, value=D(v), unit="USD", period="2025FY", as_of=date(2026, 1, 1),
+                     source_id="t", method=Method.REPORTED))
+    claim = "毛利率 25%（算式：([[revenue@2025FY]] − [[cost@2025FY]]) ÷ [[revenue@2025FY]]）"
+    assert _num_problems(claim, [], led, date(2026, 6, 1)) == []
+    assert _num_problems(claim.replace("25%", "35%"), [], led, date(2026, 6, 1))

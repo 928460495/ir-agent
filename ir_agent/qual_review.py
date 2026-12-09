@@ -261,7 +261,8 @@ def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of,
             continue                   # 出处都没找到，数字没有可对的来源，别重复报
         sources = ([getattr(d, "text", "") or "" for d in r.docs]
                    + _fmt_refs(sent.text, ledger, as_of)) if r.docs else []
-        issues = numcheck.check(sent.text, sources, sentence_id=k)
+        issues = numcheck.check(sent.text, sources, sentence_id=k,
+                                refs=numcheck.ref_values(sent.text, ledger, as_of))
         if issues:
             why = "；".join(f"{i.kind}：{i.detail}" for i in issues)
             if r.docs:

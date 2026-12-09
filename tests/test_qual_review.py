@@ -431,3 +431,26 @@ def test_number_facts_进审核者事实():
 
     _run(_Writer("项: 第1条 [[g@2025FY]]"), J(), ledger=_ledger())
     assert "S1 未核数字：1" in seen[0]
+
+
+# spec 2026-12-09 ②：算式里的账本占位符（ADBE-1209 宏观第 1 轮原句）
+
+def _adbe_ledger():
+    led = FactLedger()
+    for k, v in (("revenue", "23769000000"), ("seg_rev.geo.US", "12529000000")):
+        led.put(Fact(key=k, value=Decimal(v), unit="USD", period="2025FY",
+                     as_of=date(2026, 1, 15), source_id="t", method=Method.REPORTED))
+    return led
+
+
+ADBE_S24 = ("传导: 汇率 | 美元走强 | 美元升值 → 非美元收入折算减少 | 价格 | 利空 | 中：非美国收入占比约 47.3%"
+            "（算式：([[revenue@2025FY]] − [[seg_rev.geo.US@2025FY]]) ÷ [[revenue@2025FY]]），影响有限")
+
+
+def test_算式写账本占位符_按账本值重算_不判致命():
+    assert _issues(ADBE_S24, ledger=_adbe_ledger(), as_of=date(2026, 12, 9)) == []
+
+
+def test_算式写账本占位符_结果写错_仍判致命():
+    out = _issues(ADBE_S24.replace("47.3%", "57.3%"), ledger=_adbe_ledger(), as_of=date(2026, 12, 9))
+    assert [v.subject for v in out] == ["S1 数字核对"] and "算式不等" in out[0].why

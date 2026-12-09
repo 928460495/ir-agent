@@ -10,6 +10,9 @@
 - 算式写成「（算式：<表达式>）」：每个操作数要在出处里找得到（1 与 100 豁免），
   重算后与紧挨在前的结果 x 比对，容差 |x − v| ≤ 0.5 × 10^(−d)，d 为 x 的小数位数；
   x 后紧跟 %、个百分点、pp 时，v 或 100v 任一满足即通过。
+- 算式里可以写账本占位符 `[[key@期间]]`（spec 2026-12-09 ②）：重算前换成 `refs` 给的账本值，
+  占位符不算「操作数找不到」；取不到值的报「算式占位符取不到值」。
+- 标签体与正文用同一套豁免（占位符、资料编号、年份 / 期间等）：`⟨2025 年营收 38.2 亿⟩` 只声明 38.2。
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 import ast
 import re
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
@@ -51,7 +55,7 @@ _CN_UNIT = {"十": 10, "百": 100, "千": 1000}
 class NumIssue:
     sentence_id: int | None
     text: str
-    kind: str      # 数字找不到 / 算式操作数找不到 / 算式不等 / 算式无法解析
+    kind: str      # 数字找不到 / 算式操作数找不到 / 算式不等 / 算式无法解析 / 算式占位符取不到值
     detail: str
 
 
@@ -146,10 +150,11 @@ def _split(text: str):
 
     def take_tag(m: re.Match) -> str:
         body = _tag_text(m)
-        got = _NUM.findall(page_form(body))
-        if not got:
+        if not _NUM.findall(page_form(body)):
             bad.append(f"标签 {m.group(0)} 里没有阿拉伯数字")
-        decl.extend(got)
+        # 标签体与正文同一套豁免（M5，spec 2026-12-09 ②）：`⟨([[a@2025FY]] - …)⟩` 里的期间、
+        # `⟨2025 年营收 38.2 亿⟩` 里的年份不是声明的数据。数字全被豁免的标签不报「数字标签」。
+        decl.extend(numbers(body))
         return " "
 
     rest = TAG_RE.sub(take_tag, rest)
@@ -211,16 +216,18 @@ def has_number(page: str, n: str) -> bool:
 
 # ── 算式 ──────────────────────────────────────────────
 
-def _eval(node: ast.AST) -> Fraction:
+def _eval(node: ast.AST, names: Mapping[str, Fraction] | None = None) -> Fraction:
     if isinstance(node, ast.Expression):
-        return _eval(node.body)
+        return _eval(node.body, names)
     if isinstance(node, ast.Constant) and type(node.value) in (int, float):
         return Fraction(repr(node.value))
+    if isinstance(node, ast.Name) and names is not None and node.id in names:
+        return names[node.id]
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-        v = _eval(node.operand)
+        v = _eval(node.operand, names)
         return -v if isinstance(node.op, ast.USub) else v
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
-        a, b = _eval(node.left), _eval(node.right)
+        a, b = _eval(node.left, names), _eval(node.right, names)
         if isinstance(node.op, ast.Add):
             return a + b
         if isinstance(node.op, ast.Sub):
@@ -231,9 +238,22 @@ def _eval(node: ast.AST) -> Fraction:
     raise ValueError("不支持的写法")
 
 
-def _recompute(expr: str) -> Fraction:
+def _recompute(expr: str, names: Mapping[str, Fraction] | None = None) -> Fraction:
     s = expr.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-").replace("—", "-").strip()
-    return _eval(ast.parse(s, mode="eval"))
+    return _eval(ast.parse(s, mode="eval"), names)
+
+
+def ref_values(text: str, ledger, as_of) -> dict[str, Decimal]:
+    """本句占位符（原文）→ 账本里研究时点可见的值；账本里没有、晚于时点的跳过（spec 2026-12-09 ②）。"""
+    out: dict[str, Decimal] = {}
+    if ledger is None or as_of is None:
+        return out
+    for m in REF_RE.finditer(text or ""):
+        try:
+            out[m.group(0)] = Decimal(ledger.get(m.group(2), m.group(3), as_of).value)
+        except Exception:      # 账本里没有 / 未来函数：占位符本身的合法性不归这里管
+            continue
+    return out
 
 
 def _close(x: str, v: Fraction) -> bool:
@@ -241,13 +261,33 @@ def _close(x: str, v: Fraction) -> bool:
     return abs(abs(Fraction(x)) - abs(v)) <= Fraction(1, 2 * 10 ** d)
 
 
-def _check_formula(f: _Formula, pages: list[str], sid: int | None) -> list[NumIssue]:
+def _check_formula(f: _Formula, pages: list[str], sid: int | None,
+                   refs: Mapping[str, Decimal] | None = None) -> list[NumIssue]:
     raw = f"算式：{f.expr}"
+    # 账本占位符换成名字 _r0、_r1…，按 refs 的值重算；占位符里的期间不当操作数（spec 2026-12-09 ②）
+    names: dict[str, Fraction] = {}
+    missing: list[str] = []
+    slots: dict[str, str] = {}
+
+    def slot(m: re.Match) -> str:
+        ref = m.group(0)
+        if ref not in slots:
+            slots[ref] = f"_r{len(slots)}"
+            if refs is not None and ref in refs:
+                names[slots[ref]] = Fraction(str(refs[ref]))
+            else:
+                missing.append(ref)
+        return f" {slots[ref]} "
+
+    expr = REF_RE.sub(slot, f.expr)
+    if missing:
+        return [NumIssue(sid, raw, "算式占位符取不到值",
+                         f"占位符 {r} 在账本里取不到研究时点可见的值") for r in missing]
     try:
-        v = _recompute(f.expr)
+        v = _recompute(expr, names)
     except (SyntaxError, ValueError, ZeroDivisionError, RecursionError) as e:
         return [NumIssue(sid, raw, "算式无法解析", f"解析不了：{e.__class__.__name__}")]
-    ops = list(dict.fromkeys(_NUM.findall(f.expr)))
+    ops = list(dict.fromkeys(_NUM.findall(REF_RE.sub(" ", f.expr))))
     miss = [o for o in ops if o not in FORMULA_OPERAND_EXEMPT
             and not any(has_number(p, o) for p in pages)]
     if miss:
@@ -263,8 +303,10 @@ def _check_formula(f: _Formula, pages: list[str], sid: int | None) -> list[NumIs
 
 
 def check(text: str, sources: list[str], *, sentence_id: int | None = None,
-          strict: bool = False) -> list[NumIssue]:
+          strict: bool = False, refs: Mapping[str, Decimal] | None = None) -> list[NumIssue]:
     """只核已声明的数字与算式；未声明的数字不在这里报（见 `unverified_fact`）。
+
+    `refs`：本句占位符 → 账本值（`ref_values`），给算式里的占位符重算用。
 
     `strict=True`：未声明的数字也照核 —— 给格式本身就是数据位的字段用（方法论 `常量:` 的数值
     与出处、`因子:` 的数据线索），那里没有「序号、等级」之类的非数据数字要放过。"""
@@ -277,5 +319,5 @@ def check(text: str, sources: list[str], *, sentence_id: int | None = None,
                for n in decl
                if not any(has_number(p, n) for p in pages)]
     for f in forms:
-        issues += _check_formula(f, pages, sentence_id)
+        issues += _check_formula(f, pages, sentence_id, refs)
     return issues

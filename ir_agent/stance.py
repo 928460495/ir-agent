@@ -351,7 +351,8 @@ def _num_problems(claim: str, texts: list[str], ledger, as_of, refs: str = "") -
     from ir_agent.qual_review import _fmt_refs
 
     sources = list(texts) + _fmt_refs(claim + " " + refs, ledger, as_of)
-    out = [f"{i.kind}：{i.detail}" for i in numcheck.check(claim, sources)]
+    out = [f"{i.kind}：{i.detail}" for i in numcheck.check(
+        claim, sources, refs=numcheck.ref_values(claim, ledger, as_of))]
     if (miss := _unchecked_missing(claim, sources)):
         out.append(f"未核数字：{'、'.join(miss)}（没加 ⟨⟩，出处里也找不到，请看是不是数据）")
     return out
