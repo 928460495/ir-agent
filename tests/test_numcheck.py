@@ -1,3 +1,5 @@
+import pytest
+
 from ir_agent import numcheck as N
 
 
@@ -225,3 +227,26 @@ def test_ref_values_取账本值_取不到的跳过():
     got = N.ref_values(f"{REV} 与 {US}", led, date(2026, 12, 9))
     assert got == {REV: Decimal("23769000000")}
     assert N.ref_values(REV, None, date(2026, 12, 9)) == {}
+
+
+# 终审 C1：标签体只豁免占位符、编号与期间标签，不用正文的裸年份 / 六位代码规则（那会放走数据）
+
+@pytest.mark.parametrize("t, want", [
+    ("员工 ⟨2,050 人⟩", ["2050"]),
+    ("合同 ⟨2,000 万美元⟩", ["2000"]),
+    ("产量 ⟨150,000 吨⟩", ["150000"]),
+    ("⟨123,456⟩", ["123456"]),
+    ("⟨1999 元⟩", ["1999"]),
+    ("<2,000 万>", ["2000"]),
+    ("⟨2025 年营收 38.2 亿⟩", ["38.2"]),
+    ("⟨2025FY 营收 38.2 亿⟩", ["38.2"]),
+    ("⟨2026-09-04 收盘 40.6⟩", ["40.6"]),
+])
+def test_标签体里的数据数字照核_期间标签豁免(t, want):
+    assert N.declared(t) == want
+    assert N.check(t, ["无关"])                       # 找不到就要报
+
+
+def test_账本值不是有限数_算式报取不到值不崩():
+    out = N.check(ADBE_R1, [], refs={REV: Decimal("NaN"), US: REFS[US]})
+    assert [i.kind for i in out] == ["算式占位符取不到值"]

@@ -47,6 +47,11 @@ _QUOTE_RE = re.compile(r"「([^「」]*)」")
 _BEFORE_FORMULA = re.compile(r"(?:" + TAG_RE.pattern + r")(?=\s*[（(]?\s*算式)")
 _FORMULA_SPAN = re.compile(r"算式\s*[:：][^）)。；;\n]*")
 _CN_RUN = re.compile(r"[零一二三四五六七八九十百千两]+")
+# 标签体只豁免**期间标签**（ISO 日期、年-月、年份 + FY/H/Q/年/财年…）。不用正文 `_LABELS` 的裸年份、
+# 六位证券代码、序号规则 —— 标签是撰写者主动声明的数据，`⟨2,050 人⟩`、`⟨150,000 吨⟩` 必须照核（终审 C1）。
+_TAG_PERIOD = re.compile(
+    r"(?:19|20)\d{2}-\d{2}-\d{2}|(?:19|20)\d{2}[-/]\d{1,2}\b"
+    r"|(?:19|20)\d{2}\s*(?:FY|H[12]|Q[1-4]S?(?:-Q[1-4])?|财年度|财年|年度|年报|上半年|下半年|全年|年)")
 _CN_DIGIT = {c: i for i, c in enumerate("零一二三四五六七八九")} | {"两": 2}
 _CN_UNIT = {"十": 10, "百": 100, "千": 1000}
 
@@ -152,9 +157,9 @@ def _split(text: str):
         body = _tag_text(m)
         if not _NUM.findall(page_form(body)):
             bad.append(f"标签 {m.group(0)} 里没有阿拉伯数字")
-        # 标签体与正文同一套豁免（M5，spec 2026-12-09 ②）：`⟨([[a@2025FY]] - …)⟩` 里的期间、
-        # `⟨2025 年营收 38.2 亿⟩` 里的年份不是声明的数据。数字全被豁免的标签不报「数字标签」。
-        decl.extend(numbers(body))
+        # 标签体里的占位符、资料编号与期间标签不是声明的数据（M5，spec 2026-12-09 ②）：
+        # `⟨([[a@2025FY]] - …)⟩` 里的期间、`⟨2025 年营收 38.2 亿⟩` 里的年份。数字全被豁免的标签不报「数字标签」。
+        decl.extend(_tag_numbers(body))
         return " "
 
     rest = TAG_RE.sub(take_tag, rest)
@@ -171,6 +176,15 @@ def _split(text: str):
 
     rest = _QUOTE_RE.sub(take_quote, rest)
     return list(dict.fromkeys(decl)), numbers(rest), forms, bad
+
+
+def _tag_numbers(body: str) -> list[str]:
+    """标签体里声明的数字：去掉占位符、资料编号、句号标签与期间标签之后的全部数字（终审 C1）。"""
+    from ir_agent.provenance import ID_RE        # 惰性：同 `_bare`
+
+    t = page_form(ID_RE.sub(" ", body))
+    t = _TAG_PERIOD.sub(" ", _SENT_ID.sub(" ", REF_RE.sub(" ", t)))
+    return list(dict.fromkeys(_NUM.findall(t)))
 
 
 def declared(text: str) -> list[str]:
@@ -250,9 +264,11 @@ def ref_values(text: str, ledger, as_of) -> dict[str, Decimal]:
         return out
     for m in REF_RE.finditer(text or ""):
         try:
-            out[m.group(0)] = Decimal(ledger.get(m.group(2), m.group(3), as_of).value)
+            v = Decimal(ledger.get(m.group(2), m.group(3), as_of).value)
         except Exception:      # 账本里没有 / 未来函数：占位符本身的合法性不归这里管
             continue
+        if v.is_finite():      # NaN / 无穷不能参与重算，当取不到（终审 M2）
+            out[m.group(0)] = v
     return out
 
 
@@ -273,7 +289,7 @@ def _check_formula(f: _Formula, pages: list[str], sid: int | None,
         ref = m.group(0)
         if ref not in slots:
             slots[ref] = f"_r{len(slots)}"
-            if refs is not None and ref in refs:
+            if refs is not None and ref in refs and Decimal(refs[ref]).is_finite():
                 names[slots[ref]] = Fraction(str(refs[ref]))
             else:
                 missing.append(ref)
