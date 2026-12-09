@@ -347,3 +347,29 @@ class TestTimeoutPolicy:
         with pytest.raises(ClaudeCliError):
             c("q")
         assert rec["calls"] == 1
+
+
+class TestUserSettingsIsolation:
+    """spec 2026-12-09 ①：子调用不读 ~/.claude/settings.json（输出风格、插件钩子漏进流水线），
+    模型与思考档写在代码里，不再从用户设置继承。"""
+
+    def _cmd(self, **kw):
+        rec = {}
+        make_client(runner=TestMakeClient()._runner(payload(), rec), **kw)("q")
+        return rec["cmd"]
+
+    def test_does_not_load_user_settings(self):
+        cmd = self._cmd()
+        i = cmd.index("--setting-sources")
+        assert cmd[i + 1] == "project,local"
+
+    def test_default_model_and_effort_pinned(self):
+        cmd = self._cmd()
+        assert cmd[cmd.index("--model") + 1] == "sonnet"
+        assert cmd[cmd.index("--effort") + 1] == "medium"
+
+    def test_explicit_model_overrides_default(self):
+        cmd = self._cmd(model="claude-opus-5")
+        assert cmd.count("--model") == 1
+        assert cmd[cmd.index("--model") + 1] == "claude-opus-5"
+        assert "sonnet" not in cmd

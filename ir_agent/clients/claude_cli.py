@@ -25,6 +25,15 @@ from typing import Callable
 # 产业链/战略/可比/一致预期六段摘要 + 年报摘录），实测 300s 不够用 ——
 # 长电那一轮就死在这里，而它不是逻辑问题，纯粹是没给够时间。
 DEFAULT_TIMEOUT = 900
+
+# **子调用不读用户级设置**（spec 2026-12-09 ①）。`claude -p` 默认加载 ~/.claude/settings.json：
+# 交互用的输出风格（Explanatory 的「★ Insight」块漏进补丁，ADBE 宏观第 2 轮补丁被判格式致命）、
+# 插件的会话钩子与技能清单（每次调用多 1.6 万 token）。只读项目级与本地设置。
+SETTING_SOURCES = "project,local"
+# 不读用户设置之后，模型与思考档就得写在代码里 —— 此前流水线用的 sonnet / medium 全是从用户
+# 设置继承的，只关掉用户设置会悄悄换成 CLI 的默认模型（实测是 opus）。调用方显式传 model 照旧覆盖。
+DEFAULT_MODEL = "sonnet"
+DEFAULT_EFFORT = "medium"
 Runner = Callable[[list[str], str, int], str]
 
 
@@ -158,9 +167,8 @@ def make_client(
     也不经过 argv（见上），双重保险不会撞上这个坑。
     """
     run = runner or _subprocess_runner
-    cmd = ["claude", "-p", "--output-format", "json"]
-    if model:
-        cmd += ["--model", model]
+    cmd = ["claude", "-p", "--output-format", "json", "--setting-sources", SETTING_SOURCES,
+           "--model", model or DEFAULT_MODEL, "--effort", DEFAULT_EFFORT]
     if tools:
         cmd += ["--allowedTools", ",".join(tools)]
 
