@@ -268,8 +268,8 @@ def test_改未点名的句子_被拒_正文不变_驳回信息点名():
     assert rounds[0].rejected and len(rounds[0].rejected) == 3
     assert [s.text for s in S.split(out)] == [
         "## 公司经营", "营收同比 [[revenue.yoy@2025FY]]。", FIXED_S3, "风险可控。"]
-    oos = [v for v in rounds[0].code if v.subject == "越界补丁"]
-    assert len(oos) == 3 and all(v.level == "提醒" for v in oos), "越界只提醒，不再判补丁格式致命"
+    oos = [v for v in rounds[0].code if v.subject == "补丁未生效"]
+    assert len(oos) == 3 and all(v.level == "提醒" for v in oos), "被拒补丁只提醒（2026-12-13 D3）"
     assert any("S1 未被点名" in v.why for v in oos)
     assert len(rounds) == 1 and disputes == []
 

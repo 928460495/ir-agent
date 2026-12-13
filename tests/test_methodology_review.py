@@ -11,6 +11,9 @@ from ir_agent.ledger import Fact, FactLedger, Method
 from ir_agent.methodology import parse as parse_meth
 from judge_stub import Judge, items
 
+# 条目名对不上任何清单条目的回答（三次原文都要落盘，所以带上条目名前缀）
+_UNRECOGNIZED = "[因子] 份额增速（不在清单）：通过"
+
 AS_OF = date(2026, 10, 14)
 
 CHANGE = """模式: 变化
@@ -287,9 +290,9 @@ class TestRounds:
         assert len(j.prompts) == 2 and len(p.prompts) == 1 and res.rounds == 1
         assert "上一次回答不完整" in j.prompts[1]
 
-    def test_审核者始终答不完整就停下_不当通过(self):
+    def test_审核者始终一条都没认出就停下_不当通过(self):    # 2026-12-13 D4：部分漏答记未作答，全没认出才停
         with pytest.raises(R.ReviewStop, match="审核未完成"):
-            _run(_Proposer(CHANGE), Judge(skip={("模式", "模式")}))
+            _run(_Proposer(CHANGE), lambda p: _UNRECOGNIZED)
 
     def test_审核者看到的比提出者多(self):
         j = Judge()
@@ -361,7 +364,7 @@ class TestJudgeRawSaved:
 
     def test_未完成时_三次原文都落盘(self):
         with pytest.raises(R.ReviewStop) as e:
-            _run(_Proposer(CHANGE), Judge(skip={("模式", "模式")}))
+            _run(_Proposer(CHANGE), lambda p: _UNRECOGNIZED)
         from ir_agent import assume_review as AR
         md = AR.rounds_markdown(e.value.rounds, title="方法论预研", author="提出者")
         assert "审核者原文（第 3 次作答）" in md
@@ -692,3 +695,19 @@ def test_match_item_规整全名():
 def test_item_id():
     assert R.item_id("R3：通过") == 3 and R.item_id("- [R12] [因子] 甲：通过") == 12
     assert R.item_id("[因子] R3：通过") is None and R.item_id("R3a：通过") is None
+
+
+def test_allow_missing_缺的条目记未作答():
+    vs = R.parse("[因子] 甲：通过", [("因子", "甲"), ("因子", "乙")], kinds=("因子",), allow_missing=True)
+    assert [(v.subject, v.level) for v in vs] == [("甲", "通过"), ("乙", R.UNANSWERED_LEVEL)]
+
+
+def test_allow_missing_一条都没认出_仍抛():
+    with pytest.raises(R.ReviewIncomplete):
+        R.parse("乱写", [("因子", "甲")], kinds=("因子",), allow_missing=True)
+
+
+def test_allow_missing_致命缺建议缺句号_照收():
+    vs = R.parse("[因子] 甲：致命　理由", [("因子", "甲")], kinds=("因子",),
+                 require_sentences=True, allow_missing=True)
+    assert vs[0].level == "致命" and vs[0].sentences == ()

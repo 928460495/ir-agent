@@ -233,7 +233,7 @@ def test_审核者答不全_抛ReviewStop():
     from ir_agent.qual_review import ReviewStop
     with pytest.raises(ReviewStop, match="战略分析审核未完成"):
         strategy.assess(_Client(_out()), _led(), P, AS_OF, _sections(),
-                        judge=Judge(skip={("自洽", "护城河、五力与不确定性")}))
+                        judge=(lambda p: "乱写一通"))
 
 
 def test_撰写提示词按新规则写依据与数字():
@@ -405,7 +405,7 @@ def test_停下时带上最后一稿():
     bad = "五力: 替代品威胁 | 低 | 中性 | 年报未提及替代品，属定性判断"
     with pytest.raises(ReviewStop) as e:
         strategy.assess(_Client(bad, bad, bad), _led(), P, AS_OF, _sections(),
-                        judge=Judge({"五力": "致命"}))
+                        judge=(lambda p: "乱写一通"))   # 一条都认不出才停（2026-12-13 D4）
     assert "年报未提及替代品" in e.value.last
 
 

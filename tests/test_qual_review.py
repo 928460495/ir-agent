@@ -143,7 +143,7 @@ class TestRun:
 
     def test_审核者答不全_仍抛ReviewStop(self):
         with pytest.raises(Q.ReviewStop, match="战略分析审核未完成") as e:
-            _run(_Writer("项: a"), Judge(skip={("自洽", "三部分")}))
+            _run(_Writer("项: a"), lambda p: "乱写一通")
         assert e.value.last == "项: a" and e.value.rounds[-1].incomplete
 
     def test_撰写者与审核者看到同一份账本事实目录(self):
@@ -351,7 +351,7 @@ def test_rounds_markdown渲染循环的轮记录():
 def test_ReviewStop带轮记录可渲染():
     from ir_agent import assume_review as AR
     with pytest.raises(Q.ReviewStop) as e:
-        _run(_Writer("项: a"), Judge(skip={("自洽", "三部分")}))
+        _run(_Writer("项: a"), lambda p: "乱写一通")
     md = AR.rounds_markdown(e.value.rounds, title="战略分析审核", author="撰写者")
     assert "审核：未完成" in md and "项: a" in md
 

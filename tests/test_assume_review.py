@@ -150,7 +150,7 @@ class TestRounds:
 
     def test_审核者答不全就停下_不当通过(self):
         with pytest.raises(AR.ReviewStop, match="审核未完成") as e:
-            _run(_Filler(_draft()), Judge(skip={("后果", "营收路径")}))
+            _run(_Filler(_draft()), lambda p: "乱写一通")  # 一条都认不出才停（2026-12-13 D4）
         assert e.value.disputed is False and e.value.last is not None, \
             "停下时 last 是读得出的最后一稿（AssumptionSet），供人改"
 

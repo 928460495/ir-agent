@@ -34,6 +34,8 @@ from itertools import combinations
 from ir_agent import sentences as S
 
 LEVELS = ("通过", "提醒", "致命", "待采集")
+# 补问后仍没认出的条目（2026-12-13 D4）：不算通过，不触发下一轮，列入门清单交人。审核者不能选这一级。
+UNANSWERED_LEVEL = "未作答"
 KINDS = ("模式", "因子", "正交", "公式", "常量", "账本", "覆盖", "覆盖·披露")
 # 提示词附了交易所行业披露指引段时才列（spec 2026-12-05 6.2）
 DISCLOSURE_ITEM = ("覆盖·披露", "因子是否优先使用了上面列明的经营数据；用了别的指标代替的，替代指标能否采到")
@@ -119,11 +121,14 @@ class ReviewResult:
         return [v for v in self.verdicts if v.level == "致命"]
 
     def flagged(self) -> list[Verdict]:
-        """要人看的：提醒与待采集。"""
-        return [v for v in self.verdicts if v.level in ("提醒", "待采集")]
+        """要人看的：未作答、提醒、待采集（按此顺序）。致命由 `fatal()` 单列。"""
+        order = (UNANSWERED_LEVEL, "提醒", "待采集")
+        return sorted((v for v in self.verdicts if v.level in order),
+                      key=lambda v: order.index(v.level))
 
     def counts(self) -> dict[str, int]:
-        return {lv: sum(1 for v in self.verdicts if v.level == lv) for lv in LEVELS}
+        return {lv: sum(1 for v in self.verdicts if v.level == lv)
+                for lv in (*LEVELS, UNANSWERED_LEVEL)}
 
     def to_json(self) -> dict:
         esc = {"escalated": True, "escalation": self.escalation} if self.escalation else {}
@@ -268,7 +273,7 @@ def match_item(rest: str, cands: list[str], kind: str = "") -> tuple[str, int] |
 
 def parse(raw: str, expected: list[tuple[str, str]],
           kinds: tuple = KINDS, *, require_sentences: bool = False,
-          ids: bool = False) -> list[Verdict]:
+          ids: bool = False, allow_missing: bool = False) -> list[Verdict]:
     """解析审核者的回答。**按预期条目匹配**，不靠正则切条目名 —— 完整名里可能带冒号、括号。
     `ids=True`：清单带编号，`R{i}` 对应 `expected[i-1]`；编号与写出的条目名指向不同条目时这一行不认。
     缺条目、或提醒/致命/待采集没写理由 → ReviewIncomplete。"""
@@ -318,6 +323,14 @@ def parse(raw: str, expected: list[tuple[str, str]],
         why, sug = (" ".join(x.strip(" 　\t*：:").split()) for x in (why, sug))
         got[(kind, subj)] = Verdict(kind, subj, level, why, suggest=sug,
                                     sentences=sents, new=new)
+    if allow_missing:
+        # 最后一次补问（2026-12-13 D4）：缺的条目记「未作答」、缺理由/建议/句号的照收；
+        # 一条都没认出 = 模型本身出了故障，仍按不完整停下。
+        if not got:
+            raise ReviewIncomplete("以下条目没有给出结论（每一条都必须回答，沉默不等于通过）："
+                                   + "、".join(f"[{k}] {s}" for k, s in expected[:10]))
+        return [got.get(e) or Verdict(e[0], e[1], UNANSWERED_LEVEL, "审核者补问两次仍未作答")
+                for e in expected]
     missing = [e for e in expected if e not in got]
     no_reason = [v for v in got.values() if v.level != "通过" and not v.why]
     no_suggest = [v for v in got.values() if v.level == "致命" and v.why and not v.suggest]

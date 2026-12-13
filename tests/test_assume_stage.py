@@ -102,7 +102,7 @@ def test_停下消息由本次的disputed标记决定_不看磁盘上有没有�
 def test_审核者答不全_停下_LoopRound的各轮记录与最后一稿能落盘(tmp_path, monkeypatch):
     from ir_agent import full
     _setup(monkeypatch)
-    judge = Judge(skip={("后果", "营收路径")})
+    judge = lambda p: "乱写一通"  # 一条都认不出才停（2026-12-13 D4）
     msg, _ = _propose(tmp_path, _Client(judge))
     assert "审核未完成" in msg and "争议记录" not in msg
     assert "审核者原文" in (tmp_path / full.ASSUMPTIONS_ROUNDS_MD).read_text(encoding="utf-8")

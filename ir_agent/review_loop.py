@@ -6,15 +6,16 @@
    与代码致命项都带句号，另有提醒与待采集）。撰写者输出补丁；`named` = 上一轮所有非「通过」
    条目（任一级别、审核者与代码）句号之并，`allow_append` = 任一非通过条目 `new`。整稿重写与
    格式重试仍只看致命项（`prev_fatal`）。
-3. 被拒的补丁分两类（用户 2026-12-07 定）：**越界**（改未点名的句子、未获许可增末尾）不进稿，
-   记 `Verdict(kind="代码", subject="越界补丁", level="提醒", origin="code")`，不带句号（不扩大下一轮
-   点名），不算致命；其余被拒补丁与解析失败的补丁行，以 `Verdict(kind="代码", subject="补丁格式",
-   level="致命", origin="code")` 并入本轮代码致命项。都不额外调用模型。
+3. 被拒的补丁（越界、格式行不完整、解析不了、没有可识别的补丁）一律不进稿，原句保留，记
+   `Verdict(kind="代码", subject="补丁未生效", level="提醒", origin="code")`，不带句号（不扩大下一轮
+   点名），不算致命，进审核结论与门清单（2026-12-13 D3：一条补丁写错只作废它自己，不多耗一轮）。
+   原来的致命项若还在，审核者下一轮照样点名。都不额外调用模型。
 4. `read` 抛 `Unreadable`：本轮记为一轮，代码致命项写「无法读数：<原因>」，**不调用审核者**；
    下一轮提示词附 `FULL_REDRAFT`，撰写者的输出整体作为新稿（唯一允许整稿重写的情形）。
 5. 审核者看到 `numbered(稿)`；第 2 轮起附 `REVIEW_ROUND2`、上一轮结论和 `before_after`。
 6. 每轮通过的条件：审核致命项和代码致命项都为零。
-7. 审核者答不全（`ReviewIncomplete`，补答 `JUDGE_TRIES` 次仍不全）：抛 `AR.ReviewStop`。
+7. 审核者答不全：补问到第 `JUDGE_TRIES` 次时，缺的条目记「未作答」（不算通过、不触发下一轮、进门清单），
+   缺理由/建议/句号的照收（2026-12-13 D4）；一条清单条目都没认出才抛 `AR.ReviewStop`。
    `start_fatal`（与 `start_draft` 同给）：正文已存在、致命项由调用方给出（辩论回写）——第 1 轮撰写者
    直接按这些致命项出补丁，之后与其余轮相同。
 8. `max_rounds` 轮后仍有致命项：升级（`_escalate` → `escalation.escalate`），`escalated=True`。
@@ -35,7 +36,7 @@ from ir_agent.methodology_review import ReviewIncomplete, ReviewResult, Verdict
 JUDGE_TRIES = MR.JUDGE_TRIES
 MAX_ROUNDS = 3
 FORMAT = "补丁格式"
-OUT_OF_SCOPE = "越界补丁"
+OUT_OF_SCOPE = PATCH_VOID = "补丁未生效"
 _OUT_OF_SCOPE_ENDS = ("未被点名", "本轮未获新增许可")
 
 
@@ -97,18 +98,15 @@ def _code_v(subject: str, why: str) -> Verdict:
 
 
 def _outcome(verdicts: list) -> list:
-    """进审核结论（模块总结、门清单、提醒计数）的条目：去掉越界提醒 —— 它是代码记的过程记录，
-    只给下一轮撰写者与审核者看（`LoopRound.code`、`prev_verdicts`、`*_loop.json` 仍保留）。"""
-    return [v for v in verdicts if not (v.origin == "code" and v.subject == OUT_OF_SCOPE)]
+    """进审核结论（模块总结、门清单、提醒计数）的条目。「补丁未生效」也进 —— 签名的人要看到
+    哪些改动没落下（2026-12-13 D3）。"""
+    return list(verdicts)
 
 
 def _reject_v(why: str) -> Verdict:
-    """被拒补丁 → 代码项：越界只提醒（补丁本就没进稿，原句保留）；其余仍是补丁格式致命。"""
-    if why.endswith(_OUT_OF_SCOPE_ENDS):
-        return Verdict("代码", OUT_OF_SCOPE, "提醒",
-                       f"补丁未生效（越界）：{why} —— 只能改审核者点名的句子，原句保留",
-                       origin="code")
-    return _code_v(FORMAT, why)
+    """被拒补丁 → 代码提醒「补丁未生效」：补丁没进稿，原句保留（2026-12-13 D3）。"""
+    hint = "只能改审核者点名的句子，" if why.endswith(_OUT_OF_SCOPE_ENDS) else ""
+    return Verdict("代码", PATCH_VOID, "提醒", f"{why} —— {hint}原句保留", origin="code")
 
 
 def _feedback(n: int, verdicts: list, seeded: bool = False) -> str:
@@ -142,10 +140,11 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
             f"{extra}")
     prompt, last, attempts = base, "", []
     kinds = tuple(stage.kinds) + tuple(stage.extra_kinds)
-    for _ in range(JUDGE_TRIES):
+    for attempt in range(JUDGE_TRIES):
         raw = judge(prompt)
         try:
-            verdicts = AR.parse(raw, expected, kinds=kinds, require_sentences=True, ids=True)
+            verdicts = AR.parse(raw, expected, kinds=kinds, require_sentences=True, ids=True,
+                                allow_missing=attempt == JUDGE_TRIES - 1)
         except ReviewIncomplete as e:
             last = str(e)
             attempts.append((raw, last))
@@ -230,7 +229,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
                     rejected.append("没有可识别的补丁")
                 # 只有 apply 给出的拒绝按越界分类；解析失败的行与「没有可识别的补丁」一律补丁格式致命
                 code += [_reject_v(r) for r in applied.rejected]
-                code += [_code_v(FORMAT, r) for r in rejected[len(applied.rejected):]]
+                code += [_reject_v(r) for r in rejected[len(applied.rejected):]]
                 prev_named, prev_append = named, append
         if stage.round_check is not None and not (n == 1 and not seeded):
             code += list(stage.round_check(old, draft, set() if full else set(named)))

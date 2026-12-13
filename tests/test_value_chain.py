@@ -286,7 +286,7 @@ def test_审核者答不全_抛ReviewStop():
     from ir_agent.qual_review import ReviewStop
     with pytest.raises(ReviewStop, match="产业链审核未完成"):
         VC.analyse(_Client(_out()), _corpus(), _led(), P, AS_OF,
-                   judge=Judge(skip={("环节", "上游")}))
+                   judge=(lambda p: "乱写一通"))
 
 
 def test_撰写提示词按新规则写依据与数字():

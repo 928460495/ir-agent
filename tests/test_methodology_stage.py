@@ -70,7 +70,7 @@ def test_审核者答不全_停下_各轮记录能渲染循环轮次(tmp_path, m
     _setup(monkeypatch)
     with pytest.raises(full.MethodologyStop, match="审核未完成"):
         full._research_methodology("600584", _R(), tmp_path, _Writer(DSL),
-                                   judge=Judge(skip={("模式", "模式")}))
+                                   judge=(lambda p: "乱写一通"))
     assert "审核者原文" in (tmp_path / full.DRIVERS_ROUNDS_MD).read_text(encoding="utf-8")
     assert (tmp_path / full.DRIVERS_FAILED_RAW).read_text(encoding="utf-8").startswith("模式")
 
@@ -143,7 +143,7 @@ def test_争议停下带disputed标记_审核者答不全不带(tmp_path, monkey
     (tmp_path / "b").mkdir()
     with pytest.raises(full.MethodologyStop) as e2:
         full._research_methodology("600584", _R(), tmp_path / "b", _Writer(DSL),
-                                   judge=Judge(skip={("模式", "模式")}))
+                                   judge=(lambda p: "乱写一通"))
     assert e2.value.disputed is False
 
 
@@ -268,6 +268,6 @@ def test_有争议后重跑审核未完成_不留旧loop_json(tmp_path, monkeypa
     assert (tmp_path / "drivers_loop.json").exists()
     with pytest.raises(full.MethodologyStop, match="审核未完成"):
         full._research_methodology("600584", _R(), tmp_path, _Writer(DSL),
-                                   judge=Judge(skip={("模式", "模式")}))
+                                   judge=(lambda p: "乱写一通"))
     assert not (tmp_path / "drivers_loop.json").exists()
     assert not (tmp_path / "争议记录_驱动因子分解.md").exists()
