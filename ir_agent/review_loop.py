@@ -139,6 +139,18 @@ def _fact_items(facts: list) -> dict:
     return out
 
 
+def _recognized(raw: str, expected: list, kinds: tuple) -> dict:
+    """一次不完整的回答里已认出的条目结论 {(类别, 条目): Verdict}（不含「未作答」与补充）。"""
+    try:
+        vs = AR.parse(raw, expected, kinds=kinds, require_sentences=True, ids=True,
+                      allow_missing=True)
+    except ReviewIncomplete:
+        return {}
+    keys = set(expected)
+    return {(v.kind, v.subject): v for v in vs
+            if v.level != MR.UNANSWERED_LEVEL and (v.kind, v.subject) in keys}
+
+
 def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
             ledger, as_of, facts: list = ()) -> ReviewResult:
     fact_of = _fact_items(list(facts))
@@ -154,17 +166,30 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
             f"{extra}")
     prompt, last, attempts = base, "", []
     kinds = tuple(stage.kinds) + tuple(stage.extra_kinds) + ((FACT_KIND,) if fact_of else ())
+    # 前几次已认出的条目结论（终审 I1）：补问时审核者常只答漏掉的条目，最后一次仍漏的从这里补，
+    # 不能把第 1 次判的致命记成「未作答」放行。同一条目以较新的回答为准。
+    seen: dict = {}
     for attempt in range(JUDGE_TRIES):
         raw = judge(prompt)
+        final = attempt == JUDGE_TRIES - 1
         try:
             verdicts = AR.parse(raw, expected, kinds=kinds, require_sentences=True, ids=True,
-                                allow_missing=attempt == JUDGE_TRIES - 1)
+                                allow_missing=final)
         except ReviewIncomplete as e:
             last = str(e)
             attempts.append((raw, last))
-            prompt = f"{base}\n---\n**上一次回答不完整**：{last}\n请补全后重新输出全部条目。\n"
-            continue
-        attempts.append((raw, ""))
+            if final and seen:
+                verdicts = [seen.get(k) or MR.Verdict(k[0], k[1], MR.UNANSWERED_LEVEL,
+                                                      "审核者补问两次仍未作答") for k in expected]
+            else:
+                seen.update(_recognized(raw, expected, kinds))
+                prompt = f"{base}\n---\n**上一次回答不完整**：{last}\n请补全后重新输出全部条目。\n"
+                continue
+        else:
+            attempts.append((raw, ""))
+            if final:
+                verdicts = [seen.get((v.kind, v.subject), v) if v.level == MR.UNANSWERED_LEVEL
+                            else v for v in verdicts]
         verdicts = [replace(v, fact=fact_of[(v.kind, v.subject)]) if (v.kind, v.subject) in fact_of
                     else v for v in verdicts]
         return ReviewResult(verdicts=MR.annotate_quotes(verdicts, hay=stage.hay, ledger=ledger,

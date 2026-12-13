@@ -601,3 +601,21 @@ def test_代码事实每轮按当前稿重新生成():
     j = Judge({("数字", "S2"): "致命"}, {}, sentences={("数字", "S2"): (2,)})
     RL.run(Writer([FACT_DRAFT, "改 S2: 稳态利润率约三成。"]), j, _fact_stage())
     assert ("数字", "S2") in items(j.prompts[0]) and ("数字", "S2") not in items(j.prompts[-1])
+
+
+# ---- 终审 I1：补问时前几次已认出的结论要保留，不能在最后一次被记成「未作答」----
+
+def test_补问只答漏的条目_前一次的致命保留_终审I1():
+    st = stage()
+    st.checklist = lambda v: [("论点", "甲"), ("论点", "乙")]
+    answers = iter(["R1：致命　甲站不住　句：S1　建议：改掉", "R2：通过", "R2：通过"])
+    seen = []
+
+    def judge(p):
+        seen.append(p)
+        return next(answers) if len(seen) <= 3 else "R1：通过\nR2：通过"
+    res = RL.run(Writer(["甲。", "改 S1: 新甲。"]), judge, st)
+    first = res.rounds[0].review
+    assert [(v.subject, v.level) for v in first.verdicts] == [("甲", "致命"), ("乙", "通过")]
+    assert len(res.rounds) == 2, "第 1 次判的致命要照常退回撰写者"
+
