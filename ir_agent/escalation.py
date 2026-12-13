@@ -305,9 +305,14 @@ def _read(stage, text: str):
         return None
 
 
-def _code_issues(stage, text: str) -> list:
+def _code_all(stage, text: str) -> list:
+    """代码核出的全部问题（致命与事实）；稿子读不出时为空。"""
     view = _read(stage, text)
-    return [] if view is None else [v for v in stage.code_issues(text, view) if v.level == "致命"]
+    return [] if view is None else list(stage.code_issues(text, view))
+
+
+def _code_issues(stage, text: str) -> list:
+    return [v for v in _code_all(stage, text) if v.level == "致命"]
 
 
 def _map(sents, o2n: dict) -> tuple:
@@ -346,9 +351,11 @@ def escalate(judge, judge2, stage, rounds: list, draft: str, fatal: list):
     named_all = {n for it in order for n in it.sentences}
     edited = S.apply(draft, all_patches, named=named_all,
                      allow_append=any(it.new for it in order)).text if order else draft
-    remaining = _code_issues(stage, edited)
+    # 亲改稿上的代码发现全给第二审核者看，事实也在内（终审 I3）；「无权撤销」只针对致命
+    edited_all = _code_all(stage, edited)
+    remaining = [v for v in edited_all if v.level == "致命"]
     got, lines = _second_review(judge2, stage, edited, work, histories,
-                                [v.line() for v in remaining])
+                                [v.line() for v in edited_all])
     rem_keys = {(v.kind, v.subject) for v in remaining}
 
     resolved, still, verdict_of = [], [], {}
@@ -401,10 +408,19 @@ def escalate(judge, judge2, stage, rounds: list, draft: str, fatal: list):
         disputes.append(Dispute(it.kind, it.subject, _map(it.sentences, ap.old_to_new), hist,
                                 texts.get(it.key, ""), lines.get(it.key, UNANSWERED)))
 
-    # 合成后重跑代码核对：新出现的、或回到撰写者版本后仍存在的致命项，直接交人工
+    # 合成后重跑代码核对：新出现的、或回到撰写者版本后仍存在的致命项，直接交人工。
+    # 亲改新引入的代码事实（撰写者第 3 轮稿上没有）无人表态过，同样交人工（终审 I3）
     by_item = {(d.kind, d.item): d for d in disputes}
     new_code: dict = {}
-    for v in _code_issues(stage, final):
+    old_facts = {v.why for v in _code_all(stage, draft) if v.level == RL.FACT}
+    fact_keys: set = set()
+    for v in _code_all(stage, final):
+        if v.level == RL.FACT:
+            if v.why in old_facts:
+                continue
+            fact_keys.add((v.kind, v.subject))
+        elif v.level != "致命":
+            continue
         new_code.setdefault((v.kind, v.subject), []).append(v)
     for key, vs in new_code.items():
         sents = tuple(sorted({n for v in vs for n in v.sentences}))
@@ -424,8 +440,10 @@ def escalate(judge, judge2, stage, rounds: list, draft: str, fatal: list):
         else:
             d = Dispute(key[0], key[1], sents, [f"合成后代码核对：{line}"], "", "")
             disputes.append(d)
-            record[f"[{key[0]}] {key[1]}"] = {"self_edit": "", "second": "",
-                                              "final": FINAL_FATAL, "note": "合成后新出现的代码致命项"}
+            record[f"[{key[0]}] {key[1]}"] = {
+                "self_edit": "", "second": "", "final": FINAL_FATAL,
+                "note": ("合成后新出现的代码事实（亲改引入，审核者未表态）" if key in fact_keys
+                         else "合成后新出现的代码致命项")}
     return final, _finish(disputes, record)
 
 

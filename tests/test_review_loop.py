@@ -619,3 +619,32 @@ def test_补问只答漏的条目_前一次的致命保留_终审I1():
     assert [(v.subject, v.level) for v in first.verdicts] == [("甲", "致命"), ("乙", "通过")]
     assert len(res.rounds) == 2, "第 1 次判的致命要照常退回撰写者"
 
+
+
+# ---- 终审 I3：亲改稿上的代码事实要给第二审核者看；亲改新引入、无人表态的事实交人工 ----
+
+def test_亲改引入的代码事实_第二审核者看得到_并交人工_终审I3(monkeypatch):
+    from ir_agent import escalation as E
+    monkeypatch.setattr(RL, "_escalate", E.escalate)
+    st = stage()
+    st.code_issues = lambda d, v: [
+        Verdict("代码", f"S{k} 数字核对", RL.FACT, "数字找不到：数字 9999 在所引出处里找不到",
+                sentences=(k,), origin="code")
+        for k, s in enumerate(S.split(d), 1) if "9999" in s.text]
+    seen2 = []
+
+    class J(Judge):
+        def __call__(self, prompt):
+            if prompt.startswith(RP.SECOND_REVIEW[:10]):
+                seen2.append(prompt)
+                return "[论点] 甲：原判定 成立　修改稿 已解决　改好了"
+            if prompt.startswith(RP.SELF_EDIT[:10]):
+                return "[论点] 甲\n改 S1: 甲，出货 9999 台。"
+            return super().__call__(prompt)
+    j = J({("论点", "甲"): "致命"}, sentences={("论点", "甲"): (1,)})
+    res = RL.run(Writer(["甲。", "改 S1: 甲。"]), j, st)
+    assert res.escalated and "9999" in res.draft
+    assert seen2 and "9999" in seen2[0].split("**仍存在的代码核出问题**")[1]
+    d = next(d for d in res.disputes if d.item == "S1 数字核对")
+    assert any("9999" in h for h in d.history)
+    assert "亲改" in res.escalation["[代码] S1 数字核对"]["note"]
