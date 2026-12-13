@@ -1040,12 +1040,14 @@ class TestExternalConclusions:
         assert all("抓取失败" in a.why_not for a in fd.findings[0].articles)
 
     def test_数字找不到出处时note计数(self, monkeypatch):
-        """改写（Task 12）：找不到出处的数字从「只标 ⚠」变成代码致命；撰写者三轮不改 → 升级后仍
-        不解决 → 结论保留、带待人工裁决标记，⚠ 与计数照旧显示。"""
+        """改写（Task 12）：找不到出处的数字从「只标 ⚠」变成要处理的问题；2026-12-13 起它是代码
+        事实，由审核者对 `[数字] S3` 判致命。撰写者三轮不改 → 升级后仍不解决 → 结论保留、带待人工
+        裁决标记，⚠ 与计数照旧显示。"""
         monkeypatch.setattr(_CC, "fetch", _pages(
             {"https://www.stats.gov.cn/a": "名义产能约120万吨。",
              "https://news.example.com/b": "同比有所提升。"}))
-        fd = _one(_Client(_REPLY.replace("提升3个百分点", "提升⟨3个百分点⟩")))["capacity"]
+        fd = _one(_Client(_REPLY.replace("提升3个百分点", "提升⟨3个百分点⟩")),
+                  judge=Judge({"数字": "致命"}, sentences={"数字": (3,)}))["capacity"]
         assert fd.findings[0].missing_numbers() == ["3"]
         assert "其中 1 条带 ⚠" in fd.note and "待人工复核" in fd.note
         assert fd.disputes and "待人工裁决" in fd.findings[0].claim
