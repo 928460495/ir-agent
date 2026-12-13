@@ -1,0 +1,27 @@
+[护城河] 第1条 转换成本：提醒　结论「窄」证据偏弱，且依据的口径有问题。稿子自认「年报未设『核心竞争力分析』一节」，没有客户留存或迁移成本的直接证据。间接证据反而偏强：毛利率 [[gross_margin@2025FY]] 对同业中位数 [[gross_margin.peer_median@2025FY]]，分位 [[gross_margin.percentile@2025FY]]；ROIC 在同业中也是 100 分位。这些都不支持「窄」。反方证据是超额增速 [[company.revenue_yoy_vs_industry@2025FY]]，但它比的是 206 家样本的行业增速，样本里亏损公司很多（行业净利率中位数 [[industry.net_margin_median@2025FY]]），不能直接说明护城河窄。「limited barriers to entry」是年报对整个行业的描述，不是本司转换成本的证据。S4 的引文代码判为非逐字，出处还指向了其他公司的年报，请核对。　句：S2,S4,S5,S6　建议：把 S4 改成「转换成本方面缺少直接证据，护城河宽度暂定为窄，仅基于间接读数」，并去掉把超额增速当作反证的写法；或说明该增速只是行业对比，不构成护城河窄的证据。
+
+[五力] 现有竞争强度：通过　行业 HHI [[industry.hhi@2025FY]]、有效竞争者 [[industry.effective_players@2025FY]]，格局分散。年报「The markets for our solutions are rapidly evolving and intensely competitive.」逐字可核。「高／不利」成立。
+
+[五力] 新进入者威胁：提醒　「中／中性」的结论可以接受，但论证有漏洞。S13 列了 DOL 中位数 [[industry.dol_median@2025FY]]，却没有解读。行业 ROE 中位数为负，DOL 偏高，这对新进入者吸引力不大。S16 用本司 ROE [[roe@2025FY]] 说明利润池有吸引力，但本司权益乘数 [[equity_multiplier@2025FY]]，又有 [[buyback@2025FY]] 的回购压低净资产，ROE 被杠杆和回购放大，不能当作新进入者看到的利润率。　句：S13,S16　建议：S13 补一句 DOL 偏高、行业回报为负说明进入者吸引力有限；S16 改用 [[operating_margin@2025FY]] 或 [[roic@2025FY]] 说明利润池，并写明 ROE 受杠杆影响。
+
+[五力] 供应商议价能力：通过　应付天数 [[payable_days@2025FY]] 高于同业中位数 [[payable_days.peer_median@2025FY]]，毛利率 [[gross_margin.percentile@2025FY]]，方向与账本一致（占用上游资金、成本端可控）。第三方 AI 模型提供方的风险已如实标明「无据」，引文逐字可核。
+
+[五力] 买方议价能力：提醒　应收天数 [[receivable_days@2025FY]] 远短于同业 [[receivable_days.peer_median@2025FY]]，账本指向对下游偏强势，判「中」是折中，不算矛盾。但 S22 把年报的「may increase downward pressure on pricing and gross margins」写成「会」，把可能写成了确定，代码也判为非逐字。个人用户有免费替代一句无据（S23）。账本里没有合同负债，所以「预收款」这条证据缺失。　句：S21,S22,S23　建议：S22 改为「年报称客户价格敏感等因素『may increase downward pressure on pricing and gross margins』」，保留「可能」。S23 标明「无据」，或删去。
+
+[五力] 替代品威胁：通过　稿子写明本力无账本锚点、结论强度较弱，并说明客户转向替代品的比例年报没有披露，符合要求。引文「we face increasing competition from companies offering generative and agentic AI solutions」逐字可核。
+
+[不确定性] 第1条 创意业务在生成式和智能体 AI：提醒　方向和驱动因子（revenue_growth）都对，创意业务放缓是真变量，ARR 9.5% 低于上一季目标 10.2% 也是事实。但不利情景的基线过时：「整体营收增速低于账本 FY2025 的 [[revenue.yoy@2025FY]]」，而 FY2026 实际增速已披露为「Adobe achieved revenue of $26.64 billion in FY2026, which represents 12% year-over-year growth as reported or 11% in constant currency」，高于 FY2025，这个触发条件已被事实抹平。S7 说 FY2026 读数在此处，但此处没有拿它比。另外 S35 的出处不支撑：Q3 电话会只是对 David Wadhwani「致谢」，没有说他离任；离任事实在 09-08 的 8-K。　句：S30,S35　建议：S30 的基线改为「低于 FY2026 已披露的 12% 增速（含 Creativity 订阅收入增速由全年 9% 放缓至 Q4 的 6%）」，数字加 ⟨⟩ 标签。S35 改为引 09-08 8-K：「David Wadhwani notified the Company of his decision to step down from his position as President, Creativity & Productivity Business」。
+
+[不确定性] 第2条 竞争加剧和 AI 投入加大，压低：提醒　映射到 gross_margin 方向正确，但论证牵强。①「向同业中位数回落」的下限不合理：同业中位数来自 206 家含大量亏损公司的样本，本司 [[gross_margin@2025FY]] 与中位数 [[gross_margin.peer_median@2025FY]] 的差距是业务结构差异，不是必然回落的幅度。「向下空间大于向上」不等于会回落。②「requires significant investment and operational costs and may not be profitable」说的是新产品研发的投入和盈利性，不是毛利率压力。AI 投入多落在研发和营业费用，不一定进营业成本。稿子自己也承认 AI 算力成本无据（S40）。　句：S38,S39,S40　建议：不利情景改写为「定价压力与 AI 推理成本上升使毛利率较 [[gross_margin@2025FY]] 下行」，不指定回落到同业中位数；S39 第二句限定为「研发投入可能无法盈利」，不当作毛利率证据。
+
+[不确定性] 第3条 美联储转向加息，抬高折现率：通过　wacc 驱动因子对，方向正确。12 月 FOMC 加息 25 个基点与 10 月维持的对照可核。账本读数 [[rate.ust_10y@2026-12-10]]、[[rate.ust_2y@2026-12-10]]、[[macro.hy_spread@2026-12-10]] 与之一致。
+
+[公告] 第1条 8-K 高管或董事变动（2026-12-01）：提醒　不采用的理由基本成立：补充的是薪酬、遣散和股价挂钩激励，股价门槛属于管理层激励设计，不作假设依据。但稿子在 S34 又引用这份公告的说明段来证明 CEO 任命，既说不采用又拿它当事实出处，自相矛盾。　句：S34,S45　建议：S34 的 CEO 任命和执行主席事实改引 09-08 8-K（「appointed Anil Chakravarthy…as the Company's President and Chief Executive Officer」），或在 S45 改成「采用其事实部分（换届 12-01 生效），不采用薪酬条款」。
+
+[公告] 第2条 8-K 高管或董事变动（2026-09-08）：提醒　采用并落到不确定性一是对的，事实陈述（CEO 更替、Wadhwani 离任）也对。但 S50「发生在创意业务增速最弱的时点」把时间说错了：创意订阅收入 Q4 同比 6% 是 12-09 才披露的，晚于 09-08 公告，Q3 的资料里没有创意单独的增速。S50 还忽略了新 CEO 是现任 CXO 业务总裁，是内部接任，换届风险偏连续性，不是只有扰动。　句：S50　建议：改为「CEO 更替与创意与生产力业务总裁离任同期发生，创意业务其后披露增速放缓（Q4 约 6%），故把换届执行风险并入收入增速不利情景；新 CEO 为内部接任，风险以执行节奏为主」。
+
+[公告] 第3条 8-K 高管或董事变动（2026-07-17）：提醒　不采用的理由大体成立：单个岗位（首席法务官）的临时遣散条款，与护城河、五力、驱动因子无关。两处问题：①S55 说留人安排「已在 09-08 公告的换届风险里体现」，但 S49–S52 并没有写留任安排，这句不成立。②S53 描述里写了具体期限数字，会进入后续的辩论和研报。　句：S53,S55　建议：S53 改成「该安排在新 CEO 到任后的过渡期结束时失效」，不带数字；S55 改为「这点不改变驱动因子方向，不单独计入」。
+
+[自洽] 护城河、五力与不确定性：通过　窄护城河，竞争和替代品不利，供应商有利，买方和新进入者中性，三部分没有直接冲突。毛利率不确定性与「窄」的判断方向一致。新进入者判「中」而护城河引用「limited barriers to entry」，稿子已说明了其中的张力。
+
+补充：提醒　S7 说账本读数是 FY2025，较新读数在不确定性一，但不确定性一只引了 FY2025 的 [[revenue.yoy@2025FY]]，没有利用 FY2026 的最新披露，护城河和毛利率部分仍停留在旧口径。　句：S7,S30　建议：不确定性一按上面的意见改用 FY2026 披露，并在护城河或毛利率部分写明账本截至 FY2025，最新读数仅见业绩稿。

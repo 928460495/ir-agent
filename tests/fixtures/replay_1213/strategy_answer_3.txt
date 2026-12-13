@@ -1,0 +1,30 @@
+[护城河] 第1条 转换成本：提醒　账本读数支持高盈利：毛利率 [[gross_margin@2025FY]]、同业中位数 [[gross_margin.peer_median@2025FY]]、应收天数 [[receivable_days@2025FY]] 对同业中位数 [[receivable_days.peer_median@2025FY]]。这些读数只能间接印证转换成本。唯一的文字依据「end-to-end integrated platform spanning ideation, creation, production and activation」是管理层对价值主张的自述，不是留存或迁移成本的证据。S4 把「无直接证据」直接推到「窄」，属于由证据缺失推出宽度。证据里有 [[gross_margin.percentile@2025FY]]、[[roe.percentile@2025FY]] 同为 100 分位的读数，「窄」与它们之间缺少解释。S5 的超额增速是 FY2025 口径，而 FY2026 业绩稿给出「Adobe achieved revenue of $26.64 billion in FY2026, which represents 12% year-over-year growth as reported or 11% in constant currency.」，S7 指向的「不确定性一」并没有用上这个读数。　句：S2,S4,S5,S7　建议：S4 改为「年报未设核心竞争力一节，转换成本没有直接量化证据，宽度暂按『窄』作保守判断；高毛利与高回报只能说明现有利润池，不能单独证明护城河更宽」。S5 补一句 FY2026 全年增速读数（引上面的业绩稿原文），并说明账本的超额增速为 FY2025 口径。
+
+[五力] 现有竞争强度：通过　HHI [[industry.hhi@2025FY]]、有效竞争者 [[industry.effective_players@2025FY]] 显示格局不集中，年报「The markets for our solutions are rapidly evolving and intensely competitive.」逐字可核，高与不利一致。
+
+[五力] 新进入者威胁：通过　行业 ROE 中位数 [[industry.roe_median@2025FY]] 为负，行业 DOL 中位数 [[industry.dol_median@2025FY]]，传统进入者的吸引力有限。年报又自述「limited barriers to entry」，并点名「AI or cloud-native companies」。定性与账本方向相反，取「中」并写明张力，处理合理。
+
+[五力] 供应商议价能力：通过　应付天数 [[payable_days@2025FY]] 长于同业中位数 [[payable_days.peer_median@2025FY]]，毛利率 [[gross_margin.percentile@2025FY]]，方向与「低/有利」一致，没有按常规误判。第三方模型提供方的风险引了年报原文，并写明账本无据，强度交代得清楚。
+
+[五力] 买方议价能力：提醒　应收天数 [[receivable_days@2025FY]] 远短于同业 [[receivable_days.peer_median@2025FY]]，账本偏向下游强势，取「中」本身可以接受。问题在 S22：原文「customer price sensitivity」只是并列因素之一，与 limited barriers、short product life cycles 等一起导致 pricing and gross margins 的下行压力。稿子把压力单独归到客户价格敏感，夸大了。S23 的免费替代选择也没有数据。　句：S22,S23　建议：S22 改为「年报把 customer price sensitivity 与 limited barriers to entry 等并列，列为可能加大定价与毛利率下行压力的因素之一」，并注明账本侧（应收天数短）与年报侧（价格敏感）指向不同，因此取中。S23 标明为定性判断，不作为评级依据。
+
+[五力] 替代品威胁：通过　无账本锚点，稿子已写明结论强度较弱。年报「we face increasing competition from companies offering generative and agentic AI solutions」逐字可核，列出的替代形态也有原文。S27 如实说明没有客户转向比例的数据，财经媒体只作线索，评级与证据强度匹配。
+
+[不确定性] 第1条 创意业务在生成式和智能体 AI：提醒　这是关键变量，映射 revenue_growth 可调，方向「不利时下调」正确。事实核得上：创意订阅收入 Q4 增速 6% 的原文、ARR「representing 9.5% year-over-year growth」低于上季目标「Total Adobe ending ARR growth 10.2% year over year」、CFO 离任原文都逐字可核。
+有三处不稳。其一，不利情景锚在账本 FY2025 增速 [[revenue.yoy@2025FY]]，而业绩稿给出的 FY2026 实际增速是 12%，高于该锚点。同一份业绩稿的 FY2027 收入目标区间远低于 FY2026 的 $26.64 billion，增速已落到该锚点之下，所以「低于 [[revenue.yoy@2025FY]]」几乎不构成不利情景。
+其二，S35 用「电话会上原 CEO 对 Wadhwani 致谢」来证明总裁离任，这是转述，且致谢不等于离任。
+其三，标题把 AI 竞争放缓和管理层换届两个成因合在一个驱动因子里，没有说明各自的权重。　句：S30,S33,S35　建议：S30 的不利情景改为「增速落在 FY2026 实际水平以下，创意订阅收入增速继续低于生产力与客户体验业务」，并引业绩稿原文「Adobe achieved revenue of $26.64 billion in FY2026, which represents 12% year-over-year growth as reported or 11% in constant currency.」作为锚点说明。S35 换成 8-K（2026-09-08）原文「David Wadhwani notified the Company of his decision to step down from his position as President, Creativity & Productivity Business」。
+
+[不确定性] 第2条 竞争加剧和 AI 投入加大，压低：提醒　毛利率是关键变量，方向「不利时下降」正确，高于同业带来的下行空间也成立（[[gross_margin@2025FY]] 对 [[gross_margin.peer_median@2025FY]]）。但映射只覆盖一部分。年报「requires significant investment and operational costs and may not be profitable」说的是新产品研发投入，主要落在费用端，不在营业成本。只有推理或算力成本才进毛利率，而 S40 自己承认这块没有数据。「向同业中位数回落」是一步很大的下行，缺少触发路径。年报「downward pressure on pricing and gross margins」只能支撑定价压力的方向。　句：S38,S39,S40　建议：标题和说明改为「竞争压低定价、AI 推理成本抬高营业成本，拉低毛利率」，研发投入加大另行归入费用率或营业利润率一类因子。S38 的不利情景写为「毛利率向同业中位数方向回落，幅度作为情景假设，不作预测」。
+
+[不确定性] 第3条 美联储转向加息，抬高折现率：提醒　12 月声明原文「raise the target range for the federal funds rate by 1/4 percentage point to 4 to 4-1/4 percent」，对照 10 月「maintain the target range ... at 3-3/4 to 4 percent」，转述忠实，映射 wacc 且方向向上也对。但 S41 的「无风险利率与风险溢价同步上移」只有前半有依据。风险溢价没有证据：高收益债利差 [[macro.hy_spread@2026-12-10]] 只是一个读数，没有与之前对比，看不出走阔。10 年期 [[rate.ust_10y@2026-12-10]] 和 2 年期 [[rate.ust_2y@2026-12-10]] 均高于政策利率上沿，部分加息预期可能已经计入价格。S43 只摆数据，没有解释它们如何支持「转向」的判断。　句：S41,S43　建议：S41 改为「无风险利率上移推高折现率；风险溢价是否同步上移取决于信用利差，目前账本只有单点读数 [[macro.hy_spread@2026-12-10]]，不作为上移依据」。S43 补一句：[[rate.ust_10y@2026-12-10]] 已高于政策利率区间，说明部分加息已被市场定价。
+
+[公告] 第1条 8-K 高管或董事变动（2026-12-01）：提醒　不采用薪酬、遣散、控制权变更和股价门槛这部分，理由成立：它们是激励设计，不是事实披露，「不能作为假设依据」的表述正确，薪酬规模交给 [[sbc@2025FY]] 处理也合理。但 S45、S46 说该公告不影响任何驱动因子，而不确定性一的 S34 恰恰引用该 8-K/A 作为新 CEO 任命和原 CEO 转任执行主席的事实出处。响应与引用互相矛盾。S45、S49、S51、S53、S55 里的「8」「12」「5.02」「09」「08」是表单名和日期，不是数据，不必改。　句：S45,S46　建议：S45 改为「部分采用：该 8-K/A 重申的 CEO 更替事实作为不确定性一换届风险的出处；薪酬、遣散、控制权变更计划和股价门槛不采用，原因是它们属于激励设计，不是对前景的事实披露」。
+
+[公告] 第2条 8-K 高管或董事变动（2026-09-08）：提醒　采用并落到不确定性一，方向正确。8-K 披露了 CEO 更替、原 CEO 转任执行主席，以及 Wadhwani 将从 President, Creativity & Productivity Business 卸任，S51 说它只是人事事实、没有业绩展望，也属实。问题在 S50：「发生在创意业务增速最弱的时点」。公告日是 9 月，创意订阅收入 6% 的最低增速直到 12 月业绩稿才出现，这是事后判断，且证据里没有 9 月时点的创意增速。　句：S50　建议：改为「CEO 更替与创意与生产力业务总裁离任同期发生，而创意订阅增速其后在 Q4 业绩稿中走低（业绩稿：「Creativity subscription revenue was $3.01 billion, which represents 6% year-over-year growth, or 5% in constant currency.」），因此把管理层换届执行风险并入收入增速的不利情景」。
+
+[公告] 第3条 8-K 高管或董事变动（2026-07-17）：通过　原文「The severance protections set forth in the Retention Letter are designed to be temporary in nature and will sunset 12 months following the date the new Chief Executive Officer commences employment」，稿子的转述忠实。它是单个高管（法务负责人）的留任与遣散条款，不采用的理由成立。换届期的留人与流失担忧，已由不确定性一的换届风险覆盖。
+
+[自洽] 护城河、五力与不确定性：通过　窄护城河、竞争与替代品不利、供应商有利、买方居中，加上增速与毛利率两条下行情景，整体方向一致，没有出现宽护城河配五力全不利这类矛盾。账本中的高盈利读数与「窄」之间的张力，已在护城河一条中提出，不再重复计入。
+
+补充：提醒　护城河和五力的账本读数全部是 FY2025 口径，而 FY2026 全年和 Q4 的业绩稿已披露，稿子只在 S7 一句带过。未做新旧口径对照，容易让后续环节把 FY2025 的相对优势当作当前状态。　句：S5,S7　建议：在 S7 明说账本读数截至 FY2025，并指出新口径的变化。FY2026 全年收入增速为 12%，Q4 创意订阅增速降到 6%。引用时只引业绩稿原文，不另写数字。
