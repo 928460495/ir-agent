@@ -436,3 +436,9 @@ def test_全部用转述_不报未提供依据():
     assert len(v.forces) == 5
     facts = strategy.facts(v, FactLedger(), "", date(2026, 10, 17), _Corpus)
     assert not [x for x in facts if x.startswith("依据核验不过")], facts
+
+
+def test_清单条目名截断后不以空白结尾():          # ADBE-1213：截在空格后，审核者照抄时对不上
+    v = strategy.StrategyView(moats=[], forces=[], uncertainties=[], expected_events=[])
+    v.uncertainties = [type("U", (), {"what": "创意业务在生成式和智能体 AI 竞争下增长放缓"})()]
+    assert all(s == s.rstrip() for _, s in strategy.checklist(v))

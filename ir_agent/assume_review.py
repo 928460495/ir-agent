@@ -94,7 +94,8 @@ def checklist(a, balances=()) -> list[tuple[str, str]]:
 
 
 def parse(raw: str, expected: list[tuple[str, str]],
-          kinds: tuple = KINDS, *, require_sentences: bool = False) -> list[Verdict]:
+          kinds: tuple = KINDS, *, require_sentences: bool = False,
+          ids: bool = False) -> list[Verdict]:
     """解析审核者的回答：清单条目（复用 `methodology_review.parse`）+ 选填的「补充」。
 
     补充行先从原文里摘掉再解析清单 —— 否则它会被并进上一条条目的理由里。补充判
@@ -103,7 +104,7 @@ def parse(raw: str, expected: list[tuple[str, str]],
     supp = [_SUPP.match(x) for x in lines]
     body = "\n".join(x for x, m in zip(lines, supp) if not m)
     verdicts = MR.parse(body, expected, kinds=kinds,
-                       require_sentences=require_sentences)
+                       require_sentences=require_sentences, ids=ids)
     extras: list[Verdict] = []
     for i, m in enumerate((m for m in supp if m), 1):
         tail = m.group(1).strip().lstrip("*")

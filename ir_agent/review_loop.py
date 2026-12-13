@@ -131,7 +131,8 @@ def _feedback(n: int, verdicts: list, seeded: bool = False) -> str:
 def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
             ledger, as_of) -> ReviewResult:
     expected = stage.checklist(view)
-    items = "\n".join(f"- [{k}] {s}" for k, s in expected)
+    # 编号作答（2026-12-13 D1）：审核者写 `R3：…` 即可，不必照抄条目名
+    items = "\n".join(f"- [R{i}] [{k}] {s}" for i, (k, s) in enumerate(expected, 1))
     rules = stage.rules if RP.REVIEW_FORMAT in stage.rules else f"{stage.rules}\n{RP.REVIEW_FORMAT}"
     base = (f"{rules}\n{stage.materials}\n\n"
             f"**必须逐条作答的条目**\n{items}\n\n"
@@ -144,7 +145,7 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
     for _ in range(JUDGE_TRIES):
         raw = judge(prompt)
         try:
-            verdicts = AR.parse(raw, expected, kinds=kinds, require_sentences=True)
+            verdicts = AR.parse(raw, expected, kinds=kinds, require_sentences=True, ids=True)
         except ReviewIncomplete as e:
             last = str(e)
             attempts.append((raw, last))

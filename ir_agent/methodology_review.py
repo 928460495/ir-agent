@@ -47,10 +47,6 @@ JUDGE_TRIES = 3         # 审核者作答 1 次 + 漏答补答 2 次，不消耗
 
 # 行首允许列表符号与加粗（模型常写 `- ` 或 `**[因子] …**`）。类别集合由调用方
 # 给（判断项审核 `assume_review` 用另一套类别），默认是本模块的 7 类。
-def _item_rx(kinds) -> re.Pattern[str]:
-    return re.compile(rf"(?m)^[ \t]*[-*•·]*[ \t]*(?=\[(?:{'|'.join(kinds)})\])")
-
-
 def _head_rx(kinds) -> re.Pattern[str]:
     return re.compile(rf"\[({'|'.join(kinds)})\]\s*(.*)", re.S)
 
@@ -221,49 +217,98 @@ def _subject_rx(kind: str, subject: str) -> re.Pattern[str]:
     return re.compile(pat)
 
 
+# 编号作答（2026-12-13 审核分工重整 D1）：清单每条带 `[R3]`，审核者写 `R3：…` 即可，不必照抄条目名。
+_ID = re.compile(r"^[ \t]*[-*•·]*[ \t]*\[?R(\d+)\]?(?!\w)[ \t]*[：:]?[ \t]*")
+_NAME_TAIL = "：:，,。；;、 \t　"
+
+
+def item_id(line: str) -> int | None:
+    """行首的清单编号（`R3：`、`[R3] `）；没有返回 None。"""
+    m = _ID.match(line)
+    return int(m.group(1)) if m else None
+
+
+def _norm(s: str) -> str:
+    """条目名规整：全角转半角、空白合并、去首尾空白与末尾标点（ADBE-1213：截断出的尾空格）。"""
+    import unicodedata
+    t = " ".join(unicodedata.normalize("NFKC", s or "").split())
+    return t.strip(_NAME_TAIL)
+
+
+def match_item(rest: str, cands: list[str], kind: str = "") -> tuple[str, int] | None:
+    """`[类别]` 之后的文本 `rest` 对应哪个条目：返回 (条目名, 名字在 rest 里的结束位置)，
+    结束位置之后（跳过空白）应是冒号。依次认：原文全名 → 规整后全名 → `_subject_rx` 容错 →
+    同类唯一短名（撞名不认）。三处解析（审核者、第二审核者、亲改分组）共用。"""
+    cands = sorted(cands, key=len, reverse=True)
+    # **先精确、后容错。** 容错（忽略 @期间、[公式] 后抄了「= …」）会让不同的条目撞名 ——
+    # 贵州茅台 2026-10-17：同一 key 声明了 @2025FY 与 @2026H1 两期，忽略期间后两条匹配式相同。
+    for s in cands:
+        if rest.startswith(s) and rest[len(s):].lstrip()[:1] in ("：", ":"):
+            return s, len(s)
+    colons = [i for i, c in enumerate(rest) if c in "：:"]
+    for s in cands:
+        ns = _norm(s)
+        for i in colons:
+            if _norm(rest[:i]) == ns:
+                return s, i
+    if kind:
+        for s in cands:
+            if (h := _subject_rx(kind, s).match(rest)) and rest[h.end():].lstrip()[:1] in ("：", ":"):
+                return s, h.end()
+    # 最后一道：只写了短名（「商业增速」而非「商业增速（美国商业收入…）」）。PLTR 2026-11-16：
+    # 10 条全按短名作答，全被判漏答。短名在同类条目里唯一才认（宁可漏答重问，不能张冠李戴）。
+    shorts = [s for s in cands if s.split("（", 1)[0] != s
+              and rest.startswith(s.split("（", 1)[0])
+              and rest[len(s.split("（", 1)[0]):].lstrip()[:1] in ("：", ":")]
+    same = [s for s in cands if shorts and s.split("（", 1)[0] == shorts[0].split("（", 1)[0]]
+    if len(shorts) == 1 and len(same) == 1:
+        return shorts[0], len(shorts[0].split("（", 1)[0])
+    return None
+
+
 def parse(raw: str, expected: list[tuple[str, str]],
-          kinds: tuple = KINDS, *, require_sentences: bool = False) -> list[Verdict]:
-    """解析审核者的回答。**按预期条目名匹配**，不靠正则切条目名 —— 完整名里
-    可能带冒号、括号。缺条目、或提醒/致命/待采集没写理由 → ReviewIncomplete。"""
+          kinds: tuple = KINDS, *, require_sentences: bool = False,
+          ids: bool = False) -> list[Verdict]:
+    """解析审核者的回答。**按预期条目匹配**，不靠正则切条目名 —— 完整名里可能带冒号、括号。
+    `ids=True`：清单带编号，`R{i}` 对应 `expected[i-1]`；编号与写出的条目名指向不同条目时这一行不认。
+    缺条目、或提醒/致命/待采集没写理由 → ReviewIncomplete。"""
     by_kind: dict[str, list[str]] = {}
     for k, s in expected:
         by_kind.setdefault(k, []).append(s)
     got: dict[tuple[str, str], Verdict] = {}
-    item_rx, head_rx = _item_rx(kinds), _head_rx(kinds)
+    alt = r"|\[?R\d+\]?(?!\w)" if ids else ""
+    item_rx = re.compile(rf"(?m)^[ \t]*[-*•·]*[ \t]*(?=\[(?:{'|'.join(kinds)})\]{alt})")
+    head_rx = _head_rx(kinds)
     for block in item_rx.split(raw):
-        m = head_rx.match(block.strip())
-        if not m:
-            continue
-        kind, rest = m.group(1), m.group(2).strip()
-        cands = sorted(by_kind.get(kind, []), key=len, reverse=True)
-        # **先精确、后容错。** 容错（忽略 @期间、[公式] 后抄了「= …」）会让不同的
-        # 条目撞名 —— 贵州茅台 2026-10-17：同一 key 声明了 @2025FY 与 @2026H1 两期，
-        # 忽略期间后两条匹配式相同，@2026H1 的回答被 @2025FY 先认领，审核卡成「未完成」。
-        # 审核者照抄了条目名（后面紧跟冒号）就按原名认；只有对不上时才容错。
-        subj = next((s for s in cands if rest.startswith(s)
-                     and rest[len(s):].lstrip()[:1] in ("：", ":")), None)
-        if subj is not None:
-            end = len(subj)
-        else:
-            hit = next(((s, h) for s in cands
-                        if (h := _subject_rx(kind, s).match(rest))), None)
-            if hit is None:
-                # 最后一道：审核者只写了短名（「商业增速」而非「商业增速（美国商业收入…）」）。
-                # PLTR 2026-11-16：10 条全按短名作答，全被判漏答，审核卡死。短名在同类条目里
-                # 唯一才认，撞名就不认（宁可漏答重问，不能张冠李戴）。
-                shorts = [s for s in cands if s.split("（", 1)[0] != s
-                          and rest.startswith(s.split("（", 1)[0])
-                          and rest[len(s.split("（", 1)[0]):].lstrip()[:1] in ("：", ":")]
-                same = [s for s in cands if shorts and s.split("（", 1)[0] == shorts[0].split("（", 1)[0]]
-                if len(shorts) != 1 or len(same) != 1:
+        text = block.strip()
+        iid = item_id(text) if ids else None
+        if iid is not None:
+            if not 1 <= iid <= len(expected):
+                continue
+            kind, subj = expected[iid - 1]
+            tail = _ID.sub("", text, count=1)
+            if (m := head_rx.match(tail)):
+                hit = match_item(m.group(2).strip(), by_kind.get(m.group(1), []), m.group(1))
+                if hit is None or (m.group(1), hit[0]) != (kind, subj):
                     continue
-                subj, end = shorts[0], len(shorts[0].split("（", 1)[0])
-            else:
-                subj, end = hit[0], hit[1].end()
-        tail = rest[end:].lstrip()
-        if not tail or tail[0] not in "：:":
-            continue
-        tail = tail[1:].strip().lstrip("*")
+                tail = m.group(2).strip()[hit[1]:].lstrip()
+                if not tail or tail[0] not in "：:":
+                    continue
+                tail = tail[1:]
+        else:
+            m = head_rx.match(text)
+            if not m:
+                continue
+            kind, rest = m.group(1), m.group(2).strip()
+            hit = match_item(rest, by_kind.get(kind, []), kind)
+            if hit is None:
+                continue
+            subj = hit[0]
+            tail = rest[hit[1]:].lstrip()
+            if not tail or tail[0] not in "：:":
+                continue
+            tail = tail[1:]
+        tail = tail.strip().lstrip("*")
         level = next((lv for lv in sorted(LEVELS, key=len, reverse=True)
                       if tail.startswith(lv)), None)
         if level is None:

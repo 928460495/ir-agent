@@ -534,10 +534,10 @@ def checklist(view: StrategyView) -> list[tuple[str, str]]:
     items = [("护城河", f"第{i}条 {m.kind.value}") for i, m in enumerate(view.moats, 1)] \
         or [("护城河", "护城河（未给出）")]
     items += [("五力", f.value) for f in Force]
-    unc = [("不确定性", f"第{i}条 {u.what[:16]}")
+    unc = [("不确定性", f"第{i}条 {u.what[:16].rstrip()}")
            for i, u in enumerate(view.uncertainties, 1)]
     unc += [("不确定性", f"第{i}条（未给出）") for i in range(len(unc) + 1, 3)]
-    ev = [("公告", f"第{i}条 {t[:24]}") for i, t in enumerate(view.expected_events, 1)]
+    ev = [("公告", f"第{i}条 {t[:24].rstrip()}") for i, t in enumerate(view.expected_events, 1)]
     return items + unc + ev + [("自洽", "护城河、五力与不确定性")]
 
 

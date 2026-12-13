@@ -641,3 +641,54 @@ class TestLedgerConstantsReview:
         (v,) = self._issues("常量: 甲 | 0.51 | [[k@2025FY]]", D("0.50"))
         assert "换成账本占位符" not in v.suggest and "数值栏不能写占位符" in v.suggest
         assert "账本值" in v.why
+
+
+# ── 2026-12-13 编号作答与统一匹配（审核分工重整 D1）──────────────────────────
+
+def test_编号作答_按清单顺序对应条目():
+    exp = [("不确定性", "第1条 创意业务在生成式和智能体 AI "), ("自洽", "护城河、五力与不确定性")]
+    raw = "R1：提醒　理由甲　句：S34　建议：乙\nR2：通过"
+    vs = R.parse(raw, exp, kinds=("不确定性", "自洽"), ids=True)
+    assert [(v.subject, v.level) for v in vs] == [(exp[0][1], "提醒"), (exp[1][1], "通过")]
+    assert vs[0].sentences == (34,) and vs[0].suggest == "乙"
+
+
+def test_编号带方括号与条目名也认():
+    exp = [("因子", "甲"), ("因子", "乙")]
+    vs = R.parse("[R1] [因子] 甲：通过\n- R2：[因子] 乙：提醒　理由", exp, kinds=("因子",), ids=True)
+    assert [v.level for v in vs] == ["通过", "提醒"]
+
+
+def test_条目名尾空格与全角冒号_照认():          # ADBE-1213 战略分析审核者原话
+    exp = [("不确定性", "第1条 创意业务在生成式和智能体 AI ")]
+    vs = R.parse("[不确定性] 第1条 创意业务在生成式和智能体 AI：提醒　理由　句：S34　建议：乙", exp,
+                 kinds=("不确定性",))
+    assert vs[0].level == "提醒" and vs[0].subject == exp[0][1]
+
+
+def test_编号与名字指向不同条目_不认():
+    exp = [("因子", "甲"), ("因子", "乙")]
+    with pytest.raises(R.ReviewIncomplete):
+        R.parse("R2：[因子] 甲：通过\nR1：通过", exp, kinds=("因子",), ids=True)
+
+
+def test_编号超出清单_不认():
+    with pytest.raises(R.ReviewIncomplete):
+        R.parse("R5：通过", [("因子", "甲")], kinds=("因子",), ids=True)
+
+
+def test_match_item_短名唯一才认():
+    full = "AI成本率变动（AI 推理与云算力成本占营收比例的逐年变动）"
+    got = R.match_item("AI成本率变动：通过", [full])
+    assert got is not None and got[0] == full
+    assert R.match_item("增速：通过", ["增速（甲）", "增速（乙）"]) is None
+
+
+def test_match_item_规整全名():
+    got = R.match_item("第1条　创意业务 ：通过", ["第1条 创意业务 "])
+    assert got is not None and got[0] == "第1条 创意业务 "
+
+
+def test_item_id():
+    assert R.item_id("R3：通过") == 3 and R.item_id("- [R12] [因子] 甲：通过") == 12
+    assert R.item_id("[因子] R3：通过") is None and R.item_id("R3a：通过") is None

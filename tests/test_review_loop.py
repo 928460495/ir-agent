@@ -517,3 +517,10 @@ def test_解析失败的行_末尾像越界_仍是补丁格式致命():
     r2 = res.rounds[1]
     assert any(v.subject == "补丁格式" and v.level == "致命" for v in r2.code), r2.code
     assert not any(v.subject == "越界补丁" for v in r2.code)
+
+
+def test_清单带编号_审核者只写编号也认():          # 2026-12-13 编号作答
+    j = Judge({}, ids=True)
+    res = run_stage(Writer(["甲。"]), j)
+    assert "- [R1] [论点] 甲" in j.prompts[0]
+    assert len(res.rounds) == 1 and res.review.verdicts[0].level == "通过"
