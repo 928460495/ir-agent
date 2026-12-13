@@ -79,11 +79,16 @@ class ReviewIncomplete(Exception):
 
 
 class ReviewStop(Exception):
-    """停下交人工：3 轮仍有致命项，或审核者始终答不完整。`rounds` 是全部轮次。"""
+    """停下交人工：3 轮仍有致命项，或审核者始终答不完整。`rounds` 是全部轮次。
 
-    def __init__(self, msg: str, rounds: list):
+    `last_draft`、`draft_kind`（2026-12-13）：停下时存的底稿原文与它是哪一稿（判断项用）；
+    空串表示调用方沿用各轮记录里的最后一稿。"""
+
+    def __init__(self, msg: str, rounds: list, *, last_draft: str = "", draft_kind: str = ""):
         super().__init__(msg)
         self.rounds = rounds
+        self.last_draft = last_draft
+        self.draft_kind = draft_kind
 
 
 @dataclass(frozen=True)

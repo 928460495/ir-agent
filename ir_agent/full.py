@@ -1549,7 +1549,7 @@ FACTORS_JSON = "factors.json"
 # 争议的处理办法：停下 / 拒签消息与 `争议记录_*.md` 页脚共用同一句，免得两处说法不一（终审 I5）
 _DRIVERS_HOWTO = "改 {disputed}（撰写者第 3 轮稿），存为 {drivers} 后重跑 --brief（签名即为确认）"
 _FACTOR_HOWTO = "采用哪一版、或自行修改后，改写或删掉 factors.json 里该结论末尾的标记，即视为已裁决"
-_ASSUME_HOWTO = ("以 {failed}（撰写者第 3 轮稿）为底稿改好，存为 {final} 后跑 --value "
+_ASSUME_HOWTO = ("以 {failed}（{kind}）为底稿改好，存为 {final} 后跑 --value "
                  "--approved-by（签名即为确认，不再送审）")
 # 多空辩论① 的五个驱动主题。预研的覆盖标注逐个核对它们 —— 同一份清单
 # 两处用（辩论① 的 subjects、覆盖标注的 themes），不各写一遍。
@@ -3661,12 +3661,14 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
             e.rounds, escalation=getattr(getattr(e, "loop", None), "escalation", None)),
         encoding="utf-8")
     arts["判断项审核各轮记录"] = str(out / ASSUMPTIONS_ROUNDS_MD)
-    if e.rounds:
-        # 循环的轮次（LoopRound）第 2、3 轮的 raw 是补丁，稿子在 draft；旧的 Round 只有 raw
-        last_round = e.rounds[-1]
-        (out / FAILED_RAW).write_text(getattr(last_round, "draft", "") or last_round.raw,
-                                      encoding="utf-8")
+    # 底稿原文与 JSON 出自同一稿（2026-12-13）：停下时选定的稿优先；否则各轮记录的最后一稿
+    # （循环的轮次 LoopRound 第 2、3 轮的 raw 是补丁，稿子在 draft；旧的 Round 只有 raw）
+    text = getattr(e, "last_draft", "") or (
+        (getattr(e.rounds[-1], "draft", "") or e.rounds[-1].raw) if e.rounds else "")
+    if text:
+        (out / FAILED_RAW).write_text(text, encoding="utf-8")
         arts["判断项最后一稿（原文）"] = str(out / FAILED_RAW)
+    kind = getattr(e, "draft_kind", "") or assume_review.DRAFT_WRITER
     if e.last is not None and e.last.rows:
         (out / ASSUMPTIONS_FAILED_JSON).write_text(
             json.dumps(assume.to_json(e.last, code=code, approved_by="",
@@ -3678,11 +3680,11 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
     if getattr(e, "disputed", False):
         record = escalation.write_record(
             out, "DCF判断项", e.disputes,
-            howto="逐项裁决后，" + _ASSUME_HOWTO.format(failed=ASSUMPTIONS_FAILED_JSON,
+            howto="逐项裁决后，" + _ASSUME_HOWTO.format(failed=ASSUMPTIONS_FAILED_JSON, kind=kind,
                                                       final=ASSUMPTIONS_JSON) + "。")
         arts["判断项争议记录"] = str(record)
         return (f"{e} —— 请按争议记录 {record} 逐项裁决，"
-                + _ASSUME_HOWTO.format(failed=out / ASSUMPTIONS_FAILED_JSON,
+                + _ASSUME_HOWTO.format(failed=out / ASSUMPTIONS_FAILED_JSON, kind=kind,
                                        final=out / ASSUMPTIONS_JSON)
                 + f"；各轮记录：{out / ASSUMPTIONS_ROUNDS_MD}")
     return f"{e} —— 各轮记录：{out / ASSUMPTIONS_ROUNDS_MD}"

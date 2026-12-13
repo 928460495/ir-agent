@@ -683,3 +683,66 @@ def test_平衡点理由疑点进审核者事实_1213():
     j = Judge()
     _run(_Filler(_draft()), j, balance_doubts=["「提价传导」的理由里数字找不到：数字 9999 在所引出处里找不到"])
     assert "9999" in j.prompts[0].split("**代码核对出的事实**")[1]
+
+
+# ── 2026-12-13 审核分工重整：判断项停下时存完整可算的一稿，并写明是哪一稿 ─────────────
+
+def _dup5(**kw) -> str:
+    """S5（行业 第2年）换成重复的第 1 年行：读得出，但缺第 2 年、算不下去。"""
+    lines = _draft(**kw).splitlines()
+    lines[4] = _row(1)
+    return "\n".join(lines)
+
+
+_A, _B = ("取值", "行业（行业需求增速）"), ("后果", "营收路径")
+
+
+def _stop_with_self_edit(first: str, patch5: str, edit5: str):
+    """两条致命三轮：[取值] 行业（S5）亲改成 `edit5` 后第二审核者判已解决（并入合成稿）；
+    [后果] 营收路径（S1）判未解决 → 争议停下。"""
+    from ir_agent import review_prompts as RP
+
+    class J(Judge):
+        def __call__(self, prompt):
+            if prompt.startswith(RP.SECOND_REVIEW[:10]):
+                return (f"[{_A[0]}] {_A[1]}：原判定 成立　修改稿 已解决　改好了\n"
+                        f"[{_B[0]}] {_B[1]}：原判定 成立　修改稿 未解决　仍有问题")
+            if prompt.startswith(RP.SELF_EDIT[:10]):
+                return f"[{_A[0]}] {_A[1]}\n改 S5: {edit5}\n[{_B[0]}] {_B[1]}"
+            return super().__call__(prompt)
+    j = J({_A: "致命", _B: "致命"}, sentences={_A: (5,), _B: (1,)})
+    with pytest.raises(AR.ReviewStop) as e:
+        _run(_Filler(first, f"改 S5: {patch5}\n改 S1: {_row(1)}"), j)
+    return e.value
+
+
+def _rows_of(a):
+    return sorted((r.factor_key, r.year, tuple(r.raw)) for r in a.rows)
+
+
+def _same_draft(s):
+    """JSON（e.last）与原文（e.last_draft）出自同一稿。"""
+    back = assume.parse(re.sub(r"。+[ \t]*$", "", s.last_draft, flags=re.M), 2, decomps=MODEL)
+    assert _rows_of(back) == _rows_of(s.last)
+
+
+def test_停下底稿_合成稿算得下去_存合成稿_1213():
+    s = _stop_with_self_edit(_draft(), _row(5), _row(5).replace("平衡点", "平衡点，略降"))
+    assert s.disputed and s.draft_kind == AR.DRAFT_MERGED
+    assert "平衡点，略降" in s.last_draft
+    _same_draft(s)
+
+
+def test_停下底稿_合成稿缺行_存撰写者第3轮稿_1213():
+    s = _stop_with_self_edit(_draft(), _row(5), _row(1))
+    assert s.disputed and s.draft_kind == AR.DRAFT_WRITER
+    assert _row(5) in s.last_draft and not s.last.facts.blocking
+    _same_draft(s)
+
+
+def test_停下底稿_两稿都算不下去_存合成稿并写明缺什么_1213():
+    s = _stop_with_self_edit(_dup5(), _row(1), _row(1) + "，亲改")
+    assert s.draft_kind.startswith(AR.DRAFT_MERGED + "（仍缺：")
+    assert "缺第 [2] 年" in s.draft_kind and s.draft_kind.endswith("，补齐后才能签）")
+    assert "亲改" in s.last_draft
+    _same_draft(s)

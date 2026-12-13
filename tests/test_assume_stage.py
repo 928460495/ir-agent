@@ -382,3 +382,14 @@ def test_成稿辩论未完成_研报开头带警示(tmp_path, monkeypatch):
 def test_成稿辩论完成_研报开头不加警示(tmp_path, monkeypatch):
     md = _value_with_debate(tmp_path, monkeypatch, debate_md="# 成稿辩论\n8 项挑战", dnote="辩论回写：…")
     assert md.lstrip().startswith("## 投资要点")
+
+
+def test_停下时底稿原文与提示语写明是哪一稿_1213(tmp_path):
+    from ir_agent import assume_review as AR
+    from ir_agent import full
+    e = AR.ReviewStop("判断项经三轮审核与升级仍有 1 项争议未解决，交人工裁决",
+                      [AR.Round(1, "第 3 轮原文")], last=None, disputed=True,
+                      last_draft="合成稿原文", draft_kind=AR.DRAFT_MERGED)
+    msg = full._stop_for_assume_review(tmp_path, {}, e, code="600584")
+    assert (tmp_path / full.FAILED_RAW).read_text(encoding="utf-8") == "合成稿原文"
+    assert f"（{AR.DRAFT_MERGED}）为底稿改好" in msg

@@ -38,6 +38,11 @@ _SUPP = re.compile(r"^[ \t]*[-*•·]*[ \t]*\**补充\**[ \t]*[:：]\s*(.+)$")
 _SUGGEST = re.compile(r"\s*建议\s*[:：]\s*")
 
 
+# 停下时底稿是哪一稿（2026-12-13 审核分工重整）：JSON 与原文出自同一稿，提示语如实写明
+DRAFT_MERGED = "第 3 轮稿，已并入审核者改好的句子"
+DRAFT_WRITER = "撰写者第 3 轮稿"
+
+
 class ReviewStop(MR.ReviewStop):
     """停下交人工。`last` 是最后一稿（读得出来的话），供人以它为底稿改。
 
@@ -45,8 +50,8 @@ class ReviewStop(MR.ReviewStop):
     `LoopResult`（写 `*_loop.json`）。停下提示据这个标记写争议记录，不看磁盘上有没有旧文件。"""
 
     def __init__(self, msg: str, rounds: list, last=None, *, disputes=(), disputed: bool = False,
-                 loop=None):
-        super().__init__(msg, rounds)
+                 loop=None, last_draft: str = "", draft_kind: str = ""):
+        super().__init__(msg, rounds, last_draft=last_draft, draft_kind=draft_kind)
         self.last = last
         self.disputes = list(disputes)
         self.disputed = disputed
@@ -543,6 +548,31 @@ def code_issues(draft: str, *, hay: str, catalog: str = "", history: str = "",
     return out
 
 
+def _blocking(a) -> list:
+    return list(getattr(getattr(a, "facts", None), "blocking", None) or [])
+
+
+def _stop_draft(merged, merged_text: str, rounds: list, read):
+    """争议停下时存哪一稿 →（读数，原文，是哪一稿）。合成稿（升级亲改后的稿）算得下去就存它；
+    否则撰写者第 3 轮稿算得下去就存那一稿；都不行存合成稿并写明缺什么（spec 2026-12-13）。
+    合成稿与第 3 轮稿逐字相同（没有亲改）时叫「撰写者第 3 轮稿」。"""
+    from ir_agent import review_loop as RL
+
+    writer_text = getattr(rounds[-1], "draft", "") if rounds else ""
+    same = not writer_text or writer_text == merged_text
+    base = DRAFT_WRITER if same else DRAFT_MERGED
+    if not _blocking(merged):
+        return merged, merged_text, base
+    if not same:
+        try:
+            w = read(writer_text)
+        except RL.Unreadable:
+            w = None
+        if w is not None and not _blocking(w):
+            return w, writer_text, DRAFT_WRITER
+    return merged, merged_text, f"{base}（仍缺：{'；'.join(_blocking(merged))}，补齐后才能签）"
+
+
 def _hay(body: str, factor_data: dict | None) -> str:
     """简报全文 + 各因子采集到的原文片段与结论（spec 5.6 numcheck 出处）。"""
     parts = [body]
@@ -647,8 +677,10 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         from ir_agent import escalation as E
         res = E.settle(res, loop.escalation)       # 升级解决了：不带着第 3 轮的致命项冒充通过
     if loop.disputes:
+        view, text, kind = _stop_draft(a, loop.draft, loop.rounds, _read)
         raise ReviewStop(
             f"判断项经三轮审核与升级仍有 {len(loop.disputes)} 项争议未解决，交人工裁决",
-            list(loop.rounds), last=a, disputes=loop.disputes, disputed=True, loop=loop)
+            list(loop.rounds), last=view, disputes=loop.disputes, disputed=True, loop=loop,
+            last_draft=text, draft_kind=kind)
     a.judge_review = res
     return a, res, list(loop.rounds)
