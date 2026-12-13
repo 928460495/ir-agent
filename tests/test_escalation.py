@@ -397,3 +397,36 @@ def test_settle_补丁格式的历史致命项_终稿读得出时按事实改判
     out = E.settle(res, {})
     assert out.verdicts[0].level == "提醒"
     assert "终稿已重新核对" not in out.verdicts[0].why and "补丁" in out.verdicts[0].why
+
+
+# ---- 2026-12-13 编号与统一匹配（审核分工重整 D1、D4）----
+
+def test_parse_second_短名唯一时认():             # ADBE-1210 第二审核者原话
+    full = "AI成本率变动（AI 推理与云算力成本占营收比例的逐年变动）"
+    got = E.parse_second("[取值] AI成本率变动：原判定 成立　修改稿 已解决　S57 已删去", [("取值", full)])
+    assert got[("取值", full)][:2] == ("成立", "已解决")
+
+
+def test_parse_second_按编号():
+    got = E.parse_second("R2：原判定 不成立　修改稿 —　理由乙\n[R1] [五力] 甲：原判定 成立　修改稿 仍致命　理由甲",
+                         [("五力", "甲"), ("论点", "乙")])
+    assert got == {("论点", "乙"): ("不成立", "—", "理由乙"), ("五力", "甲"): ("成立", "仍致命", "理由甲")}
+
+
+def test_parse_second_编号与名字不符_不认():
+    assert E.parse_second("R1：[论点] 乙：原判定 成立　修改稿 已解决　x", [("五力", "甲"), ("论点", "乙")]) == {}
+
+
+def test_亲改与第二审核者清单带编号_亲改分组头写编号也归组():
+    f = [fv("买方议价", [2])]
+    j1, j2 = Script("R1\n改 S2: 乙改。"), Script("R1：原判定 成立　修改稿 已解决　理由")
+    final, disputes = run_escalate(j1, j2, f)
+    assert "- [R1] [五力] 买方议价" in j1.prompts[0] and "- [R1] [五力] 买方议价" in j2.prompts[0]
+    assert final == "甲。乙改。丙。" and not disputes
+
+
+def test_第二审核者认不出_记未定论交人工():
+    f = [fv("买方议价", [2])]
+    final, disputes = run_escalate(Script("[五力] 买方议价\n改 S2: 乙改。"), Script("看不懂的回答"), f)
+    assert len(disputes) == 1 and final == DRAFT
+    assert disputes.record["[五力] 买方议价"]["final"] == E.FINAL_UNDECIDED

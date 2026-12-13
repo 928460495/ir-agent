@@ -15,6 +15,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ir_agent import methodology_review as MR
 from ir_agent import review_loop as RL
 from ir_agent import review_prompts as RP
 from ir_agent import sentences as S
@@ -24,10 +25,12 @@ MARKER = "【待人工裁决：争议记录_{module}.md#{anchor}】"
 MARKER_RE = re.compile(r"【待人工裁决：[^】]*】")
 
 UNANSWERED = "（第二审核者未作答）"
-RESOLVED, DISMISSED, STILL_FATAL = "已解决", "不成立", "仍致命"
+RESOLVED, DISMISSED, STILL_FATAL, UNDECIDED = "已解决", "不成立", "仍致命", "未定论"
 FINAL_RESOLVED = "已解决（采用亲改稿）"
 FINAL_DISMISSED = "不成立（保留撰写者稿，撤销致命）"
 FINAL_FATAL = "仍致命（交人工）"
+# 第二审核者补问后仍认不出（2026-12-13 D4）：不是「仍致命」，是没有结论 —— 同样交人工，但如实标注
+FINAL_UNDECIDED = "未定论（第二审核者的回答未能识别，交人工）"
 
 
 @dataclass
@@ -114,7 +117,14 @@ _HEAD = re.compile(r"^\[([^\[\]]+)\]\s*(.*)$")
 
 
 def _match_header(line: str, items: list[_Item]) -> _Item | None:
-    m = _HEAD.match(line.strip().lstrip("-*• ").rstrip())
+    text = line.strip().lstrip("-*• ").rstrip()
+    iid = MR.item_id(text)
+    if iid is not None:                    # 分组头写编号（`R1`、`[R1] [类别] 条目`）
+        rest = MR._ID.sub("", text, count=1).strip()
+        if not 1 <= iid <= len(items) or rest.rstrip("：:") and _match_header(rest, items) is not items[iid - 1]:
+            return None
+        return items[iid - 1]
+    m = _HEAD.match(text)
     if not m or re.fullmatch(r"S\d+", m.group(1)):
         return None
     head, rest = m.group(1).strip(), m.group(2).strip().rstrip("：:").strip()
@@ -129,7 +139,7 @@ def _match_header(line: str, items: list[_Item]) -> _Item | None:
         for it in items:
             if rest == it.subject.split("（", 1)[0]:
                 return it
-        return None
+        return next((it for it in items if it.kind == head and MR._norm(rest) == MR._norm(it.subject)), None)
     return next((it for it in items if it.subject == head), None)
 
 
@@ -142,7 +152,21 @@ def _split_groups(raw: str, items: list[_Item]) -> tuple[dict, list[str]]:
     for line in raw.splitlines():
         if not line.strip():
             continue
-        if _HEAD.match(line.strip().lstrip("-*• ")):
+        bare = line.strip().lstrip("-*• ")
+        if MR.item_id(bare) is not None and not re.match(r"\[?R\d+\]?[ \t]*[：:]?[ \t]*(?:\[[^\[\]]+\][^：:]*)?[：:]?$", bare):
+            pass                               # 编号后面还有内容（不是分组头），按普通行处理
+        elif MR.item_id(bare) is not None:
+            it = _match_header(line, items)
+            if it is None:
+                cur = None
+                problems.append(f"无法对应条目的分组：{line.strip()}")
+                continue
+            cur = it.key
+            groups.setdefault(cur, [])
+            if cur not in order:
+                order.append(cur)
+            continue
+        if _HEAD.match(bare):
             it = _match_header(line, items)
             hm = _HEAD.match(line.strip().lstrip("-*• "))
             if it is not None:
@@ -164,9 +188,9 @@ def _split_groups(raw: str, items: list[_Item]) -> tuple[dict, list[str]]:
 
 def _self_edit_prompt(stage, draft: str, items: list[_Item]) -> str:
     lines = []
-    for it in items:
+    for i, it in enumerate(items, 1):
         sent = ("涉及句：" + ",".join(f"S{n}" for n in it.sentences)) if it.sentences else "涉及句：新增"
-        lines.append(f"- {it.label}（{sent}）")
+        lines.append(f"- [R{i}] {it.label}（{sent}）")
         lines += [f"    {v.line()}" for v in it.verdicts]
     return (f"{RP.SELF_EDIT}\n{RP.REVIEW_NOTE}\n**当前稿（已编句号）**\n{S.numbered(draft)}\n\n"
             f"**升级条目**\n" + "\n".join(lines) + "\n")
@@ -207,30 +231,46 @@ def _self_edit(judge, stage, draft: str, items: list[_Item]):
 _SECOND = re.compile(r"^[：:]?\s*原判定\s*(不成立|成立)\s*修改稿\s*(已解决|仍致命|—+|-+)\s*(.*)$")
 
 
-def parse_second(raw: str, items: list[tuple[str, str]]) -> dict:
-    """{(类别, 条目): (原判定, 修改稿, 理由)}；没答到的条目不出现。"""
+def _second_lines(raw: str, items: list[tuple[str, str]]) -> dict:
+    """{(类别, 条目): ((原判定, 修改稿, 理由), 原行)}。认编号（`R2：…`）或条目名（`[类别] 条目：…`，
+    与审核者同一个匹配函数：规整全名、唯一短名都认）；编号与条目名不符的行不认。"""
     got: dict = {}
-    cands = sorted(items, key=lambda ks: len(ks[1]), reverse=True)
     for line in raw.splitlines():
         text = line.strip().lstrip("-*• ").strip()
-        for k, s in cands:
-            head = f"[{k}] {s}"
-            if not text.startswith(head):
+        iid = MR.item_id(text)
+        if iid is not None:
+            if not 1 <= iid <= len(items):
                 continue
-            rest = text[len(head):].lstrip()
-            if rest[:1] in ("：", ":"):
-                rest = rest[1:].lstrip()
-            m = _SECOND.match(rest)
-            if m:
-                got.setdefault((k, s), (m.group(1), m.group(2), m.group(3).strip()))
-            break
+            key = items[iid - 1]
+            rest = MR._ID.sub("", text, count=1)
+            if (m := _HEAD.match(rest)) and not re.fullmatch(r"S\d+", m.group(1)):
+                hit = MR.match_item(m.group(2), [s for k, s in items if k == m.group(1)], m.group(1))
+                if hit is None or (m.group(1), hit[0]) != key:
+                    continue
+                rest = m.group(2)[hit[1]:]
+        else:
+            m = _HEAD.match(text)
+            if not m:
+                continue
+            hit = MR.match_item(m.group(2), [s for k, s in items if k == m.group(1)], m.group(1))
+            if hit is None:
+                continue
+            key, rest = (m.group(1), hit[0]), m.group(2)[hit[1]:]
+        sm = _SECOND.match(rest.lstrip())
+        if sm and key not in got:
+            got[key] = ((sm.group(1), sm.group(2), sm.group(3).strip()), text)
     return got
+
+
+def parse_second(raw: str, items: list[tuple[str, str]]) -> dict:
+    """{(类别, 条目): (原判定, 修改稿, 理由)}；没答到（或认不出）的条目不出现。"""
+    return {k: v[0] for k, v in _second_lines(raw, items).items()}
 
 
 def _second_review(judge2, stage, edited: str, items: list[_Item], histories: dict,
                    code_lines: list[str]) -> tuple[dict, dict]:
     expected = [it.key for it in items]
-    listing = "\n".join(f"- [{k}] {s}" for k, s in expected)
+    listing = "\n".join(f"- [R{i}] [{k}] {s}" for i, (k, s) in enumerate(expected, 1))
     hist = "\n\n".join(f"**{it.label}**\n" + "\n".join(histories[it.key]) for it in items)
     code = "\n".join(f"- {x}" for x in code_lines) or "（亲改后代码核对没有发现问题）"
     base = (f"{RP.SECOND_REVIEW}\n{stage.materials}\n\n"
@@ -243,16 +283,9 @@ def _second_review(judge2, stage, edited: str, items: list[_Item], histories: di
     lines: dict = {}
     for _ in range(JUDGE_TRIES):
         raw = judge2(prompt)
-        new = parse_second(raw, expected)
-        for k, v in new.items():
+        for k, (v, line) in _second_lines(raw, expected).items():
             got.setdefault(k, v)
-        for line in raw.splitlines():
-            t = line.strip().lstrip("-*• ").strip()
-            for k, s in sorted(expected, key=lambda ks: len(ks[1]), reverse=True):
-                if t.startswith(f"[{k}] {s}"):
-                    if (k, s) in new:
-                        lines.setdefault((k, s), t)
-                    break
+            lines.setdefault(k, line)
         missing = [e for e in expected if e not in got]
         if not missing:
             break
@@ -323,7 +356,7 @@ def escalate(judge, judge2, stage, rounds: list, draft: str, fatal: list):
         if it.code and it.key in rem_keys:
             res = STILL_FATAL                      # R4：复核者无权撤销
         elif it.key not in got:
-            res = STILL_FATAL                      # R5：漏答
+            res = UNDECIDED                        # R5：补问后仍认不出 → 未定论，交人工
         elif first == DISMISSED:
             res = DISMISSED
         elif second == RESOLVED and it.key in valid:
@@ -331,7 +364,7 @@ def escalate(judge, judge2, stage, rounds: list, draft: str, fatal: list):
         else:
             res = STILL_FATAL                      # 成立 + 仍致命，或没有可用的亲改稿
         verdict_of[it.key] = res
-        (resolved if res == RESOLVED else still if res == STILL_FATAL else []).append(it)
+        (resolved if res == RESOLVED else still if res in (STILL_FATAL, UNDECIDED) else []).append(it)
 
     res_patches = [p for it in resolved for p in valid[it.key]]
     res_named = {n for it in resolved for n in it.sentences}
@@ -356,7 +389,7 @@ def escalate(judge, judge2, stage, rounds: list, draft: str, fatal: list):
     for it in work:
         res = verdict_of[it.key]
         final_txt = {RESOLVED: FINAL_RESOLVED, DISMISSED: FINAL_DISMISSED,
-                     STILL_FATAL: FINAL_FATAL}[res]
+                     STILL_FATAL: FINAL_FATAL, UNDECIDED: FINAL_UNDECIDED}[res]
         entry = {"self_edit": texts.get(it.key, ""), "second": lines.get(it.key, UNANSWERED),
                  "final": final_txt}
         if notes.get(it.key):
