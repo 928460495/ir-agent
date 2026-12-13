@@ -179,6 +179,28 @@ def _has_end(t: str) -> bool:
     return bool(t) and t[-1] in "。！？.!?"
 
 
+# 格式行（2026-12-13 D2）：行首「关键词：」且含 `|` —— 假设、基期、因子、常量、政策取向……
+# ADBE-1210：审核者亲改只写了「理由：…」，整句替换把行头与三档数值一起丢了。
+_ROW_HEAD = re.compile(r"^[ \t]*[-*•·]*[ \t]*(?:\*\*)?([\u4e00-\u9fffA-Za-z·]{1,8})(?:\*\*)?[ \t]*[:：]")
+
+
+def _row_head(t: str) -> tuple[str, int] | None:
+    """格式行的 (行头, 竖线数)；不是格式行返回 None。"""
+    m = _ROW_HEAD.match(t.lstrip("\n"))
+    return (m.group(1), t.count("|")) if m and "|" in t else None
+
+
+def _row_guard(k: int, old: str, new: str) -> str:
+    """改写格式行：新句行头相同、竖线不少于原句才收；否则返回拒绝理由。"""
+    head = _row_head(old)
+    if head is None:
+        return ""
+    got = _row_head(new)
+    if got is not None and got[0] == head[0] and got[1] >= head[1]:
+        return ""
+    return f"S{k} 是「{head[0]}：」格式行，要整行重写，行头和各栏都保留"
+
+
 def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: bool) -> Applied:
     sents = split(text)
     n = len(sents)
@@ -204,6 +226,8 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             adds.setdefault(p.target, []).append(p)
         elif p.op == "删" and _MARK.search(sents[p.target - 1].text):
             rejected.append(f"{desc}：该句带待人工裁决标记，不得删除")
+        elif p.op == "改" and (why := _row_guard(p.target, sents[p.target - 1].text, p.text)):
+            rejected.append(f"{desc}：{why}")
         elif p.op in ("改", "删"):
             final[p.target] = p
         else:

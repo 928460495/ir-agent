@@ -189,3 +189,48 @@ def test_补丁行带标签正常应用():
     assert bad == [] and ps[0].text == "毛利率 ⟨30.1%⟩。"
     a = S.apply("毛利率 ⟨29.9%⟩。下一句。", ps, named={1}, allow_append=False)
     assert a.text == "毛利率 ⟨30.1%⟩。下一句。"
+
+
+# ---- 2026-12-13 格式行整行替换（审核分工重整 D2）----
+
+ROW = "假设: 稳态销售及管理费用率 | 稳态 | 35.0% | 33.0% | 31.8% | 理由：甲。依据：乙。\n"
+
+
+def test_格式行改写丢了行头_拒绝且原行保留():          # ADBE-1210 S101 亲改
+    from ir_agent import sentences as S
+    ap = S.apply(ROW, [S.Patch("改", 1, "理由：简报称费用端是利润率下行风险。", "")],
+                 named={1}, allow_append=False)
+    assert ap.rejected and "格式行" in ap.rejected[0]
+    assert "假设: 稳态销售及管理费用率 | 稳态 | 35.0%" in ap.text
+
+
+def test_格式行竖线变少_拒绝():
+    from ir_agent import sentences as S
+    ap = S.apply(ROW, [S.Patch("改", 1, "假设: 稳态销售及管理费用率 | 稳态 | 35.0% 理由：丙。", "")],
+                 named={1}, allow_append=False)
+    assert ap.rejected and "35.0% | 33.0%" in ap.text
+
+
+def test_格式行整行改写_生效():
+    from ir_agent import sentences as S
+    new = "假设: 稳态销售及管理费用率 | 稳态 | 35.0% | 33.0% | 31.8% | 理由：丙。"
+    ap = S.apply(ROW, [S.Patch("改", 1, new, "")], named={1}, allow_append=False)
+    assert not ap.rejected and "理由：丙。" in ap.text
+
+
+def test_普通句子改写_不受影响():
+    from ir_agent import sentences as S
+    ap = S.apply("甲。乙。", [S.Patch("改", 1, "丙。", "")], named={1}, allow_append=False)
+    assert not ap.rejected and ap.text == "丙。乙。"
+
+
+def test_表格行不算格式行():                           # 行首没有「关键词：」
+    from ir_agent import sentences as S
+    ap = S.apply("| 甲 | 乙 |\n", [S.Patch("改", 1, "丙。", "")], named={1}, allow_append=False)
+    assert not ap.rejected
+
+
+def test_删格式行_不受这条规则影响():
+    from ir_agent import sentences as S
+    ap = S.apply(ROW + "丁。", [S.Patch("删", 1, "", "")], named={1}, allow_append=False)
+    assert not ap.rejected
