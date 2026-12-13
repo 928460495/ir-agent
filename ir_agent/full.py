@@ -3149,8 +3149,15 @@ def _review_factor_lines(factor_data) -> list[str]:
     return lines
 
 
+def _soft_banner(soft) -> str:
+    """简报顶部的「未核」提示（2026-12-13）：有代码未核的数字时一行，否则空串。
+
+    **不以 `> ` 开头**：`_sign_header` 靠「正文以 `> ` 开头」判断已签过，横幅若用引用块会把门① 签名挤掉。"""
+    return f"⚠ 本稿有 {len(soft)} 处数字未经代码核对，见 review.md\n\n" if soft else ""
+
+
 def _write_review(out: Path, sa, sb, missing=(), factor_data=None,
-                  method=None, r=None) -> None:
+                  method=None, r=None, brief_soft=()) -> None:
     """门② 的待核清单：把所有「代码没把握」的东西聚到一处。给了 `r` 时资料编号渲染回标题。"""
     from ir_agent.sources.manifest import KNOWN_GAPS
 
@@ -3164,6 +3171,10 @@ def _write_review(out: Path, sa, sb, missing=(), factor_data=None,
         # 2026-12-13：平衡点理由里核不上的数字不再作废辩论，记疑点；判断项审核者也会看到
         lines += [f"## 多空辩论②：平衡点理由的疑点（{len(sb.doubts)} 条）", ""]
         lines += [f"- {x}" for x in sb.doubts] + [""]
+    if brief_soft:
+        lines += [f"## 简报：代码未核的数字（{len(brief_soft)} 处）", "",
+                  "简报最后一稿仍有裸数字或重复单位，照常出稿；请逐句核对这些数从哪来。", ""]
+        lines += [f"- {x}" for x in brief_soft] + [""]
     if method is not None:
         lines += ["## 方法论审核（预研阶段审核者的提醒与待采集）", ""]
         lines += (method or ["提醒、待采集 0 条。"]) + [""]
@@ -3376,21 +3387,23 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         except Exception as e:                              # noqa: BLE001
             pack = ""
             skipped.append(f"前序材料包未生成（{e.__class__.__name__}: {str(e)[:160]}）")
-        body, _ = write_body(cat, client, code=code, period=r.period, brief=True,
+        body, _ = write_body(cat, client, code=code, period=r.period, brief=True, soft_ok=True,
                              context=pack or _with_dispute_note(_balance_context(sb)))
     except (AnalystRefused, ClaudeCliError) as e:
         dumped = _dump_refused(out, getattr(e, "raw", ""), WRITE_FAILED_BRIEF)
         skipped.append(f"研究简报（{e.__class__.__name__}: {str(e)[:160]}）"
                        + (f"（最后一稿已落盘：{dumped}）" if dumped else ""))
     if body:
+        from ir_agent.analyst import soft_issues
+        soft = soft_issues(body, cat)          # 2026-12-13：简报照常出稿，代码未核的数字留到门②
         r.audit = audit(body, r.ledger, r.store, as_of=r.as_of)
-        (out / BRIEF).write_text(r.audit.with_sources(), encoding="utf-8")
+        (out / BRIEF).write_text(_soft_banner(soft) + r.audit.with_sources(), encoding="utf-8")
         arts["研究简报"] = str(out / BRIEF)
         if (note := _audit_note("研究简报", r.audit)):
             skipped.append(note)
         _write_review(out, sa, sb, _missing_snapshot_notes(r.audit), factor_data,
                       method=(_gate2_method_lines(out, meth)
-                              if meth is not None else None), r=r)
+                              if meth is not None else None), r=r, brief_soft=soft)
         arts["待核清单"] = str(out / REVIEW_MD)
 
     _write_dashboard(r, out, md, code, arts, skipped)

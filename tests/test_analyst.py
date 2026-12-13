@@ -563,3 +563,34 @@ class TestComplementOneHint:
     def test_契约不放宽_1仍是违规(self):
         from ir_agent.analyst import BARE_NUMBER_MSG
         assert BARE_NUMBER_MSG in self._msgs(self.ADBE)
+
+
+# ── 2026-12-13 审核分工重整：简报的软问题（裸数字、重复单位）不再拒绝出稿，留到门② ──────
+
+class TestBriefSoftOk1213:
+    BARE = ("## 经营概览\n报告期营业收入 [[em_x#revenue@2025FY]]，"
+            "净利润 [[em_x#net_profit@2025FY]]。补数为 1000 元。\n")
+
+    @staticmethod
+    def _client(*responses):
+        return TestWriteBodyEnforcesTheContract()._client(*responses)
+
+    def test_brief_soft_ok_accepts_bare_numbers_on_last_try(self, catalog):
+        c = self._client(self.BARE)
+        body, n = write_body(catalog, c, brief=True, soft_ok=True, max_attempts=3)
+        assert n == 3 and "1000" in body, "前两稿照常退回重写，最后一稿只剩软问题就收下"
+
+    def test_brief_soft_plus_hard_still_refused(self, catalog):
+        bad = self.BARE.replace("[[em_x#revenue@2025FY]]", "[[em_x#revenue@2099FY]]")
+        with pytest.raises(AnalystRefused):
+            write_body(catalog, self._client(bad), brief=True, soft_ok=True, max_attempts=3)
+
+    def test_full_report_path_stays_strict(self, catalog):
+        with pytest.raises(AnalystRefused, match="1000"):
+            write_body(catalog, self._client(self.BARE), max_attempts=3)
+
+    def test_soft_issues_lists_sentences(self, catalog):
+        from ir_agent.analyst import soft_issues
+        out = soft_issues(self.BARE, catalog)
+        assert len(out) == 1 and out[0].startswith("S3") and "1000" in out[0], out
+        assert soft_issues(TestWriteBodyEnforcesTheContract.GOOD, catalog) == []

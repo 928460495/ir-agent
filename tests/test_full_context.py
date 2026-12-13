@@ -4815,3 +4815,26 @@ def test_门二列出平衡点理由的疑点_1213(tmp_path):
     md = (tmp_path / "review.md").read_text(encoding="utf-8")
     assert "## 多空辩论②：平衡点理由的疑点（1 条）" in md
     assert "- 「销量」的理由里数字找不到：数字 9999" in md
+
+
+def test_门二列出简报代码未核的数字_1213(tmp_path):
+    from ir_agent import full
+    full._write_review(tmp_path, None, None, brief_soft=["S3「补数为 1000 元。」：以下数字是字面值…1000"])
+    md = (tmp_path / "review.md").read_text(encoding="utf-8")
+    assert "## 简报：代码未核的数字（1 处）" in md and "- S3「补数为 1000 元。」" in md
+
+
+def test_简报软问题横幅_1213():
+    from ir_agent import full
+    assert full._soft_banner([]) == ""
+    assert full._soft_banner(["a", "b"]) == "⚠ 本稿有 2 处数字未经代码核对，见 review.md\n\n"
+
+
+def test_简报有未核横幅时门一签名照常印上_1213(tmp_path):
+    import json as _j
+    from ir_agent import full
+    (tmp_path / full.STATE).write_text(_j.dumps({"verified_by": "甲"}), encoding="utf-8")
+    (tmp_path / full.BRIEF).write_text(full._soft_banner(["a"]) + "## 正文\n", encoding="utf-8")
+    full._sign_header(tmp_path / full.BRIEF, tmp_path)
+    md = (tmp_path / full.BRIEF).read_text(encoding="utf-8")
+    assert md.startswith("> 资料来源经 甲 核验") and "⚠ 本稿有 1 处数字" in md

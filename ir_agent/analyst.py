@@ -578,6 +578,31 @@ def is_bare_number(v: str) -> bool:
     return v.startswith(BARE_NUMBER_MSG)
 
 
+def is_soft(v: str) -> bool:
+    """软问题：裸数字、重复单位（2026-12-13 审核分工重整 C 类）。简报最后一稿只剩这些时照常出稿，
+    逐句列入门②；没有正文、占位符伪造、出处问题是硬问题，仍拒绝。"""
+    return is_bare_number(v) or is_cosmetic(v)
+
+
+def soft_issues(body: str, catalog: FactCatalog) -> list[str]:
+    """逐句的软问题（裸数字、重复单位）：`S{k}「句子」：问题`，句号与 `sentences.split` 一致。"""
+    from ir_agent import sentences as S
+
+    out: list[str] = []
+    for k, sent in enumerate(S.split(body or ""), 1):
+        probs: list[str] = []
+        bare = audit_bare_numbers(sent.text)
+        if bare:
+            probs.append(BARE_NUMBER_MSG + "、".join(str(b) for b in bare[:10]))
+        if catalog.ledger is not None and catalog.as_of is not None:
+            dup = audit_unit_duplication(sent.text, catalog.ledger, catalog.as_of)
+            if dup:
+                probs.append("以下占位符后重复写了单位（渲染值已自带单位）：" + "、".join(dup[:8]))
+        if probs:
+            out.append(f"S{k}「{sent.text.strip()[:80]}」：{'；'.join(probs)}")
+    return out
+
+
 # 「伪造」类违规：声称账本/语料里有一条不存在的东西。**只有这一类对辩论
 # 参与者有意义** —— 他们的文字只进 debate.md，正文另有独立审计，所以
 # 「没写成占位符」「单位写重了」对他们都无关，而「账本里有这条事实」是
@@ -690,8 +715,12 @@ def write_body(
     valuation_summary: str | None = None,
     brief: bool = False,
     max_attempts: int = 3,
+    soft_ok: bool = False,
 ) -> tuple[str, int]:
-    """调用模型撰写正文，违规则驳回重写。返回 (正文, 实际尝试次数)。"""
+    """调用模型撰写正文，违规则驳回重写。返回 (正文, 实际尝试次数)。
+
+    `soft_ok`（简报用，2026-12-13）：最后一稿只剩软问题（`is_soft`：裸数字、重复单位）时收下，
+    由调用方用 `soft_issues` 逐句列入门②。完整研报不传，照旧严格。"""
     prompt = build_prompt(catalog, code=code, period=period,
                           comps_summary=comps_summary, context=context,
                           macro_summary=macro_summary,
@@ -710,6 +739,8 @@ def write_body(
         if attempt == max_attempts and all(is_cosmetic(v) for v in last):
             # 最后一轮只剩排版问题 —— 收下这一稿。带几个错字的完整报告
             # 好过没有报告；问题本身仍会出现在验收审计里，不会被藏起来。
+            return body, attempt
+        if attempt == max_attempts and soft_ok and all(is_soft(v) for v in last):
             return body, attempt
         prompt = (
             f"{prompt}\n\n---\n"
