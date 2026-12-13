@@ -95,6 +95,9 @@ class Verdict:
     sentences: tuple = ()    # 意见涉及的句号（S3 → 3）；后续轮次按句号打补丁
     new: bool = False        # 「句：新增」—— 意见针对要新增的内容，不对应现有句子
     origin: str = "judge"    # "judge" 审核者给的 / "code" 代码检查给的
+    # 审核者对「代码事实」条目（[数字] S{k}）的结论挂上代码核出的事实原文（2026-12-13 C 类），
+    # 门清单上同时看到代码发现了什么、审核者怎么判
+    fact: str = ""
 
     def line(self) -> str:
         tail = f"（⚠ {self.quote_note}）" if self.quote_note else ""
@@ -103,7 +106,8 @@ class Verdict:
             sent = "　句：" + ",".join(f"S{n}" for n in self.sentences)
         else:
             sent = "　句：新增" if self.new else ""
-        return f"[{self.kind}] {self.subject}：{self.level}　{self.why}{tail}{sent}{sug}"
+        fact = f"　代码事实：{self.fact}" if self.fact else ""
+        return f"[{self.kind}] {self.subject}：{self.level}　{self.why}{tail}{sent}{sug}{fact}"
 
 
 @dataclass
@@ -121,9 +125,10 @@ class ReviewResult:
         return [v for v in self.verdicts if v.level == "致命"]
 
     def flagged(self) -> list[Verdict]:
-        """要人看的：未作答、提醒、待采集（按此顺序）。致命由 `fatal()` 单列。"""
-        order = (UNANSWERED_LEVEL, "提醒", "待采集")
-        return sorted((v for v in self.verdicts if v.level in order),
+        """要人看的：未作答、提醒、待采集，以及带代码事实的通过（按此顺序）。致命由 `fatal()` 单列。"""
+        order = (UNANSWERED_LEVEL, "提醒", "待采集", "通过")
+        return sorted((v for v in self.verdicts
+                       if v.level in order[:3] or (v.level == "通过" and v.fact)),
                       key=lambda v: order.index(v.level))
 
     def counts(self) -> dict[str, int]:
@@ -137,7 +142,7 @@ class ReviewResult:
                               "level": v.level, "why": v.why,
                               "quote_note": v.quote_note, "suggest": v.suggest,
                               "sentences": list(v.sentences), "new": v.new,
-                              "origin": v.origin}
+                              "origin": v.origin, "fact": v.fact}
                              for v in self.verdicts]}
 
     @classmethod
@@ -147,7 +152,7 @@ class ReviewResult:
                                      x.get("suggest", ""),
                                      tuple(x.get("sentences") or ()),
                                      bool(x.get("new", False)),
-                                     x.get("origin", "judge"))
+                                     x.get("origin", "judge"), x.get("fact", ""))
                              for x in d.get("verdicts") or []],
                    rounds=int(d.get("rounds", 1)),
                    fingerprint=d.get("fingerprint", ""),

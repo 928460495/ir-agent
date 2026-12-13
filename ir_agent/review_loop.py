@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from ir_agent import assume_review as AR
@@ -37,6 +37,9 @@ JUDGE_TRIES = MR.JUDGE_TRIES
 MAX_ROUNDS = 3
 FORMAT = "补丁格式"
 OUT_OF_SCOPE = PATCH_VOID = "补丁未生效"
+# 代码事实（2026-12-13 C 类）：代码核出、但不由代码判的问题。循环把每句一条事实转成审核者
+# 必须表态的条目 `[数字] S{k}`；「事实」本身不计致命、不进审核结论。
+FACT, FACT_KIND = "事实", "数字"
 _OUT_OF_SCOPE_ENDS = ("未被点名", "本轮未获新增许可")
 
 
@@ -126,9 +129,20 @@ def _feedback(n: int, verdicts: list, seeded: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _fact_items(facts: list) -> dict:
+    """{("数字", "S{k}"): 该句代码事实原文}，按句号首次出现的顺序。"""
+    out: dict = {}
+    for v in facts:
+        for n in v.sentences:
+            key = (FACT_KIND, f"S{n}")
+            out[key] = f"{out[key]}；{v.why}" if key in out else v.why
+    return out
+
+
 def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
-            ledger, as_of) -> ReviewResult:
-    expected = stage.checklist(view)
+            ledger, as_of, facts: list = ()) -> ReviewResult:
+    fact_of = _fact_items(list(facts))
+    expected = list(stage.checklist(view)) + list(fact_of)
     # 编号作答（2026-12-13 D1）：审核者写 `R3：…` 即可，不必照抄条目名
     items = "\n".join(f"- [R{i}] [{k}] {s}" for i, (k, s) in enumerate(expected, 1))
     rules = stage.rules if RP.REVIEW_FORMAT in stage.rules else f"{stage.rules}\n{RP.REVIEW_FORMAT}"
@@ -139,7 +153,7 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
             f"**账本事实目录**（可引用的占位符）\n{stage.catalog or '（无）'}\n"
             f"{extra}")
     prompt, last, attempts = base, "", []
-    kinds = tuple(stage.kinds) + tuple(stage.extra_kinds)
+    kinds = tuple(stage.kinds) + tuple(stage.extra_kinds) + ((FACT_KIND,) if fact_of else ())
     for attempt in range(JUDGE_TRIES):
         raw = judge(prompt)
         try:
@@ -151,6 +165,8 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
             prompt = f"{base}\n---\n**上一次回答不完整**：{last}\n请补全后重新输出全部条目。\n"
             continue
         attempts.append((raw, ""))
+        verdicts = [replace(v, fact=fact_of[(v.kind, v.subject)]) if (v.kind, v.subject) in fact_of
+                    else v for v in verdicts]
         return ReviewResult(verdicts=MR.annotate_quotes(verdicts, hay=stage.hay, ledger=ledger,
                                                         as_of=as_of, draft=draft),
                             attempts=attempts)
@@ -262,7 +278,8 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
             prev_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)
             extra = (f"\n{RP.REVIEW_ROUND2.format(n=n)}\n**你上一轮的结论**\n{prev_lines}\n")
         try:
-            jr = _review(judge, stage, view, draft, facts_txt, extra, ledger, as_of)
+            jr = _review(judge, stage, view, draft, facts_txt, extra, ledger, as_of,
+                         facts=[v for v in code if v.level == FACT])
         except ReviewIncomplete as e:
             rounds.append(LoopRound(n, raw, draft, patches, rejected, code,
                                     incomplete=str(e), attempts=list(getattr(e, "attempts", []))))
@@ -271,7 +288,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
         jr.rounds = n
         rounds.append(LoopRound(n, raw, draft, patches, rejected, code, review=jr,
                                 attempts=list(jr.attempts)))
-        allv = list(jr.verdicts) + code
+        allv = list(jr.verdicts) + [v for v in code if v.level != FACT]
         res = ReviewResult(verdicts=_outcome(allv), rounds=n, attempts=jr.attempts)
         prev_verdicts = allv
         prev_fatal = [v for v in allv if v.level == "致命"]

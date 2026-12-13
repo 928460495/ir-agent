@@ -711,3 +711,16 @@ def test_allow_missing_致命缺建议缺句号_照收():
     vs = R.parse("[因子] 甲：致命　理由", [("因子", "甲")], kinds=("因子",),
                  require_sentences=True, allow_missing=True)
     assert vs[0].level == "致命" and vs[0].sentences == ()
+
+
+def test_带代码事实的结论_line与json往返():
+    v = R.Verdict("数字", "S2", "通过", "", fact="操作数 87.0 在所引出处里找不到")
+    assert "代码事实：操作数 87.0" in v.line()
+    back = R.ReviewResult.from_json(R.ReviewResult(verdicts=[v]).to_json()).verdicts[0]
+    assert back.fact == v.fact
+
+
+def test_flagged_排序_带事实的通过排最后():
+    vs = [R.Verdict("数字", "S2", "通过", "", fact="x"), R.Verdict("因子", "甲", "提醒", "y"),
+          R.Verdict("因子", "乙", R.UNANSWERED_LEVEL, "z"), R.Verdict("因子", "丙", "通过", "")]
+    assert [v.subject for v in R.ReviewResult(verdicts=vs).flagged()] == ["乙", "甲", "S2"]

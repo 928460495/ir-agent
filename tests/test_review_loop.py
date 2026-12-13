@@ -558,3 +558,46 @@ def test_最后一次致命缺句号_照收_走整稿重写():
     res = run_stage(w, j, rounds=2)
     assert res.rounds[0].review.fatal() and not res.rounds[0].review.fatal()[0].sentences
     assert RP.FULL_REDRAFT.split("{")[0][:12] in w.prompts[1]
+
+
+# ---- 2026-12-13 代码事实转审核条目（审核分工重整 C 类框架）----
+
+def _fact_code(draft, view):
+    return [Verdict("代码", f"S{k} 数字核对", "事实", "算式操作数找不到：操作数 87.0 在所引出处里找不到",
+                    sentences=(k,), origin="code")
+            for k, s in enumerate(S.split(draft), 1) if "87.0" in s.text]
+
+
+def _fact_stage():
+    st = stage()
+    st.code_issues = _fact_code
+    return st
+
+
+FACT_DRAFT = "甲。稳态利润率 36（算式：87.0 - 18.0 - 33.0）。"
+
+
+def test_代码事实成为数字条目_审核者判通过即通过():
+    from tests.judge_stub import items
+    j = Judge({})
+    res = RL.run(Writer([FACT_DRAFT]), j, _fact_stage())
+    assert ("数字", "S2") in items(j.prompts[0]) and "[R2] [数字] S2" in j.prompts[0]
+    v = next(v for v in res.review.verdicts if v.kind == "数字")
+    assert v.subject == "S2" and v.level == "通过" and "87.0" in v.fact
+    assert len(res.rounds) == 1 and v in res.review.flagged()
+    assert not any(v.level == "事实" for v in res.review.verdicts)
+
+
+def test_代码事实被判致命_照常计轮并点名该句():
+    j = Judge({("数字", "S2"): "致命"}, {}, sentences={("数字", "S2"): (2,)})
+    w = Writer([FACT_DRAFT, "改 S2: 稳态利润率约三成。"])
+    res = RL.run(w, j, _fact_stage())
+    assert len(res.rounds) == 2 and "[数字] S2：致命" in w.prompts[1]
+    assert res.draft == "甲。稳态利润率约三成。"
+
+
+def test_代码事实每轮按当前稿重新生成():
+    from tests.judge_stub import items
+    j = Judge({("数字", "S2"): "致命"}, {}, sentences={("数字", "S2"): (2,)})
+    RL.run(Writer([FACT_DRAFT, "改 S2: 稳态利润率约三成。"]), j, _fact_stage())
+    assert ("数字", "S2") in items(j.prompts[0]) and ("数字", "S2") not in items(j.prompts[-1])
