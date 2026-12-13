@@ -113,32 +113,37 @@ def delete_guard(before: str, after: str, named: int, sentences: tuple = ()) -> 
                     sentences=tuple(sentences), origin="code")]
 
 
-def _sentence_problems(text: str, catalog: FactCatalog) -> list[str]:
-    """单句的占位符契约问题。与 `_violations` 同一副闸门，但**不走「没有占位符就只报
-    NO_REF」的短路**：无占位符的句子（如「据某研报指出，「…」」）照样要核出处。"""
-    out: list[str] = []
+def _sentence_problems(text: str, catalog: FactCatalog) -> tuple[list[str], list[str]]:
+    """单句的占位符契约问题 →（硬，软）。与 `_violations` 同一副闸门，但**不走「没有占位符就只报
+    NO_REF」的短路**：无占位符的句子（如「据某研报指出，「…」」）照样要核出处。
+
+    硬 = 伪造占位符、引文出处（B 类，代码致命）；软 = 裸数字、重复单位（2026-12-13 C 类，
+    交审核者表态的事实）。"""
+    hard: list[str] = []
+    soft: list[str] = []
     bare = audit_bare_numbers(text)
     if bare:
-        out.append(BARE_NUMBER_MSG + "、".join(str(b) for b in bare[:10]))
+        soft.append(BARE_NUMBER_MSG + "、".join(str(b) for b in bare[:10]))
     if catalog.ledger is not None and catalog.as_of is not None:
         try:
             render(text, catalog.ledger, as_of=catalog.as_of)
         except UnresolvedReferenceError as e:
-            out.append(f"以下引用在事实账本中不存在，属于伪造：{e}")
+            hard.append(f"以下引用在事实账本中不存在，属于伪造：{e}")
         dup = audit_unit_duplication(text, catalog.ledger, catalog.as_of)
         if dup:
-            out.append("以下占位符后重复写了单位（渲染值已自带单位）：" + "、".join(dup[:8]))
+            soft.append("以下占位符后重复写了单位（渲染值已自带单位）：" + "、".join(dup[:8]))
     if catalog.evidence is not None:
         from ir_agent.attribution import audit as audit_attribution
-        out += audit_attribution(text, catalog.evidence)
-    return out
+        hard += audit_attribution(text, catalog.evidence)
+    return hard, soft
 
 
 def _issues(draft: str, catalog: FactCatalog, original: str | None = None) -> list[Verdict]:
     """正文只许占位符：沿用 `analyst._violations`（裸数字、未知占位符、重复单位、出处）。
 
-    整稿核对不过时，逐句定位（`_sentence_problems`）：每个有问题的句子一条代码致命项（标题带句号，
-    同轮内唯一）。**本阶段绝不产出没有句号的代码致命项**（没有句号会让循环整稿重写，而撰写者手里
+    整稿核对不过时，逐句定位（`_sentence_problems`）：伪造占位符、出处问题每句一条代码致命项
+    「S{k} 校验」；裸数字、重复单位每句一条事实「S{k} 数字核对」（2026-12-13 C 类）。标题带句号，
+    同轮内唯一。**本阶段绝不产出没有句号的代码致命项**（没有句号会让循环整稿重写，而撰写者手里
     没有原文）：仍定位不到的整稿问题，挂到「本轮改过的句子」上 —— 未点名的句子与原稿逐字相同，
     新问题只可能在改过的句子里。给了 `original` 时，原稿里就有的问题（逐句相同的句子、
     原稿整稿级问题）不是撰写者造成的，不计。"""
@@ -154,11 +159,16 @@ def _issues(draft: str, catalog: FactCatalog, original: str | None = None) -> li
     for k, sent in enumerate(sents, 1):
         if sent.text in old_texts:
             continue
-        why = _sentence_problems(sent.text, catalog)
-        if why:
-            out.append(Verdict("代码", f"S{k} 校验", "致命", "；".join(why),
+        hard, soft = _sentence_problems(sent.text, catalog)
+        if hard:
+            out.append(Verdict("代码", f"S{k} 校验", "致命", "；".join(hard),
+                               suggest="占位符只写事实目录里有的 [[字段@期间]]；"
+                                       "引述须是资料里确有的原文",
+                               sentences=(k,), origin="code"))
+        if soft:
+            out.append(Verdict("代码", f"S{k} 数字核对", MR.FACT_LEVEL, "；".join(soft),
                                suggest="数字一律写占位符 [[字段@期间]]（清单内的字段），"
-                                       "或删去这个数字；引述须是资料里确有的原文",
+                                       "或删去这个数字",
                                sentences=(k,), origin="code"))
     rest = [w for w in whole if w not in old_whole]
     if not out and rest and changed:

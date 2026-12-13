@@ -39,7 +39,7 @@ FORMAT = "补丁格式"
 OUT_OF_SCOPE = PATCH_VOID = "补丁未生效"
 # 代码事实（2026-12-13 C 类）：代码核出、但不由代码判的问题。循环把每句一条事实转成审核者
 # 必须表态的条目 `[数字] S{k}`；「事实」本身不计致命、不进审核结论。
-FACT, FACT_KIND = "事实", "数字"
+FACT, FACT_KIND = MR.FACT_LEVEL, "数字"
 _OUT_OF_SCOPE_ENDS = ("未被点名", "本轮未获新增许可")
 
 

@@ -218,11 +218,11 @@ class TestCodeIssues:
     def _bad(self):
         return _draft().replace("铜箔高位", "铜箔涨价 ⟨37.5%⟩", 1)
 
-    def test_理由里的数字在简报和因子原文里找不到_代码致命(self):
+    def test_理由里的数字在简报和因子原文里找不到_代码事实_审核者判致命退回(self):
         f = _Filler(self._bad(), "改 S4: " + _row(4))
-        a, res, rounds = _run(f, Judge())
+        a, res, rounds = _run(f, Judge({"数字": "致命"}, sentences={"数字": (4,)}))
         (v,) = rounds[0].code
-        assert (v.kind, v.level, v.origin) == ("代码", "致命", "code")
+        assert (v.kind, v.level, v.origin) == ("代码", "事实", "code")
         assert v.sentences == (4,) and "37.5" in v.why and v.subject.endswith("数字核对")
         assert res.rounds == 2 and "37.5" in f.prompts[1]
 
@@ -633,3 +633,47 @@ def test_基期行依据栏的标签照核_终审I1():
     out = AR.code_issues("基期: 稼动率 | 78% | 年报披露稼动率 ⟨80%⟩", hay="年报：稼动率78%")
     assert [v.subject for v in out] == ["S1 数字核对"] and "80" in out[0].why
     assert AR.code_issues("基期: 稼动率 | 78% | 年报披露稼动率 ⟨78%⟩", hay="年报：稼动率78%") == []
+
+
+# ── 2026-12-13 审核分工重整 C 类：数字核对改为事实；出处、合成失败仍致命 ──────────
+
+def _adbe_l() -> FactLedger:
+    led = FactLedger()
+    for k, v in (("gross_profit", "212.18"), ("operating_profit", "87.06"),
+                 ("selling_expense", "64.88"), ("admin_expense", "15.73"), ("revenue", "237.69")):
+        led.put(Fact(key=k, value=D(v), unit="x", period="2025FY", as_of=date(2026, 3, 1),
+                     source_id="t", method=Method.REPORTED))
+    return led
+
+
+_STEADY = ("假设: 稳态毛利率 | 稳态 | 85.0% | 87.0% | 89.0% | 理由：当前毛利率较高\n"
+           "假设: 稳态研发费用率 | 稳态 | 19.5% | 18.0% | 16.8% | 理由：延续第 5 年\n"
+           "假设: 稳态销售及管理费用率 | 稳态 | 35.0% | 33.0% | 31.8% | 理由：使稳态营业利润率中性约 36%"
+           "（算式：87.0 - 18.0 - 33.0），不高于当前水平")
+
+
+def test_理由数字找不到改为事实_1213():
+    out = AR.code_issues("基期: 稼动率 | 78% | 年报披露稼动率 ⟨80%⟩", hay="年报：稼动率78%")
+    assert [(v.subject, v.level, v.sentences) for v in out] == [("S1 数字核对", "事实", (1,))]
+
+
+def test_合成失败仍致命_1213():
+    from types import SimpleNamespace
+    out = AR.code_issues("基期: 稼动率 | 78% | 年报", hay="年报：稼动率78%",
+                         facts=SimpleNamespace(blocking=["缺第 2 年"]))
+    assert [(v.subject, v.level) for v in out] == [("合成失败", "致命")]
+
+
+def test_assume_placeholder_formula_recomputes():   # ADBE-1210 S74
+    s = ("假设: 研发费用率 | 第1年 | 19.0% | 18.5% | 18.0% | 理由：缺口为 18.73（算式：([[gross_profit@2025FY]] − "
+         "[[operating_profit@2025FY]] − [[selling_expense@2025FY]] − [[admin_expense@2025FY]]) ÷ "
+         "[[revenue@2025FY]] × 100）。")
+    out = AR.code_issues(s, hay="", ledger=_adbe_l(), as_of=AS_OF)
+    assert not [v for v in out if v.level in ("致命", "事实")], [v.why for v in out]
+
+
+def test_assume_own_value_operand_annotated():      # ADBE-1210 S101
+    vs = AR.code_issues(_STEADY, hay="", ledger=_adbe_l(), as_of=AS_OF)
+    assert any(v.level == "事实" and "87.0 等于本稿 稳态毛利率 中性档" in v.why for v in vs), \
+        [v.why for v in vs]
+    assert any("18.0 等于本稿 稳态研发费用率 中性档" in v.why for v in vs)

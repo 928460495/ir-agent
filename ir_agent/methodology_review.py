@@ -36,6 +36,8 @@ from ir_agent import sentences as S
 LEVELS = ("通过", "提醒", "致命", "待采集")
 # 补问后仍没认出的条目（2026-12-13 D4）：不算通过，不触发下一轮，列入门清单交人。审核者不能选这一级。
 UNANSWERED_LEVEL = "未作答"
+# 代码事实（2026-12-13 C 类）：代码核出、交审核者表态的问题，不计致命（见 review_loop.FACT）
+FACT_LEVEL = "事实"
 KINDS = ("模式", "因子", "正交", "公式", "常量", "账本", "覆盖", "覆盖·披露")
 # 提示词附了交易所行业披露指引段时才列（spec 2026-12-05 6.2）
 DISCLOSURE_ITEM = ("覆盖·披露", "因子是否优先使用了上面列明的经营数据；用了别的指标代替的，替代指标能否采到")
@@ -581,6 +583,14 @@ def _feedback(n: int, res: ReviewResult) -> str:
 _REF_ANY = re.compile(r"\[\[[^\]]*\]\]")
 
 
+def strip_bad_refs(text: str) -> str:
+    """去掉写坏的 `[[…]]`（期间缺失之类），合法占位符原样保留：numcheck 自己豁免占位符里的
+    期间，算式里的占位符还要按账本值重算（2026-12-13 C 类「占位符算式」）。"""
+    from ir_agent.citation import REF_RE
+
+    return _REF_ANY.sub(lambda m: m.group(0) if REF_RE.fullmatch(m.group(0)) else "", text)
+
+
 def _checked_fields(line: str) -> str:
     """一行里要核数字的那部分文本（spec 5.6：「`常量:` 行的数值，以及 `因子:` 数据线索里的数字」）。
 
@@ -604,24 +614,33 @@ def code_issues(draft: str, hay: str, *, ledger=None, as_of=None) -> list[Verdic
     """`常量:`、`因子:` 行里的数字，对照年报全文 + 语料文档原文 + 本行占位符的账本值（spec 5.6、5.6a；
     账本值见 spec 2026-12-07-methodology-ledger-constants：渲染值与原值都认）。
 
-    字段范围见 `_checked_fields`；公式里的 100、期数等不核。占位符 `[[key@期间]]` 先剥掉，
-    期间标签不当数字。每行最多一条，标题带句号，保证同轮唯一。没有数字的行不产生结论。"""
+    字段范围见 `_checked_fields`；公式里的 100、期数等不核。合法占位符保留（期间不当数字，算式里的
+    按账本值重算），写坏的剥掉。每行最多一条，标题带句号，保证同轮唯一。没有数字的行不产生结论。
+
+    级别（2026-12-13 C 类）：**`常量:` 行挂了账本占位符、数值栏与账本不符**仍是致命 —— 这个数
+    直接进公式（A 类）；其余（数据线索、不挂占位符的常量）是交审核者表态的事实。"""
+    from ir_agent import methodology as M
     from ir_agent import numcheck
+    from ir_agent.citation import REF_RE
     from ir_agent.qual_review import ledger_values
 
     out: list[Verdict] = []
     sources = [hay] if hay else []
     for k, sent in enumerate(S.split(draft), 1):
         fields = _checked_fields(sent.text)
-        text = _REF_ANY.sub("", fields)
+        text = strip_bad_refs(fields)
         if not text.strip():
             continue
         # 常量数值、数据线索本身就是数据位：格式即声明，照旧全核（数字声明制 Task 3 裁决）
-        issues = numcheck.check(text, sources + ledger_values(fields, ledger, as_of),
-                                sentence_id=k, strict=True)
+        srcs = sources + ledger_values(fields, ledger, as_of)
+        issues = numcheck.check(text, srcs, sentence_id=k, strict=True,
+                                refs=numcheck.ref_values(fields, ledger, as_of))
         if issues:
+            cm = M._CONST.search(sent.text)
+            fatal = (cm is not None and REF_RE.search(fields) is not None
+                     and bool(numcheck.check(M._fields(cm.group(1))[1], srcs, strict=True)))
             out.append(Verdict(
-                "代码", f"S{k} 数字核对", "致命",
+                "代码", f"S{k} 数字核对", "致命" if fatal else FACT_LEVEL,
                 "；".join(f"{i.kind}：{i.detail}" for i in issues)
                 + "（对照年报全文、语料与本行占位符的账本值）",
                 suggest="数字照抄年报或语料里的原数；取自账本的，数值照抄账本值、出处栏挂占位符"

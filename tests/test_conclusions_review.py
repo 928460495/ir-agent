@@ -33,6 +33,11 @@ GOOD = "结论: capacity | 名义产能约120万吨 | 依据 1"
 MARK = "【待人工裁决：争议记录_因子联网结论.md#"
 
 
+def _num_fatal():
+    """审核者对代码事实 `[数字] S2` 判致命（2026-12-13 C 类：数字核对是事实，致命由审核者下）。"""
+    return Judge({"数字": "致命"}, sentences={"数字": (2,)})
+
+
 class Writer:
     """脚本化撰写者：第 n 次调用给第 n 份回答（用完沿用最后一份）。"""
 
@@ -66,15 +71,14 @@ def _web(writer, judge, **k):
                        None, judge=judge, **k)
 
 
-def test_结论数字在引用文章里找不到_代码致命_不再只是标记(fetched):
+def test_结论数字在引用文章里找不到_代码事实_审核者判致命退回(fetched):
     writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + GOOD)
-    judge = Judge()                                   # 审核者全判通过：致命只能来自代码
-    fd = _web(writer, judge)
+    fd = _web(writer, _num_fatal())
     first = fd.loop.rounds[0]
-    fatal = [v for v in first.code if v.level == "致命"]
-    assert fatal and fatal[0].origin == "code" and fatal[0].kind == "代码"
-    assert "35" in fatal[0].why and fatal[0].sentences == (2,)
-    assert len(writer.prompts) == 2, "代码致命必须退回撰写者，而不是只在结论上标 ⚠"
+    facts = [v for v in first.code if v.level == "事实"]
+    assert facts and facts[0].origin == "code" and facts[0].kind == "代码"
+    assert "35" in facts[0].why and facts[0].sentences == (2,)
+    assert len(writer.prompts) == 2, "审核者对事实判致命必须退回撰写者，而不是只在结论上标 ⚠"
     assert fd.status == "外部来源" and not fd.disputes
     assert [c.claim for c in fd.findings] == ["名义产能约120万吨"]
     assert not fd.findings[0].missing_numbers()
@@ -114,7 +118,7 @@ def test_第二轮未获新增许可时增末尾被拒(fetched):
 def test_三轮仍致命_结论保留并带标记_写争议记录(fetched, tmp_path):
     from ir_agent import full
     writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)       # 撰写者始终不改
-    fd = _web(writer, Judge())
+    fd = _web(writer, _num_fatal())
     assert fd.status == "外部来源", "争议结论保留，不停下"
     assert fd.disputes and fd.loop.escalated
     claim = fd.findings[0].claim
@@ -177,7 +181,7 @@ def test_没有传审核者时用撰写者的client审核_不存在不审核的�
 
 def test_结论带标记时汇总提示不得作为依据(fetched):
     writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)
-    fd = _web(writer, Judge())
+    fd = _web(writer, _num_fatal())
     assert "尚未定论，不得作为依据" in G.summary({"capacity": fd})
 
 
@@ -194,7 +198,7 @@ def test_结论引的文章晚于研究时点_作废是代码致命_撰写者改
 
 def test_带标记的结论落盘往返_标记保留_标记里的数字不进核对(fetched):
     writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)
-    fd = _web(writer, Judge())
+    fd = _web(writer, _num_fatal())
     back, _ = G.from_json(json.loads(json.dumps(G.to_json({"capacity": fd}))),
                           [Decomposition(target="r", op=Op.MULTIPLY, factors=[_factor()])])
     c = back["capacity"].findings[0]
@@ -277,14 +281,15 @@ def test_规则保留分级参照里的行业五力一句():
 
 def test_混合升级结果_已解决的不再致命_争议的仍致命并记录(fetched, monkeypatch):
     from ir_agent import escalation as E
-    d = E.Dispute("代码", "capacity·结论1 数字核对", (2,), [], "", "", "capacity结论1数字核对")
+    d = E.Dispute("数字", "S2", (2,), [], "", "", "数字S2")
     rec = {"[转述] capacity·结论1": {"final": E.FINAL_RESOLVED},
-           "[代码] capacity·结论1 数字核对": {"final": E.FINAL_FATAL}}
+           "[数字] S2": {"final": E.FINAL_FATAL}}
     _fake_escalate(monkeypatch, [d], rec)
     w = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)
-    fd = _web(w, Judge({("转述", "capacity·结论1"): "致命"}, sentences={"转述": (2,)}))
+    fd = _web(w, Judge({("转述", "capacity·结论1"): "致命", "数字": "致命"},
+                       sentences={"转述": (2,), "数字": (2,)}))
     assert fd.disputes and fd.loop.escalated
-    assert [v.subject for v in fd.review.fatal()] == ["capacity·结论1 数字核对"]
+    assert [v.subject for v in fd.review.fatal()] == ["S2"]
     assert "转述" not in [v.kind for v in fd.review.fatal()]
 
 
@@ -322,9 +327,9 @@ class TestFix7致命带句号:
     def test_结论内含句号且数字找不到_补丁而非整稿重写(self, fetched):
         w = Writer(f"{ART1}\n结论: capacity | 名义产能约120万吨。同比增长⟨35%⟩ | 依据 1\n",
                    "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1\n删 S3")
-        fd = _web(w, Judge())
-        fatal = [v for v in fd.loop.rounds[0].code if v.level == "致命"]
-        assert fatal and fatal[0].sentences == (2, 3)
+        fd = _web(w, Judge({"数字": "致命"}, sentences={("数字", "S2"): (2,), ("数字", "S3"): (3,)}))
+        facts = [v for v in fd.loop.rounds[0].code if v.level == "事实"]
+        assert facts and facts[0].sentences == (2, 3)
         assert "上一稿整体读不出来" not in w.prompts[1] and "当前稿（已编句号）" in w.prompts[1]
         assert not fd.disputes
 
@@ -358,7 +363,7 @@ def _gate2(tmp_path, factor_data):
 
 
 def test_待核清单列出因子争议与记录路径(fetched, tmp_path):
-    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), Judge())
+    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), _num_fatal())
     d = fd.disputes[0]
     rv = _gate2(tmp_path, {"capacity": fd})
     assert "## 待人工裁决" in rv
@@ -478,7 +483,7 @@ def test_因子联网结论争议记录页脚_与门二拒签消息同一做法(
 
     from ir_agent import full
     writer = Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD)
-    fd = _web(writer, Judge())
+    fd = _web(writer, _num_fatal())
     full._write_factor_records(tmp_path, {"capacity": fd})
     rec = (tmp_path / "争议记录_因子联网结论.md").read_text(encoding="utf-8")
     howto = "改写或删掉 factors.json 里该结论末尾的标记，即视为已裁决"
@@ -553,7 +558,7 @@ def test_因子争议后重跑brief_不被state里的因子标记挡住(fetched,
     import datetime
 
     from ir_agent import full
-    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), Judge())
+    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), _num_fatal())
     _disputed_factor_state(tmp_path, fd)
 
     def signed(*a, **k):
@@ -585,7 +590,7 @@ def test_assume的判断项材料按人裁决后的factors_json重渲染因子�
 
     from ir_agent import full
     from ir_agent.stance import StanceResult
-    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), Judge())
+    fd = _web(Writer(f"{ART1}\n{BAD}\n", "改 S2: " + BAD), _num_fatal())
     _disputed_factor_state(tmp_path, fd)
     raw = G.to_json({"capacity": fd})
     for c in raw["factors"]["capacity"]["conclusions"]:        # 人在门② 改写结论、删掉标记
@@ -636,3 +641,22 @@ def test_number_marks仍覆盖全部数字(fetched):
     got = C.read(f"{ART1}\n{BAD}\n", AS_OF)
     assert [(m.number, bool(m.found_in)) for m in got.items[0].marks] == [
         ("120", True), ("35", False)]
+
+
+# ── 2026-12-13 审核分工重整 C 类：数字核对改为交审核者表态的事实 ─────────────────
+
+def test_联网结论数字核对改为事实_1213(fetched):
+    raw = f"{ART1}\n{BAD}\n"
+    got = C.read(raw, AS_OF)
+    out = CR.code_issues(raw, got)
+    assert [(v.subject, v.level, v.sentences) for v in out] == [
+        ("capacity·结论1 数字核对", "事实", (2,))]
+
+
+def test_联网结论出处作废仍致命_1213(fetched):
+    raw = f"文章: 1 | {A1} | 国家统计局 | 2026-12-01\n{GOOD}\n"
+    got = C.read(raw, AS_OF)
+    out = CR.code_issues(raw, got)
+    assert any(v.level == "致命" and ("结论作废" in v.subject or "出处作废" in v.subject)
+               for v in out)
+    assert all(v.level == "致命" for v in out if "作废" in v.subject)

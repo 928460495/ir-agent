@@ -380,9 +380,6 @@ def rounds_markdown(rounds: list, *, title: str = "判断项审核",
     return "\n".join(lines)
 
 
-_REF_ANY = re.compile(r"\[\[[^\]]*\]\]")
-
-
 def _checked_text(text: str) -> tuple[str, str] | None:
     """一句里要核数字的部分与「本行自己的取值」（spec 5.6：理由与依据栏；本行三档取值与年份
     标签不核 —— 理由里复述本行的取值（「中性取 20%」）也不算找不到）。
@@ -445,8 +442,9 @@ def _provenance_issues(k: int, text: str, a) -> list[Verdict]:
 def _checked_sentences(draft: str):
     """逐句给出 `(句号, 句子, 要核数字的文本, 本行取值, 是否格式行)`。
 
-    同一行里「句号之后」的续句也是理由，整句核；占位符先剥掉。`code_issues` 与
-    `number_facts` 共用，保证两边句号、范围一致。"""
+    同一行里「句号之后」的续句也是理由，整句核；写坏的占位符剥掉，合法占位符保留（numcheck 豁免
+    其中的期间，算式里的按账本值重算，2026-12-13 C 类）。`code_issues` 与 `number_facts` 共用，
+    保证两边句号、范围一致。"""
     in_row = False
     own = ""
     for k, sent in enumerate(S.split(draft), 1):
@@ -457,7 +455,7 @@ def _checked_sentences(draft: str):
         else:
             text = sent.text if in_row else ""
         in_row = "\n" not in sent.sep and (in_row or is_row)
-        yield k, sent, _REF_ANY.sub("", text), own, is_row
+        yield k, sent, MR.strip_bad_refs(text), own, is_row
 
 
 def number_facts(draft: str) -> list[str]:
@@ -474,14 +472,45 @@ def number_facts(draft: str) -> list[str]:
     return out
 
 
+_TIERS = ("悲观", "中性", "乐观")
+_OPERAND = re.compile(r"操作数 (\S+) 在")
+
+
+def _own_values(draft: str) -> list[tuple[str, str, str]]:
+    """本稿各 `假设:` 行的三档取值 →（取值原文，因子名，档位），按行序。"""
+    from ir_agent import assume
+
+    out = []
+    for line in draft.splitlines():
+        if (m := assume._LINE.search(line)):
+            parts = assume._cells(m.group(1))
+            out += [(cell, parts[0], tier) for tier, cell in zip(_TIERS, parts[2:5])]
+    return out
+
+
+def _own_note(issue, owns) -> str:
+    """找不到的数等于本稿某行取值时，事实末尾注明（spec 2026-12-13「本稿自己的数」）。"""
+    from ir_agent import numcheck
+
+    n = issue.text if issue.kind == "数字找不到" else (
+        (m.group(1) if (m := _OPERAND.search(issue.detail)) else "")
+        if issue.kind == "算式操作数找不到" else "")
+    hit = next(((f, t) for cell, f, t in owns
+                if n and numcheck.has_number(numcheck.page_form(cell), n)), None)
+    return f"；{n} 等于本稿 {hit[0]} {hit[1]}档" if hit else ""
+
+
 def code_issues(draft: str, *, hay: str, catalog: str = "", history: str = "",
-                facts=None, view=None, extra: tuple = ()) -> list[Verdict]:
-    """代码核出的致命项（统一循环，spec 5.6、5.6a）。
+                facts=None, view=None, extra: tuple = (), ledger=None,
+                as_of=None) -> list[Verdict]:
+    """代码核对（统一循环，spec 5.6、5.6a）。
 
     1. 理由栏、依据栏里的数字与算式，对照 `hay`（简报全文 + 因子采集到的原文片段与结论）、
        `catalog`（事实目录渲染）、`history`（「历史参考」段）、`extra`（代码自己给填写者的
        数字：首年锚定提示、年份口径、账本基期值、辩论② 平衡点）与本行自己的三档取值核对；
-       每句最多一条，标题带句号，同轮唯一。占位符先剥掉，期间标签不当数字。
+       每句最多一条，标题带句号，同轮唯一。合法占位符保留，算式里的按 `ledger`、`as_of` 的
+       账本值重算；期间标签不当数字。找不到的数是**事实**（2026-12-13 C 类），交审核者表态；
+       等于本稿某行取值的，事实末尾写「；87.0 等于本稿 稳态毛利率 中性档」。
     2. 出处不存在、出处晚于研究时点（`view` 上的 `basis_unverified`）：`S{k} 出处`。
     3. `facts.blocking` 非空：合成失败（算不下去）。**不再是审核通过之后的停止出口**，
        而是和别的致命项一样计一轮、退回补丁、三轮后升级。允许补丁新增行（缺年份、缺基期）。"""
@@ -489,16 +518,18 @@ def code_issues(draft: str, *, hay: str, catalog: str = "", history: str = "",
 
     out: list[Verdict] = []
     sources = [x for x in (hay, catalog, history, *extra) if x]
+    owns = _own_values(draft)
     for k, sent, text, own, is_row in _checked_sentences(draft):
         if view is not None and is_row:
             out += _provenance_issues(k, sent.text, view)
         if not text.strip():
             continue
-        issues = numcheck.check(text, sources + ([own] if own else []), sentence_id=k)
+        issues = numcheck.check(text, sources + ([own] if own else []), sentence_id=k,
+                                refs=numcheck.ref_values(text, ledger, as_of))
         if issues:
             out.append(Verdict(
-                "代码", f"S{k} 数字核对", "致命",
-                "；".join(f"{i.kind}：{i.detail}" for i in issues)
+                "代码", f"S{k} 数字核对", MR.FACT_LEVEL,
+                "；".join(f"{i.kind}：{i.detail}{_own_note(i, owns)}" for i in issues)
                 + "（对照简报全文、因子原文、事实目录与历史参考）",
                 suggest="数字照抄简报、因子原文或事实目录里的原数，或换成账本占位符 [[key@期间]]，"
                         "或删去这个数字",
@@ -597,7 +628,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         checklist=lambda a: checklist(a, balances),
         code_issues=lambda draft, a: code_issues(draft, hay=hay, catalog=catalog,
                                                  history=history, facts=a.facts, view=a,
-                                                 extra=tuple(extra)),
+                                                 extra=tuple(extra), ledger=ledger, as_of=as_of),
         rules=RULES, kinds=KINDS, materials=materials, catalog=catalog, hay=hay)
     try:
         loop = RL.run(filler, judge, stage, max_rounds=max_rounds, judge2=judge2,

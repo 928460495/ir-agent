@@ -214,12 +214,13 @@ class TestRounds:
             _run(_Proposer("胡言乱语"), Judge())
         assert len(e.value.rounds) == 3 and e.value.last == "胡言乱语"
 
-    def test_常量行数字在年报里找不到_成为代码致命(self):
+    def test_常量行数字在年报里找不到_成为代码事实_审核者判致命退回(self):
         p = _Proposer(CHANGE, "改 S6: 常量: 上期稼动率 | 80% | 年报「产能利用率约80%」")
-        _, res, rounds, _ = _run(p, Judge(), sections="年报：产能利用率约80%。")
+        _, res, rounds, _ = _run(p, Judge({"数字": "致命"}, sentences={"数字": (6,)}),
+                                 sections="年报：产能利用率约80%。")
         c = rounds[0].code
         assert [(v.kind, v.level, v.origin, v.subject, v.sentences) for v in c] == [
-            ("代码", "致命", "code", "S6 数字核对", (6,))]
+            ("代码", "事实", "code", "S6 数字核对", (6,))]
         assert "数字找不到" in c[0].why and "78" in c[0].why
         assert res.rounds == 2 and not res.fatal()
         assert rounds[0].review is not None, "能读数的稿子照常送审核者，代码致命并入本轮"
@@ -724,3 +725,29 @@ def test_flagged_排序_带事实的通过排最后():
     vs = [R.Verdict("数字", "S2", "通过", "", fact="x"), R.Verdict("因子", "甲", "提醒", "y"),
           R.Verdict("因子", "乙", R.UNANSWERED_LEVEL, "z"), R.Verdict("因子", "丙", "通过", "")]
     assert [v.subject for v in R.ReviewResult(verdicts=vs).flagged()] == ["乙", "甲", "S2"]
+
+
+# ── 2026-12-13 审核分工重整 C 类：数字核对改为事实；常量挂账本占位符且数值不符仍致命 ──
+
+class TestFacts1213:
+    def test_因子数据线索找不到_改为事实(self):
+        out = R.code_issues("因子: 份额 | 市占率变化 | 变化率 | 年报称 9999 点 | 市占率", "年报")
+        assert [(v.subject, v.level, v.sentences) for v in out] == [("S1 数字核对", "事实", (1,))]
+        assert "9999" in out[0].why
+
+    def test_常量不挂占位符_数字找不到_改为事实(self):
+        out = R.code_issues("常量: 上期稼动率 | 77% | 年报", "年报：产能利用率约78%。")
+        assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "事实")]
+
+    def test_methodology_const_mismatch_ledger_still_fatal(self):
+        out = R.code_issues("常量: 内销毛利率 | 36.1% | [[seg_gm.geo.内销_主营业务@2025FY]]", "",
+                            ledger=TestLedgerConstants._led(), as_of=AS_OF)
+        assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "致命")]
+
+    def test_数据线索里的占位符算式能重算(self):
+        led = FactLedger()
+        for k, v in (("a", "0.3452"), ("b", "0.2454")):
+            led.put(Fact(key=k, value=D(v), unit="ratio", period="2025FY", as_of=date(2026, 4, 30),
+                         source_id="t", method=Method.REPORTED))
+        line = "因子: 差 | 内外销毛利差 | pp | 差为 9.98（算式：([[a@2025FY]] − [[b@2025FY]]) × 100） | 毛利"
+        assert R.code_issues(line, "", ledger=led, as_of=AS_OF) == []

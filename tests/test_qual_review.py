@@ -164,15 +164,17 @@ class TestRun:
         assert len(j.prompts) == 2 and len(w.prompts) == 1 and res.rounds == 1
         assert "上一次回答不完整" in j.prompts[1] and len(rounds) == 1
 
-    def test_代码致命并入_带出处_数字写错被退回(self):
-        """R3 端到端：只挂占位符的句子写了声明的数字 → 代码致命，来源 code，带句号退回。"""
+    def test_代码事实并入_审核者判致命_数字写错被退回(self):
+        """R3 端到端：只挂占位符的句子写了声明的数字 → 代码事实（2026-12-13 C 类），审核者对
+        `[数字] S1` 判致命，带句号退回。"""
         w = _Writer("项: 增长 ⟨15%⟩ [[g@2025FY]]", "改 S1: 项: 增长 [[g@2025FY]]")
-        view, res, rounds, _ = _run(w, Judge(), ledger=_ledger())
+        view, res, rounds, _ = _run(w, Judge({"数字": "致命"}, sentences={"数字": (1,)}),
+                                    ledger=_ledger())
         assert res.rounds == 2 and view.lines == ["项: 增长 [[g@2025FY]]"]
         first = rounds[0].code
         assert [(v.kind, v.level, v.origin, v.subject) for v in first] == [
-            ("代码", "致命", "code", "S1 数字核对")]
-        assert "S1" in w.prompts[1] and "数字核对" in w.prompts[1]
+            ("代码", "事实", "code", "S1 数字核对")]
+        assert "[数字] S1：致命" in w.prompts[1] and "代码事实：数字找不到" in w.prompts[1]
 
 
 def test_指纹不计空白_语料库指纹按文档集合():
@@ -268,7 +270,7 @@ def test_只挂占位符的句子里写字面数字_视为找不到():    # R3
     out = _issues("护城河: 增长达到 ⟨15%⟩ | [[g@2025FY]]")
     assert len(out) == 1
     v = out[0]
-    assert (v.kind, v.level, v.origin, v.subject) == ("代码", "致命", "code", "S1 数字核对")
+    assert (v.kind, v.level, v.origin, v.subject) == ("代码", "事实", "code", "S1 数字核对")
     assert "15" in v.why and v.sentences == (1,) and v.suggest
 
 
@@ -276,12 +278,12 @@ def test_只挂占位符的句子_没有字面数字_通过():
     assert _issues("护城河: 增长较快 | [[g@2025FY]]") == []
 
 
-def test_外部出处找得到的数字通过_找不到的成为代码致命():
+def test_外部出处找得到的数字通过_找不到的成为代码事实():
     ok = "「产能增长 12.5%」——东莞证券《玻纤行业深度报告》"
     assert _issues(ok) == []
     bad = "「产能增长 13.5%」——东莞证券《玻纤行业深度报告》"
     out = _issues(bad)
-    assert [(v.subject, v.level, v.origin) for v in out] == [("S1 数字核对", "致命", "code")]
+    assert [(v.subject, v.level, v.origin) for v in out] == [("S1 数字核对", "事实", "code")]
     assert "13.5" in out[0].why
 
 
@@ -396,7 +398,7 @@ def test_格力误判三例不再致命():
         assert f in facts, (f, facts)
 
 
-def test_声明数字找不到仍致命():
+def test_声明数字找不到_成为事实():
     from ir_agent.sources.external import Corpus, Document, Tier
     doc = Document(doc_id="ow_0e344a608a8b", url="https://x.com/a", title="空调行业竞争格局",
                    publisher="电器杂志", tier=Tier.MEDIA, published=date(2026, 5, 4),
@@ -404,14 +406,14 @@ def test_声明数字找不到仍致命():
     c = Corpus(as_of=AS_OF)
     c.docs.append(doc)
     out = _issues("毛利率 ⟨8.4%⟩，「市占率保持行业第一」〔D:0e344a〕", corpus=c)
-    assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "致命")]
+    assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "事实")]
     assert "8.4" in out[0].why
     assert _issues("毛利率 ⟨7.9%⟩，「市占率保持行业第一」〔D:0e344a〕", corpus=c) == []
 
 
-def test_只挂占位符句里的标签数字致命_提示改写():
+def test_只挂占位符句里的标签数字成为事实_提示改写():
     out = _issues("增长 ⟨15%⟩ [[g@2025FY]]")
-    assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "致命")]
+    assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "事实")]
     assert "声明的数字要有出处，或改用占位符" in out[0].why
 
 
@@ -454,3 +456,16 @@ def test_算式写账本占位符_按账本值重算_不判致命():
 def test_算式写账本占位符_结果写错_仍判致命():
     out = _issues(ADBE_S24.replace("47.3%", "57.3%"), ledger=_adbe_ledger(), as_of=date(2026, 12, 9))
     assert [v.subject for v in out] == ["S1 数字核对"] and "算式不等" in out[0].why
+
+
+# ── 2026-12-13 审核分工重整 C 类：数字核对改为交审核者表态的事实 ─────────────────
+
+def test_数字核对改为事实_1213():
+    out = _issues("「产能增长 13.5%」——东莞证券《玻纤行业深度报告》")
+    assert [(v.subject, v.level, v.sentences) for v in out] == [("S1 数字核对", "事实", (1,))]
+    assert "13.5" in out[0].why
+
+
+def test_出处不存在仍致命_1213():
+    out = _issues("「某个不存在的说法 13.5%」——东莞证券《玻纤行业深度研究报告》")
+    assert [(v.subject, v.level) for v in out] == [("S1 出处", "致命")]

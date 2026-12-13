@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 
+from ir_agent import methodology_review as MR
 from ir_agent import numcheck
 from ir_agent import review_loop as RL
 from ir_agent import review_prompts as RP
@@ -133,7 +134,7 @@ def checklist(searched) -> list[tuple[str, str]]:
 # ---------- 代码致命项 ----------
 
 def code_issues(raw: str, searched) -> list[Verdict]:
-    """每条结论里找不到的数字、核不上的算式；被作废的结论行。
+    """每条结论里找不到的数字、核不上的算式（事实）；出处作废、被作废的结论行（致命）。
 
     数字的来源 = 该结论引用的、已打开的文章正文。**一篇都没打开**时来源为空：数字无从核对，
     同样算找不到（让撰写者换一篇打得开的文章、或去掉数字），不放过。"""
@@ -155,7 +156,9 @@ def code_issues(raw: str, searched) -> list[Verdict]:
         why = "；".join(f"{i.kind}：{i.detail}" for i in issues)
         if not sources:
             why += "（引用的文章代码都没能打开，数字无从核对）"
-        out.append(Verdict("代码", f"{name} 数字核对", "致命", why,
+        # 数字核对是事实（2026-12-13 C 类），交审核者表态；定位不到句子的没法出 `[数字] S{k}`
+        # 条目，仍按致命处理（否则无人表态）
+        out.append(Verdict("代码", f"{name} 数字核对", MR.FACT_LEVEL if sents else "致命", why,
                            suggest="数字照抄所引文章里的原数，或去掉这个数字，或改引一篇代码打得开、"
                                    "且确实写了这个数字的文章；算式的操作数也要照抄",
                            sentences=sents, origin="code"))

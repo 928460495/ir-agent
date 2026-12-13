@@ -154,13 +154,15 @@ def test_删除守卫接在循环里_按本轮点名句数():
     assert check(DRAFT, DRAFT.replace("风险可控。\n", ""), {3}) == []
 
 
-def test_裸数字_代码致命():
-    """回写路径保留裸数字审计（`analyst._violations`）：补丁里写出字面数字 → 带句号的代码致命，退回重写。"""
+def test_裸数字_代码事实_审核者判致命退回():
+    """回写路径保留裸数字审计（`analyst._violations`）：补丁里写出字面数字 → 带句号的代码事实
+    （2026-12-13 C 类），审核者对 `[数字] S3` 判致命，退回重写。"""
     bad = "改 S3: 净利润降幅大于营收降幅，净利润同比 -4.50%。"
     w = Script(bad, "改 S3: " + FIXED_S3)
-    out, disputes, rounds, notes = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge())
+    out, disputes, rounds, notes = revise_in_loop(
+        catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge({"数字": "致命"}, sentences={"数字": (3,)}))
     first = rounds[0].code
-    assert first and first[0].origin == "code" and first[0].level == "致命"
+    assert first and first[0].origin == "code" and first[0].level == "事实"
     assert first[0].sentences == (3,) and "4.50%" not in out
     assert len(rounds) == 2 and out.count("净利润降幅大于营收降幅") == 1 and disputes == []
     assert "S3" in w.prompts[1]
@@ -395,3 +397,25 @@ def test_研报正文争议记录页脚_直接改report不需重跑(tmp_path):
     rec = (tmp_path / "争议记录_研报正文.md").read_text(encoding="utf-8")
     assert "report.md" in rec and "无需重跑" in rec
     assert "--analyse" not in rec
+
+
+# ── 2026-12-13 审核分工重整 C 类：裸数字、重复单位改为事实；伪造占位符、出处仍致命 ──
+
+def test_裸数字改为事实_1213():
+    from ir_agent import revision
+    out = revision._issues("营收同比增长 15%。\n", catalog())
+    assert [(v.subject, v.level, v.sentences) for v in out] == [("S1 数字核对", "事实", (1,))]
+    assert "15" in out[0].why
+
+
+def test_伪造占位符仍致命_1213():
+    from ir_agent import revision
+    out = revision._issues("营收同比 [[nosuch.key@2025FY]]。\n", catalog())
+    assert [(v.subject, v.level) for v in out] == [("S1 校验", "致命")]
+    assert "伪造" in out[0].why
+
+
+def test_同句既有伪造又有裸数字_各出一条_1213():
+    from ir_agent import revision
+    out = revision._issues("营收同比 [[nosuch.key@2025FY]]，增长 15%。\n", catalog())
+    assert sorted((v.subject, v.level) for v in out) == [("S1 数字核对", "事实"), ("S1 校验", "致命")]

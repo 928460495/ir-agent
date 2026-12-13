@@ -236,7 +236,10 @@ def ledger_values(sentence: str, ledger, as_of) -> list[str]:
 def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of,
                     sections: dict[str, str] | None = None,
                     annual_tag: str = "年报") -> list[Verdict]:
-    """逐句的代码致命项（spec 5.6、R3）：出处解析的问题 + 数字核对。
+    """逐句的代码核对（spec 5.6、R3）：出处解析的问题（致命）+ 数字核对（事实）。
+
+    数字核对找不到的数是**事实**（2026-12-13 审核分工重整 C 类）：交审核者在 `[数字] S{k}`
+    条目里表态；出处不存在、晚于研究时点仍是代码致命（B 类）。
 
     数字的来源 = 本句所引出处的原文 + 本句占位符的渲染值；**本句没有外部出处时来源为空**
     （只挂占位符的句子里写字面数字，视为找不到）。每句每类最多一条，标题带句号，保证同轮
@@ -273,7 +276,7 @@ def code_issues_for(draft: str, *, corpus, annual: str, ledger, as_of,
                 hint = "（声明的数字要有出处，或改用占位符）"
             else:
                 hint = "（本句没有外部出处）"
-            out.append(Verdict("代码", f"S{k} 数字核对", "致命", why + hint,
+            out.append(Verdict("代码", f"S{k} 数字核对", MR.FACT_LEVEL, why + hint,
                                suggest="数字照抄所引出处里的原数，或换成账本占位符 "
                                        "[[key@期间]]，或删去这个数字；算式的操作数也要照抄",
                                sentences=(k,), origin="code"))
