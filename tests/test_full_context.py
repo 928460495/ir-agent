@@ -3907,6 +3907,7 @@ def _e2e(monkeypatch, full, tmp_path):
 
     def propose(code, r, body, md, as_of, out, client, arts, **k):
         calls["balances"] = k.get("balances")
+        calls["balance_doubts"] = k.get("balance_doubts")
         calls["method_review"] = k.get("method_review")
         (out / "assumptions.json").write_text('{"rows": [], "approved_by": ""}',
                                               encoding="utf-8")
@@ -3964,6 +3965,7 @@ def test_四次调用的产物集合与停止点(tmp_path, monkeypatch):
     assert o3.stage is full.Stage.AWAITING_ASSUME_REVIEW, o3.skipped
     assert [b.subject for b in calls["balances"]] == ["高端覆铜板出货量"], \
         "辩论② 的三元组没到判断项"
+    assert isinstance(calls["balance_doubts"], list), "辩论② 的疑点没到判断项（2026-12-13）"
     # 顺利路径上这句**区分不了**「只读」与「会联网的预研」：drivers.md 已在，
     # `_research_methodology` 开头的 `_read_drivers` 会读回、不联网，两者行为
     # 相同。变异验证时把 run_assume 换成 `_research_methodology`，本测试照样
@@ -4802,3 +4804,14 @@ def test_门三批准清单无数字标签_终审I5(tmp_path, monkeypatch):
                               lambda p: "", {})
     md = (tmp_path / full.ASSUMPTIONS_MD).read_text(encoding="utf-8")
     assert "行业增速 7% 支撑" in md and "⟨" not in md
+
+
+# ── 2026-12-13 审核分工重整：平衡点理由的疑点列入门② ──────────────────────────────
+
+def test_门二列出平衡点理由的疑点_1213(tmp_path):
+    from ir_agent import full, stance
+    sb = stance.StanceResult(round_="B", doubts=["「销量」的理由里数字找不到：数字 9999 在所引出处里找不到"])
+    full._write_review(tmp_path, None, sb)
+    md = (tmp_path / "review.md").read_text(encoding="utf-8")
+    assert "## 多空辩论②：平衡点理由的疑点（1 条）" in md
+    assert "- 「销量」的理由里数字找不到：数字 9999" in md

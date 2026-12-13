@@ -557,7 +557,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
                     factor_data: dict | None = None, base_margin=None,
                     anchor: dict | None = None, balances=None, catalog: str = "",
                     method_review=(), max_rounds: int = MAX_ROUNDS, year_frame: str = "",
-                    judge2=None):
+                    judge2=None, balance_doubts=()):
     """填写 → 代码读数与计算（不驳回）→ 审核 → 汇总。返回 (AssumptionSet, ReviewResult,
     rounds)；`a.loop` 是完整 `LoopResult`。
 
@@ -624,7 +624,9 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
     stage = RL.Stage(
         name="判断项", prompt=prompt, read=_read,
         facts=lambda a: [facts_for_judge(a, balances=balances, ledger=ledger, as_of=as_of,
-                                         anchor=anchor, judg=judg)] + number_facts(seen["draft"]),
+                                         anchor=anchor, judg=judg)] + number_facts(seen["draft"])
+        # 辩论② 平衡点理由里核不上的数字（2026-12-13：记疑点交审核者，不再作废辩论）
+        + [f"辩论② 平衡点理由的疑点：{x}" for x in balance_doubts],
         checklist=lambda a: checklist(a, balances),
         code_issues=lambda draft, a: code_issues(draft, hay=hay, catalog=catalog,
                                                  history=history, facts=a.facts, view=a,

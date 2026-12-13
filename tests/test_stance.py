@@ -645,15 +645,15 @@ class TestStanceNumberRules:
         c.seen = seen
         return c
 
-    def test_平衡点数字找不到_触发重试(self):
+    def test_平衡点数字找不到_记疑点不重写(self):
+        """2026-12-13 审核分工重整：理由里核不上的数字只记疑点（门② + 判断项审核者），不再驳回。"""
         from ir_agent.stance import run_stance
         cat, led = self._setup()
         c = self._client(self.BULL, self.BEAR, self.BAL_BADNUM, self.BAL_OK)
         r = run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
                        ledger=led, as_of=date(2026, 6, 1))
-        assert len(c.seen) == 4, "数字找不到要驳回重写"
-        assert "9999" in c.seen[3] and "上一稿被驳回" in c.seen[3]
-        assert r.balances[0].note == "中性取份额小幅提升"
+        assert len(c.seen) == 3, "数字问题不再驳回重写"
+        assert any("9999" in d for d in r.doubts)
 
     def test_平衡点引用自己的三档数值不算找不到(self):
         from ir_agent.stance import run_stance
@@ -665,10 +665,11 @@ class TestStanceNumberRules:
                    ledger=led, as_of=date(2026, 6, 1), units={"销量": "变化率"})
         assert len(c.seen) == 3
 
-    def test_平衡点三次仍不过_StanceFailed(self):
+    def test_平衡点三次仍越界_StanceFailed(self):
         from ir_agent.stance import run_stance
         cat, led = self._setup()
-        c = self._client(self.BULL, self.BEAR, self.BAL_BADNUM)
+        bad = "平衡｜销量｜-2%｜30%｜18%｜公司披露产能 ⟨9999 万吨⟩，故取中性"
+        c = self._client(self.BULL, self.BEAR, bad)
         with pytest.raises(StanceFailed) as e:
             run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
                        ledger=led, as_of=date(2026, 6, 1))
@@ -744,18 +745,16 @@ class TestFixRound1:
         return cat, led
 
     def _run(self, note, units):
+        """→ 平衡点理由的数字疑点（2026-12-13：只记疑点，不再驳回）；没有返回 None。"""
         from ir_agent.stance import run_stance
         cat, led = self._setup()
         t = TestStanceNumberRules()
         c = t._client(t.BULL, t.BEAR, f"平衡｜销量｜1｜1.4｜2｜{note}")
-        try:
-            run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
+        r = run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
                        ledger=led, as_of=date(2026, 6, 1), units=units)
-        except StanceFailed as e:
-            return e
-        return None
+        return [d for d in r.doubts if "的理由里" in d] or None
 
-    def test_pp单位的行数值1点4_写140被拦(self):
+    def test_pp单位的行数值1点4_写140记疑点(self):
         assert self._run("取 ⟨140 个百分点⟩", {"销量": "pp"}) is not None
 
     def test_pp单位的行数值1点4_写1点4通过(self):
@@ -771,7 +770,7 @@ class TestFixRound1:
         assert len(c.seen) == 3
 
     # (c) as_of 之后的文档不是数字来源
-    def test_平衡点数字只在晚于as_of的文档里_被拦(self):
+    def test_平衡点数字只在晚于as_of的文档里_记疑点(self):
         from ir_agent.stance import run_stance
         cat, led = self._setup()
         cp = Corpus(as_of=date(2026, 12, 1))
@@ -780,9 +779,9 @@ class TestFixRound1:
         cp.docs.append(late)
         t = TestStanceNumberRules()
         c = t._client(t.BULL, t.BEAR, t.BAL_BADNUM)
-        with pytest.raises(StanceFailed):
-            run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat, ledger=led,
+        r = run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat, ledger=led,
                        as_of=date(2026, 6, 1), corpus=cp)
+        assert any("9999" in d for d in r.doubts)
 
     def test_平衡点数字在as_of之前的文档里_通过(self):
         from ir_agent.stance import run_stance
@@ -933,15 +932,16 @@ class TestDeclaredNumbersStance:
         got = self.T._ann("多方｜价格｜涨价 ⟨15%⟩｜「建滔积层板宣布覆铜板价格上调10%」")
         assert "数字找不到" in got[0].unverified and "15" in got[0].unverified
 
-    def test_平衡点理由未声明数字找不到_也触发重写_终审I3(self):
-        """平衡点理由没有审核者，且会进判断项的数字来源：理由里的数字按「格式即声明」全核。"""
+    def test_平衡点理由未声明数字找不到_也记疑点_终审I3(self):
+        """平衡点理由会进判断项的数字来源：理由里的数字按「格式即声明」全核；核不上的记疑点
+        （2026-12-13：交门② 与判断项审核者，不再驳回重写）。"""
         from ir_agent.stance import run_stance
         t = self.T
         cat, led = t._setup()
         c = t._client(t.BULL, t.BEAR, "平衡｜销量｜-2%｜8%｜18%｜公司披露产能 9999 万吨", t.BAL_OK)
-        run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
-                   ledger=led, as_of=date(2026, 6, 1))
-        assert len(c.seen) == 4 and "9999" in c.seen[3]
+        r = run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
+                       ledger=led, as_of=date(2026, 6, 1))
+        assert len(c.seen) == 3 and any("9999" in d for d in r.doubts)
 
 
 # spec 2026-12-09 ②：论点里的算式可以写账本占位符
@@ -957,3 +957,38 @@ def test_论点算式写账本占位符_按账本值重算通过():
     claim = "毛利率 25%（算式：([[revenue@2025FY]] − [[cost@2025FY]]) ÷ [[revenue@2025FY]]）"
     assert _num_problems(claim, [], led, date(2026, 6, 1)) == []
     assert _num_problems(claim.replace("25%", "35%"), [], led, date(2026, 6, 1))
+
+
+# ── 2026-12-13 审核分工重整：平衡点理由里核不上的数字记入疑点，不再驳回重写 ──────────
+
+class TestBalanceDoubts1213:
+    T = TestStanceNumberRules()
+
+    def test_理由数字找不到_平衡点照常产出_记入疑点(self):
+        from ir_agent.stance import run_stance
+        t = self.T
+        cat, led = t._setup()
+        c = t._client(t.BULL, t.BEAR, t.BAL_BADNUM)
+        r = run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
+                       ledger=led, as_of=date(2026, 6, 1))
+        assert len(c.seen) == 3, "数字问题不再驳回重写"
+        assert "9999" in r.balances[0].note
+        assert any("销量" in d and "9999" in d for d in r.doubts), r.doubts
+
+    def test_区间不合法仍驳回重写(self):
+        from ir_agent.stance import run_stance
+        t = self.T
+        cat, led = t._setup()
+        c = t._client(t.BULL, t.BEAR, "平衡｜销量｜-2%｜30%｜18%｜越界", t.BAL_OK)
+        run_stance(c, round_="B", subjects=["销量"], context="", catalog=cat,
+                   ledger=led, as_of=date(2026, 6, 1))
+        assert len(c.seen) == 4 and "上一稿被驳回" in c.seen[3]
+
+    def test_理由里的占位符算式按账本值重算(self):
+        from ir_agent.stance import run_stance
+        t = self.T
+        cat, led = t._setup()
+        ok = "平衡｜销量｜-2%｜8%｜18%｜去年增速 -1.21%（算式：[[revenue.yoy@2025FY]] × 100），中性取回升"
+        r = run_stance(t._client(t.BULL, t.BEAR, ok), round_="B", subjects=["销量"], context="",
+                       catalog=cat, ledger=led, as_of=date(2026, 6, 1))
+        assert not [d for d in r.doubts if "算式" in d], r.doubts

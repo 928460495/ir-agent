@@ -3006,7 +3006,12 @@ def _stance_round(client, out, fname, round_, subjects, ctx, cat, r,
                     raise stance.StanceFailed("；".join(probs))
                 skipped.append(f"多空辩论{round_}：沿用已有产物"
                                f"（要重抽加 --refresh-stance）")
-            res.doubts = stance.unit_doubts(res.balances, units or {})      # 人补写的、沿用的也核对量级
+            # 人补写的、沿用的也核对量级；理由里核不上的数字同样重核（2026-12-13：数字问题只记疑点，读回时不能丢）
+            res.doubts = (stance.unit_doubts(res.balances, units or {})
+                          + stance._note_number_problems(
+                              res.balances, getattr(r, "corpus", None),
+                              cat.render_for_prompt() if cat is not None else "",
+                              as_of, units, ledger=r.ledger))
         except (stance.StanceFailed, ValueError, KeyError, TypeError) as e:
             skipped.append(f"多空辩论{round_} 已有产物不可用（{str(e)[:160]}）"
                            f"—— 请修正 {path}，或加 --refresh-stance 重抽")
@@ -3155,6 +3160,10 @@ def _write_review(out: Path, sa, sb, missing=(), factor_data=None,
             lines += [f"## {name}：{len(s.unverified)} 条证据代码核验不过", ""]
             lines += [f"- [{e.side}] {e.subject}：{e.unverified}"
                       for e in s.unverified] + [""]
+    if sb is not None and getattr(sb, "doubts", None):
+        # 2026-12-13：平衡点理由里核不上的数字不再作废辩论，记疑点；判断项审核者也会看到
+        lines += [f"## 多空辩论②：平衡点理由的疑点（{len(sb.doubts)} 条）", ""]
+        lines += [f"- {x}" for x in sb.doubts] + [""]
     if method is not None:
         lines += ["## 方法论审核（预研阶段审核者的提醒与待采集）", ""]
         lines += (method or ["提醒、待采集 0 条。"]) + [""]
@@ -3463,6 +3472,7 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
         code, r, body, md, as_of, out, assume_client, arts,
         decomps=(meth.model if meth is not None else None),
         factor_data=factor_data, balances=sb.balances,
+        balance_doubts=list(getattr(sb, "doubts", None) or []),
         method_review=_method_review_lines(out, meth))
     if aerr:
         skipped.append(aerr)
@@ -3534,7 +3544,7 @@ def _anchor_banner(cal: dict, labels: list[str], rebased: bool = False) -> str:
 
 def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                          decomps=None, factor_data=None, balances=None,
-                         method_review=None) -> str:
+                         method_review=None, balance_doubts=None) -> str:
     """校准 → AI 填判断项 → AI 审核 → 写出待核实清单。返回失败或保留说明。
 
     `decomps`/`factor_data` 给定时按因子分解填写（方法论预研 + 定向采集的
@@ -3582,6 +3592,7 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                           anchor=assume.anchor_from_cal(cal),
                           # 辩论② 的平衡三元组：作为事实交审核者 [平衡点]。
                           balances=balances, catalog=catalog,
+                          balance_doubts=list(balance_doubts or []),
                           # 预研阶段审核者的提醒/待采集（子项目二决定 7）。
                           method_review=list(method_review or []),
                           # 第 0 年 / 第 1 年口径（#4），与阶段② 同一段

@@ -677,3 +677,9 @@ def test_assume_own_value_operand_annotated():      # ADBE-1210 S101
     assert any(v.level == "事实" and "87.0 等于本稿 稳态毛利率 中性档" in v.why for v in vs), \
         [v.why for v in vs]
     assert any("18.0 等于本稿 稳态研发费用率 中性档" in v.why for v in vs)
+
+
+def test_平衡点理由疑点进审核者事实_1213():
+    j = Judge()
+    _run(_Filler(_draft()), j, balance_doubts=["「提价传导」的理由里数字找不到：数字 9999 在所引出处里找不到"])
+    assert "9999" in j.prompts[0].split("**代码核对出的事实**")[1]

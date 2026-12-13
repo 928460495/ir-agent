@@ -213,7 +213,8 @@ class StanceResult:
     # 因格式错误被跳过的证据行（段数不对、侧别写错）。**跳过要说出来**，
     # 否则读的人以为模型只采了这么多。
     dropped: list[str] = field(default_factory=list)
-    # 代码核对量级得到的疑点（`unit_doubts`）。**只标注，不驳回** —— 交判断项审核者
+    # 代码核对得到的疑点：量级（`unit_doubts`）、billion 换算、理由里核不上的数字
+    # （`_note_number_problems`，2026-12-13）。**只标注，不驳回** —— 列入门②、交判断项审核者
     doubts: list[str] = field(default_factory=list)
 
     @property
@@ -834,10 +835,15 @@ def run_stance(client, *, round_: str, subjects: list[str], context: str,
             last = str(e)
             prompt = f"{base}\n---\n**上一稿被驳回**：{last}\n请据此重写全部行。\n"
             continue
-        probs = check_interval(bals) + _note_number_problems(bals, corpus, facts, as_of, units)
+        # 只有区间越界驳回重写（裁决者不能自己造数）；理由里核不上的数字记入疑点，交门② 与
+        # 判断项审核者（2026-12-13 审核分工重整：此前三次不过整场辩论作废）
+        probs = check_interval(bals)
         if not probs:
             return StanceResult(round_=round_, evidence=evs, balances=bals,
-                                dropped=dropped, doubts=unit_doubts(bals, units or {}))
+                                dropped=dropped,
+                                doubts=unit_doubts(bals, units or {})
+                                + _note_number_problems(bals, corpus, facts, as_of, units,
+                                                        ledger=ledger))
         last = "；".join(probs)
         prompt = f"{base}\n---\n**上一稿被驳回**：{last}\n请据此重写全部行。\n"
     raise StanceFailed(f"连续 {max_attempts} 次给不出可用的平衡点：{last}", raw=raw)
@@ -852,9 +858,12 @@ def _own_values(b: Balance, units: dict[str, str] | None) -> list[str]:
 
 
 def _note_number_problems(bals: list[Balance], corpus, facts: str, as_of=None,
-                          units: dict[str, str] | None = None) -> list[str]:
+                          units: dict[str, str] | None = None, ledger=None) -> list[str]:
     """平衡点理由里的数字（U1–U4）：只能出自语料库全文、事实目录渲染，或本行自己的三档数值
-    （理由常复述「取 8%」）。裁决者没有别的数据来源，找不到即造数。占位符 `[[key@期间]]` 豁免。"""
+    （理由常复述「取 8%」）。占位符 `[[key@期间]]` 豁免；算式里的占位符按 `ledger` 的账本值重算。
+
+    返回的是**疑点**（2026-12-13 审核分工重整）：不驳回，进 `StanceResult.doubts`，列入门② 并交
+    判断项审核者判断。"""
     from ir_agent import numcheck
 
     out: list[str] = []
@@ -862,9 +871,10 @@ def _note_number_problems(bals: list[Balance], corpus, facts: str, as_of=None,
     for b in bals:
         own = _own_values(b, units)
         # 理由没有审核者、又会进判断项的数字来源：按「格式即声明」全核，没加 ⟨⟩ 的也核（终审 I3）
-        for i in numcheck.check(b.note, base + [" ".join(own)], strict=True):
-            out.append(f"「{b.subject}」的理由里{i.kind}：{i.detail}（理由里的数字只能照抄语料库"
-                       "原文、可用事实或本行三档数值；没有出处的数不要写）")
+        for i in numcheck.check(b.note, base + [" ".join(own)], strict=True,
+                                refs=numcheck.ref_values(b.note, ledger, as_of)):
+            out.append(f"「{b.subject}」的理由里{i.kind}：{i.detail}"
+                       "（对照语料库原文、可用事实与本行三档数值）")
     return out
 
 
