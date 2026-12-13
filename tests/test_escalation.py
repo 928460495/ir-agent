@@ -430,3 +430,21 @@ def test_第二审核者认不出_记未定论交人工():
     final, disputes = run_escalate(Script("[五力] 买方议价\n改 S2: 乙改。"), Script("看不懂的回答"), f)
     assert len(disputes) == 1 and final == DRAFT
     assert disputes.record["[五力] 买方议价"]["final"] == E.FINAL_UNDECIDED
+
+
+# ---- 终审 I2：亲改分组头写短名时只在同类条目里认，不能把 [依据] 的补丁归到 [取值] ----
+
+def test_亲改分组头短名_按类别认_终审I2():
+    full = "AI成本率变动（AI 推理成本）"
+    items = [E._Item("取值", full, (5,), False, [], False), E._Item("依据", full, (5,), False, [], False)]
+    assert E._match_header("[依据] AI成本率变动", items) is items[1]
+    assert E._match_header("[取值] AI成本率变动", items) is items[0]
+    groups, problems = E._split_groups("[依据] AI成本率变动\n改 S5: 甲。\n[取值] AI成本率变动\n改 S5: 乙。",
+                                       items)
+    assert groups[("依据", full)] == ["改 S5: 甲。"] and groups[("取值", full)] == ["改 S5: 乙。"]
+
+
+def test_亲改分组头短名_同类重名不认_终审I2():
+    items = [E._Item("取值", "甲（一）", (1,), False, [], False),
+             E._Item("取值", "甲（二）", (2,), False, [], False)]
+    assert E._match_header("[取值] 甲", items) is None

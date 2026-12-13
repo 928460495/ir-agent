@@ -136,10 +136,11 @@ def _match_header(line: str, items: list[_Item]) -> _Item | None:
         for it in by_len:
             if it.kind == head and rest.startswith(it.subject):
                 return it
-        for it in items:
-            if rest == it.subject.split("（", 1)[0]:
-                return it
-        return next((it for it in items if it.kind == head and MR._norm(rest) == MR._norm(it.subject)), None)
+        # 规整全名、唯一短名：与审核者、第二审核者同一个匹配函数，只在同类条目里认（终审 I2：
+        # 判断项的 [取值] 与 [依据] 常是同一条目名，不核类别会把补丁归错组）
+        same = [it for it in items if it.kind == head]
+        hit = MR.match_item(rest + "：", [it.subject for it in same], head)
+        return next((it for it in same if it.subject == hit[0]), None) if hit else None
     return next((it for it in items if it.subject == head), None)
 
 
