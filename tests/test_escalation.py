@@ -1,6 +1,8 @@
 """升级流程与争议记录（spec 5.4、5.5）。"""
 from pathlib import Path
 
+import pytest
+
 from ir_agent import escalation as E
 from ir_agent import numcheck, review_loop as RL
 from ir_agent import review_prompts as RP
@@ -448,3 +450,16 @@ def test_亲改分组头短名_同类重名不认_终审I2():
     items = [E._Item("取值", "甲（一）", (1,), False, [], False),
              E._Item("取值", "甲（二）", (2,), False, [], False)]
     assert E._match_header("[取值] 甲", items) is None
+
+
+# ── 2026-12-14 审查 3.4（终审 M1）：编号加粗也能认 ──
+
+@pytest.mark.parametrize("head, verdict", [
+    ("**R1**", "**R1**：原判定 成立　修改稿 已解决　理由"),
+    ("**R1：**", "**R1：** 原判定 成立　修改稿 已解决　理由"),
+    ("- **[R1]**", "- **[R1]** 原判定 成立　修改稿 已解决　理由"),
+])
+def test_亲改分组与第二审核者认加粗编号(head, verdict):
+    f = [fv("买方议价", [2])]
+    final, disputes = run_escalate(Script(f"{head}\n改 S2: 乙改。"), Script(verdict), f)
+    assert final == "甲。乙改。丙。" and not disputes

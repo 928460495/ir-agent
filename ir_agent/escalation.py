@@ -154,7 +154,8 @@ def _split_groups(raw: str, items: list[_Item]) -> tuple[dict, list[str]]:
         if not line.strip():
             continue
         bare = line.strip().lstrip("-*• ")
-        if MR.item_id(bare) is not None and not re.match(r"\[?R\d+\]?[ \t]*[：:]?[ \t]*(?:\[[^\[\]]+\][^：:]*)?[：:]?$", bare):
+        if MR.item_id(bare) is not None and not re.match(
+                r"\[?R\d+\]?[*＊]*[ \t]*[：:]?[*＊]*[ \t]*(?:\[[^\[\]]+\][^：:]*)?[：:]?[*＊]*$", bare):
             pass                               # 编号后面还有内容（不是分组头），按普通行处理
         elif MR.item_id(bare) is not None:
             it = _match_header(line, items)

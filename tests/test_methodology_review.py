@@ -849,3 +849,23 @@ class TestComputedConstant1214:
         out = R.code_issues(line, self.HAY)
         assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "致命")]
         assert "（算式：" in out[0].suggest
+
+
+# ── 2026-12-14 审查 3.4（终审 M1）：编号加粗认不出 → 三次作答全部落空、整环节停下 ──
+
+@pytest.mark.parametrize("raw", [
+    "**R1**：通过\n**R2**：通过",
+    "**R1：** 通过\n**R2：** 通过",
+    "- **R1** 通过\n- **R2** 通过",
+    "R1：**通过**\nR2：**通过**",
+    "**[R1]** [公式] revenue：通过\n**[R2]** [公式] gross_margin：通过",
+])
+def test_加粗编号都能认(raw):
+    exp = [("公式", "revenue"), ("公式", "gross_margin")]
+    assert [v.level for v in R.parse(raw, exp, ids=True)] == ["通过", "通过"]
+
+
+def test_加粗编号与条目名不一致不认():
+    exp = [("公式", "revenue"), ("公式", "gross_margin")]
+    with pytest.raises(R.ReviewIncomplete):
+        R.parse("**R1** [公式] gross_margin：通过\n**R2** [公式] revenue：通过", exp, ids=True)

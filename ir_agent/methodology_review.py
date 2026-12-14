@@ -235,7 +235,9 @@ def _subject_rx(kind: str, subject: str) -> re.Pattern[str]:
 
 
 # 编号作答（2026-12-13 审核分工重整 D1）：清单每条带 `[R3]`，审核者写 `R3：…` 即可，不必照抄条目名。
-_ID = re.compile(r"^[ \t]*[-*•·]*[ \t]*\[?R(\d+)\]?(?!\w)[ \t]*[：:]?[ \t]*")
+# 编号加粗（`**R1**：`、`**R1：**`、`**[R1]**`）也认（审查 2026-12-14 3.4，终审 M1：认不出时三次作答
+# 全部落空、整环节停下）。三处解析（审核者、第二审核者、亲改分组）共用这一个正则。
+_ID = re.compile(r"^[ \t]*[-*•·＊]*[ \t]*[*＊]*\[?R(\d+)\]?(?!\w)[*＊]*[ \t]*[：:]?[*＊]*[ \t　]*")
 _NAME_TAIL = "：:，,。；;、 \t　"
 
 
@@ -294,7 +296,7 @@ def parse(raw: str, expected: list[tuple[str, str]],
         by_kind.setdefault(k, []).append(s)
     got: dict[tuple[str, str], Verdict] = {}
     alt = r"|\[?R\d+\]?(?!\w)" if ids else ""
-    item_rx = re.compile(rf"(?m)^[ \t]*[-*•·]*[ \t]*(?=\[(?:{'|'.join(kinds)})\]{alt})")
+    item_rx = re.compile(rf"(?m)^[ \t]*[-*•·]*[ \t]*[*＊]*(?=\[(?:{'|'.join(kinds)})\]{alt})")
     head_rx = _head_rx(kinds)
     for block in item_rx.split(raw):
         text = block.strip()
@@ -325,7 +327,7 @@ def parse(raw: str, expected: list[tuple[str, str]],
             if not tail or tail[0] not in "：:":
                 continue
             tail = tail[1:]
-        tail = tail.strip().lstrip("*")
+        tail = tail.strip().lstrip("*＊ \t　：:")         # 加粗、冒号写在编号或结论两侧都认
         level = next((lv for lv in sorted(LEVELS, key=len, reverse=True)
                       if tail.startswith(lv)), None)
         if level is None:
