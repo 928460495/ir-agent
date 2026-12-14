@@ -41,9 +41,10 @@ def _model(text):
 
 
 def _ledger(**kv):
+    """值写 (期间, 数) 或 (期间, 数, 单位)；不写单位记 x。"""
     led = FactLedger()
-    for key, (per, v) in kv.items():
-        led.put(Fact(key=key.replace("__", "."), value=D(v), unit="x", period=per,
+    for key, (per, v, *unit) in kv.items():
+        led.put(Fact(key=key.replace("__", "."), value=D(v), unit=(unit or ["x"])[0], period=per,
                      as_of=date(2026, 4, 1), source_id="t", method=Method.REPORTED))
     return led
 
@@ -94,6 +95,58 @@ class TestParse:
                     "非公司内部占比）同比增速）：通过\n[公式] 营收：通过", self.EXP)
 
 
+# ── 2026-12-14 审查 3.2：阶段② 试算与展示用换算后的基期，与阶段③ 同一口径（ADBE-1213）──
+ADBE_LV = """模式: 水平
+因子: 体验 | 数字体验收入 | 百万美元 | [[seg_rev.de]] | Digital Experience
+因子: 媒体 | 数字媒体收入 | 百万美元 | [[seg_rev.dm]] | Digital Media
+公式: 营收 = 体验 + 媒体
+公式: 毛利率 = 0.89
+"""
+
+
+def _usd_ledger():
+    led = FactLedger()
+    for k, v in (("seg_rev.de", "5864000000"), ("seg_rev.dm", "17650000000"),
+                 ("revenue", "23514000000")):
+        led.put(Fact(key=k, value=D(v), unit="美元", currency="USD", period="2025FY",
+                     as_of=date(2026, 4, 1), source_id="t", method=Method.REPORTED))
+    led.put(Fact(key="gross_margin", value=D("0.89"), unit="ratio", period="2025FY",
+                 as_of=date(2026, 4, 1), source_id="t", method=Method.REPORTED))
+    return led
+
+
+class TestLedgerBaseShared:
+    def test_试算用换算后的基期_与阶段3合成一致_ADBE1213(self):
+        from ir_agent import assume
+        led, m = _usd_ledger(), _model(ADBE_LV)
+        txt = R.extra_facts(m, ledger=led, as_of=AS_OF)
+        assert "营收：公式第 0 年 = 23514；" in txt        # ir 报表栏固定按亿元显示（市场差异）
+        a = assume.AssumptionSet(code="ADBE", labels=["2026"])
+        a.model = m
+        assume._fill_from_ledger(a, led, AS_OF)
+        assert assume._simulate(a, assume.Case.BASE, D("0.89")).revenue0 == D("23514")
+
+    def test_账本声明展示写出换算(self):
+        txt = R.extra_facts(_model(ADBE_LV), ledger=_usd_ledger(), as_of=AS_OF)
+        assert "= 5864000000 美元，已换算为 5864 百万美元（代码按此填基期）" in txt
+
+    def test_账本声明展示_单位相同只写一个值(self):
+        lv = ADBE_LV.replace("百万美元", "美元")
+        txt = R.extra_facts(_model(lv), ledger=_usd_ledger(), as_of=AS_OF)
+        assert "seg_rev.de@2025FY = 5864000000 美元（代码按此填基期）" in txt
+
+    def test_账本声明展示_相除线索写明不由代码填(self):
+        lv = ADBE_LV.replace("| [[seg_rev.de]] |", "| [[seg_rev.de]] 除以 [[revenue]] |")
+        txt = R.extra_facts(_model(lv), ledger=_usd_ledger(), as_of=AS_OF)
+        assert "线索是两个 key 相除，基期由 AI 补" in txt
+        assert "缺 体验 的基期值" in txt
+
+    def test_账本声明展示_单位换不了写明(self):
+        lv = ADBE_LV.replace("数字体验收入 | 百万美元", "数字体验收入 | 亿元")
+        txt = R.extra_facts(_model(lv), ledger=_usd_ledger(), as_of=AS_OF)
+        assert "账本单位 美元 换不成因子单位 亿元，基期由 AI 补" in txt
+
+
 class TestAnnotate:
     def test_引文与占位符核验不过只标注(self):
         led = _ledger(company__market_share=("2025FY", "0.08"))
@@ -117,17 +170,17 @@ class TestExtraFacts:
         assert "份额：✓" in txt and "政策：？" in txt
 
     def test_水平模式第0年试算与报表并排(self):
-        led = _ledger(ccl__asp=("2025FY", "10"), revenue=("2025FY", "1000000000"),
-                      gross_margin=("2025FY", "0.25"))
+        led = _ledger(ccl__asp=("2025FY", "10", "元"), revenue=("2025FY", "1000000000", "元"),
+                      gross_margin=("2025FY", "0.25", "ratio"))
         txt = R.extra_facts(_model(LEVEL), ledger=led, as_of=AS_OF)
         assert "缺 量、本 的基期值" in txt
 
     def test_水平模式基期齐全时给出试算(self):
         lv = LEVEL.replace("| 年报 | 出货量", "| [[ccl.qty]] | 出货量") \
                   .replace("| 年报 | 单位成本", "| [[ccl.cost]] | 单位成本")
-        led = _ledger(ccl__asp=("2025FY", "10"), ccl__qty=("2025FY", "100"),
-                      ccl__cost=("2025FY", "7.5"), revenue=("2025FY", "100000000000"),
-                      gross_margin=("2025FY", "0.25"))
+        led = _ledger(ccl__asp=("2025FY", "10", "元"), ccl__qty=("2025FY", "100", "万吨"),
+                      ccl__cost=("2025FY", "7.5", "元"), revenue=("2025FY", "100000000000", "元"),
+                      gross_margin=("2025FY", "0.25", "ratio"))
         txt = R.extra_facts(_model(lv), ledger=led, as_of=AS_OF)
         assert "营收：公式第 0 年 = 1000；报表 = 1000（亿元）" in txt
         assert "毛利率：公式第 0 年 = 0.25；报表 = 0.25" in txt

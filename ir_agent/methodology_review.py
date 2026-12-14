@@ -418,25 +418,44 @@ def annotate_quotes(verdicts: list[Verdict], *, hay: str, ledger, as_of, draft: 
     return out
 
 
+def _num(v) -> str:
+    """Decimal 去掉多余的 0 与科学计数（5864.000000 → 5864）。"""
+    s = format(v.normalize(), "f") if v == v.to_integral_value() else format(v, "f")
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
 def ledger_decl_lines(model, *, ledger, as_of) -> list[str]:
     """因子数据线索里 `[[key]]` 声明在账本里实际取到的值。方法论审核者与判断项
     审核者（子项目三）共用 —— 第 2 轮那个 100 倍量级错误就是靠这一段对出来的
-    （叙述里 0.87pp，账本里 0.00871）。"""
-    from ir_agent import gaps
+    （叙述里 0.87pp，账本里 0.00871）。需要基期的因子再写出代码怎么填（`assume.ledger_base`，
+    与阶段③④ 的填充同一处判断）：换算后的值，或不填的理由。"""
+    from ir_agent import assume, gaps
 
     decl = [(f, k) for f in model.factors
             for k in dict.fromkeys(_KEY_DECL.findall(f.source_hint or ""))]
     if not decl:
         return []
+    need = {f.short for f in model.needs_base()}
+    bases = {f.short: assume.ledger_base(f, ledger, as_of) for f in model.factors if f.short in need}
     lines = ["【账本 key 声明的实际取值】"]
     for f, k in decl:
         have, _ = gaps.ledger_refs(f"[[{k}]]", ledger, as_of) if ledger else ([], [])
-        if have:
-            key, per = have[0].rsplit("@", 1)
-            lines.append(f"- {f.short} [[{k}]]：账本 {key}@{per} = "
-                         f"{ledger.get(key, per, as_of=as_of).value}")
-        else:
+        if not have:
             lines.append(f"- {f.short} [[{k}]]：账本里没有（或晚于研究时点才披露）")
+            continue
+        key, per = have[0].rsplit("@", 1)
+        fact = ledger.get(key, per, as_of=as_of)
+        unit = "" if fact.unit in ("", "x", "ratio") else f" {fact.unit}"
+        line = f"- {f.short} [[{k}]]：账本 {key}@{per} = {_num(fact.value)}{unit}"
+        lb = bases.get(f.short)
+        if lb is not None and lb.ref == f"{key}@{per}":
+            if lb.value is None:
+                line += f"（{lb.reason}）"
+            elif lb.value != fact.value or f.unit != fact.unit:
+                line += f"，已换算为 {_num(lb.value)} {f.unit}（代码按此填基期）"
+            else:
+                line += "（代码按此填基期）"
+        lines.append(line)
     return lines
 
 
@@ -464,16 +483,17 @@ def extra_facts(model, *, ledger, as_of, sections=None, corpus=None,
     # 4. 水平模式第 0 年试算
     if model.mode == "水平":
         lines += ["", "【水平模式第 0 年试算（账本基期值代入公式，与报表并排）】"]
+        from ir_agent import assume
         base, lacking = {}, []
         for f in model.needs_base():
-            have, _ = gaps.ledger_refs(f.source_hint, ledger, as_of) if ledger else ([], [])
-            if have:
-                key, per = have[0].rsplit("@", 1)
-                base[f.short] = ledger.get(key, per, as_of=as_of).value
+            lb = assume.ledger_base(f, ledger, as_of)
+            if lb.value is not None:
+                base[f.short] = lb.value          # 与阶段③④ 填进的基期同一个数（已换算）
             else:
-                lacking.append(f.short)
+                lacking.append((f.short, lb.reason))
         if lacking:
-            lines.append(f"- 缺 {'、'.join(lacking)} 的基期值（账本里没有），无法试算")
+            why = "；".join(f"{s}：{r}" for s, r in lacking)
+            lines.append(f"- 缺 {'、'.join(s for s, _ in lacking)} 的基期值（{why}），无法试算")
         else:
             consts = {c.name: c.value for c in model.constants}
             for t, cn, key, scale in (("revenue", "营收", "revenue", Decimal(10) ** 8),

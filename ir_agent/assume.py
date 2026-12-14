@@ -1993,31 +1993,58 @@ def _write_anchor_rows(a: AssumptionSet, inv: dict, anchor: dict | None = None) 
 
 
 _RATIO_HINT = re.compile(r"除以|÷|/|占比|比重")
-# 金额类因子的单位。其余单位（比例、%、pp、变化率、x 等）一律不接金额事实
+
+LB_MISSING = "账本里没有（或晚于研究时点才披露）"
+LB_RATIO = "线索是两个 key 相除，基期由 AI 补"
+
+
+@dataclass(frozen=True)
+class LedgerBase:
+    """一个因子的数据线索在账本里能取到的基期（`ledger_base` 的结果）。"""
+
+    ref: str | None                 # 「key@期间」；账本没有时为 None
+    raw: Decimal | None             # 账本原值
+    raw_unit: str
+    value: Decimal | None           # 换算成因子单位后的值；代码不填时为 None
+    reason: str                     # value 为 None 时的理由，否则为 ""
+
+
+def ledger_base(f, ledger, as_of) -> LedgerBase:
+    """「代码填不填这个因子的基期、填多少、为什么不填」**只在这里判断**（审查 2026-12-14 3.2）。
+    阶段③④ 的 `_fill_from_ledger`、阶段② 的第 0 年试算与账本声明展示都调它 —— 此前试算用账本
+    原值、填充用换算值，同一个基期两个阶段口径相反（审核者让公式里再除 10⁶，阶段③ 就除了两次）。"""
+    from ir_agent import gaps
+
+    have, _ = gaps.ledger_refs(f.source_hint, ledger, as_of) if ledger is not None else ([], [])
+    if not have:
+        return LedgerBase(None, None, "", None, LB_MISSING)
+    key, per = have[0].rsplit("@", 1)
+    fact = ledger.get(key, per, as_of=as_of)
+    ref = f"{key}@{per}"
+    # 线索是两个键相除（「A 除以 B」）时，第一个键不是基期值，交 AI 补填并给依据。
+    # PLTR 2026-11-16：商业占比被取成商业分部收入 28.87 亿美元，第 1 年营收增速爆成千亿 %
+    if len({h.rsplit("@", 1)[0] for h in have}) > 1 and _RATIO_HINT.search(f.source_hint or ""):
+        return LedgerBase(ref, fact.value, fact.unit, None, LB_RATIO)
+    value = _as_unit(fact, f.unit)
+    if value is None:                # 单位换不了（金额填比例、币种不同、量级不明）：交 AI 补填
+        return LedgerBase(ref, fact.value, fact.unit, None,
+                          f"账本单位 {fact.unit} 换不成因子单位 {f.unit}，基期由 AI 补")
+    return LedgerBase(ref, fact.value, fact.unit, value, "")
+
+
 def _fill_from_ledger(a: AssumptionSet, ledger: FactLedger, as_of: date) -> None:
     """第 0 年取值里账本拿得到的部分（spec 2026-10-14 决定 9：账本有就用账本）。
 
-    - 需要基期值的因子：数据线索里 `[[key]]` 声明、账本有上年值的，代码取；
+    - 需要基期值的因子：`ledger_base` 说代码填的，按换算后的值填；
     - 营收₀：账本最近一个完整年度的营收，换算成亿元（与工作簿同口径）。
     """
-    from ir_agent import gaps
-
     m = a._m()
     for f in m.needs_base():
-        have, _ = gaps.ledger_refs(f.source_hint, ledger, as_of)
-        if not have:
+        lb = ledger_base(f, ledger, as_of)
+        if lb.value is None:
             continue
-        # 线索是两个键相除（「A 除以 B」）时，第一个键不是基期值，交 AI 补填并给依据。
-        # PLTR 2026-11-16：商业占比被取成商业分部收入 28.87 亿美元，第 1 年营收增速爆成千亿 %
-        if len({h.rsplit("@", 1)[0] for h in have}) > 1 and _RATIO_HINT.search(f.source_hint or ""):
-            continue
-        key, per = have[0].rsplit("@", 1)
-        fact = ledger.get(key, per, as_of=as_of)
-        value = _as_unit(fact, f.unit)
-        if value is None:
-            continue                                 # 单位换不了（金额填比例、币种不同）：交 AI 补填
         a.base_values[f.short] = BaseValue(
-            value=value, bases=[Basis.fact(f"[[{key}@{per}]]")], source="账本")
+            value=lb.value, bases=[Basis.fact(f"[[{lb.ref}]]")], source="账本")
     if a.base_revenue is None:
         pers = annual_periods(ledger, as_of, years=1)
         if pers:
