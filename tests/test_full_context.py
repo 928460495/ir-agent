@@ -1775,6 +1775,8 @@ def test_开放网络落盘失败不阻断整轮研究(tmp_path, monkeypatch):
     class _R:
         corpus = None
 
+    # 公司名经 taxonomy 联网取；本测试只关心异常不外传（2026-12-14 禁网守卫）
+    monkeypatch.setattr(full, "_company_name", lambda code: code)
     r = _R()
     # 不能让异常传出 _load_openweb —— 这一行本身就是断言：调用若抛出，
     # 测试直接因未捕获异常失败，就是本测试要守住的那条不变量。
@@ -1811,6 +1813,8 @@ def test_开放网络采集失败不阻断整轮研究(monkeypatch, tmp_path):
     class _R:
         corpus = None
 
+    # 公司名经 taxonomy 联网取；本测试只关心异常不外传（2026-12-14 禁网守卫）
+    monkeypatch.setattr(full, "_company_name", lambda code: code)
     r = _R()
     # 不能让异常传出 _load_openweb —— 这一行本身就是断言：调用若抛出，
     # 测试直接因未捕获异常失败，就是本测试要守住的那条不变量。
@@ -3448,6 +3452,8 @@ def _offline(monkeypatch, full, seq: list | None = None) -> list:
     # 2026-12-02（#4）：阶段② 取年份口径要跑一次校准（联网取行情）—— 离线时只给定义句
     from ir_agent import assume as _A
     monkeypatch.setattr(full, "_year_frame", lambda code, r, as_of: _A.year_frame_note(None, us=False))
+    # 2026-12-14：辩论② 取平衡点年份时直接调 _year_cal（7f31ec1），同样要挡，否则取数被拦后重试退避约 9 秒
+    monkeypatch.setattr(full, "_year_cal", lambda code, r, as_of: None)
     monkeypatch.setattr(full, "_analyse_qualitative",
                         rec("定性分析", _PhaseClient))
     monkeypatch.setattr(full, "_peer_names", lambda code: ("生益科技", "南亚新材"))
