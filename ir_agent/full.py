@@ -2176,13 +2176,19 @@ def _year_cal(code: str, r, as_of: date) -> dict | None:
         return None
 
 
-def _year_frame(code: str, r, as_of: date) -> str:
+_NO_CAL = object()
+
+
+def _year_frame(code: str, r, as_of: date, cal=_NO_CAL) -> str:
     """第 0 年 / 第 1 年口径（#4，2026-12-02），给阶段② 的方法论预研与辩论②。
 
-    与阶段③ 同一个校准函数、同一份数据（`dcf.calibrate_only`）；校准失败只给定义句，不中断预研。"""
+    与阶段③ 同一个校准函数、同一份数据（`dcf.calibrate_only`）；校准失败只给定义句，不中断预研。
+    `cal`：调用方已校准过就传进来（None 表示校准失败），不再重复取数（2026-12-14）。"""
     from ir_agent import assume
 
-    return assume.year_frame_note(_year_cal(code, r, as_of), us=False)   # 本仓只有 A 股
+    if cal is _NO_CAL:
+        cal = _year_cal(code, r, as_of)
+    return assume.year_frame_note(cal, us=False)   # 本仓只有 A 股
 
 
 def _methodology_rounds_md(rounds: list, escalation: dict | None = None) -> str:
@@ -3325,7 +3331,9 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     # `stance_note=sa.summary()` 是「辩论① 排在预研之前」唯一的兑现处 ——
     # 不传它，辩论① 的结论就到不了预研，流程图上它在那儿而数据流上它不在。
     # 第 0 年 / 第 1 年口径（#4）：方法论撰写与审核、辩论② 同一段
-    frame = _year_frame(code, r, as_of)
+    # 校准一次，年份口径与辩论② 的平衡点年份共用（2026-12-14：原先两处各取一遍报表）
+    year_cal = _year_cal(code, r, as_of)
+    frame = _year_frame(code, r, as_of, cal=year_cal)
     try:
         meth, merr = _research_methodology(code, r, out, research_client,
                                            judge=client, md=md,
@@ -3367,7 +3375,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
                        cat, r, as_of, accept_manual, verified_by, skipped,
                        refresh=refresh_stance,
                        brief=stance.factor_brief(meth, year_frame=frame + "\n" + assume.balance_year_note(
-                           _year_cal(code, r, as_of))), units=stance.units_of(meth))
+                           year_cal)), units=stance.units_of(meth))
     if sb is None:
         o = _stop_for_manual(code, r, as_of, out, arts, skipped, client,
                              round_="B")

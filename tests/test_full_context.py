@@ -3451,8 +3451,8 @@ def _offline(monkeypatch, full, seq: list | None = None) -> list:
     monkeypatch.setattr(full, "_load_announce", rec("公司公告", list))
     # 2026-12-02（#4）：阶段② 取年份口径要跑一次校准（联网取行情）—— 离线时只给定义句
     from ir_agent import assume as _A
-    monkeypatch.setattr(full, "_year_frame", lambda code, r, as_of: _A.year_frame_note(None, us=False))
-    # 2026-12-14：辩论② 取平衡点年份时直接调 _year_cal（7f31ec1），同样要挡，否则取数被拦后重试退避约 9 秒
+    monkeypatch.setattr(full, "_year_frame", lambda code, r, as_of, **k: _A.year_frame_note(None, us=False))
+    # 2026-12-14：run_brief 先调一次 _year_cal，年份口径与辩论② 的平衡点年份共用 —— 同样要挡，否则取数被拦后重试退避约 9 秒
     monkeypatch.setattr(full, "_year_cal", lambda code, r, as_of: None)
     monkeypatch.setattr(full, "_analyse_qualitative",
                         rec("定性分析", _PhaseClient))
@@ -3482,7 +3482,7 @@ def _stub_brief(monkeypatch, full, seq):
     """把 run_brief 的五个模型环节打掉，只记录先后与收到的参数。"""
     got: dict = {}
     from ir_agent import assume as _A
-    monkeypatch.setattr(full, "_year_frame", lambda code, r, as_of: _A.year_frame_note(None, us=False))
+    monkeypatch.setattr(full, "_year_frame", lambda code, r, as_of, **k: _A.year_frame_note(None, us=False))
 
     def stance_round(client, out, fname, round_, *a, **k):
         seq.append(f"辩论{round_}")
@@ -3549,6 +3549,33 @@ def test_第一阶段之二的五个环节按新顺序跑(tmp_path, monkeypatch)
     full.run_brief("600183", _PhaseR(), date(2026, 10, 12), tmp_path, "xhl")
     core = [x for x in seq if x in ("辩论A", "预研", "因子采集", "辩论B", "撰写")]
     assert core == ["辩论A", "预研", "因子采集", "辩论B", "撰写"], seq
+
+
+
+def test_阶段二只校准一次_年份口径与平衡点年份共用(tmp_path, monkeypatch):
+    """2026-12-14：run_brief 原先在 _year_frame 与辩论② 处各调一次 dcf.calibrate_only，
+    两次各自完整取一遍报表（失败时各走一轮重试退避）。同一份校准结果交两处用。"""
+    from ir_agent import assume as _A
+    from ir_agent import dcf, full
+
+    real_cal, real_frame = full._year_cal, full._year_frame
+    seq = _offline(monkeypatch, full)
+    _stub_brief(monkeypatch, full, seq)
+    monkeypatch.setattr(full, "_year_cal", real_cal)        # 两个离线桩换回真身，只桩最底层取数
+    monkeypatch.setattr(full, "_year_frame", real_frame)
+    n = []
+    cal = {"anchor_label": "FY2026"}
+
+    def fake(code, **k):
+        n.append(code)
+        return cal
+    monkeypatch.setattr(dcf, "calibrate_only", fake)
+    got = []
+    monkeypatch.setattr(_A, "year_frame_note", lambda c, us: got.append(("口径", c)) or "口径")
+    monkeypatch.setattr(_A, "balance_year_note", lambda c: got.append(("平衡点", c)) or "平衡点")
+    full.run_brief("600183", _PhaseR(), date(2026, 10, 12), tmp_path, "xhl")
+    assert n == ["600183"], f"校准了 {len(n)} 次"
+    assert got == [("口径", cal), ("平衡点", cal)], got
 
 
 def test_下游提示词含争议说明_辩论一的ctx(tmp_path, monkeypatch):
