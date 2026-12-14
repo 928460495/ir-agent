@@ -29,6 +29,12 @@ from ir_agent.citation import REF_RE, _LABELS
 
 # 增长率、百分比换算里的常数，原文不会写；计划层面的决定
 FORMULA_OPERAND_EXEMPT = {"1", "100"}
+# 单位换算常数（审查 2026-12-14 3.7）：10 的整数次幂（10…10¹²）不要求出处，`10^n` 整段同理；
+# 末尾 `× 100%` 表示结果按百分数写。放宽的只是操作数出处，算式结果照旧要重算吻合。
+_POW10_OPERAND = re.compile(r"10{1,12}")
+_POW10_SPAN = re.compile(r"10\s*(?:\^|\*\*)\s*\d+")
+_PCT_TAIL = re.compile(r"\s*[×*]\s*100\s*[%％]\s*$")
+_MAX_POW10 = 12
 
 _NUM = re.compile(r"\d+(?:\.\d+)?")
 _SENT_ID = re.compile(r"\[S\d+\]")
@@ -240,6 +246,13 @@ def _eval(node: ast.AST, names: Mapping[str, Fraction] | None = None) -> Fractio
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
         v = _eval(node.operand, names)
         return -v if isinstance(node.op, ast.USub) else v
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+        # 只认 10 的 0–12 次整数幂（单位换算）；先看结构再求值，`9^9^9` 这类不会真算
+        b, e = node.left, node.right
+        if (isinstance(b, ast.Constant) and type(b.value) is int and b.value == 10
+                and isinstance(e, ast.Constant) and type(e.value) is int and 0 <= e.value <= _MAX_POW10):
+            return Fraction(10) ** e.value
+        raise ValueError("不支持的写法")
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
         a, b = _eval(node.left, names), _eval(node.right, names)
         if isinstance(node.op, ast.Add):
@@ -253,7 +266,8 @@ def _eval(node: ast.AST, names: Mapping[str, Fraction] | None = None) -> Fractio
 
 
 def _recompute(expr: str, names: Mapping[str, Fraction] | None = None) -> Fraction:
-    s = expr.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-").replace("—", "-").strip()
+    s = (expr.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-").replace("—", "-")
+         .replace("^", "**").strip())
     return _eval(ast.parse(s, mode="eval"), names)
 
 
@@ -295,7 +309,11 @@ def _check_formula(f: _Formula, pages: list[str], sid: int | None,
                 missing.append(ref)
         return f" {slots[ref]} "
 
-    expr = REF_RE.sub(slot, f.expr)
+    src = f.expr
+    pct = bool(m_pct := _PCT_TAIL.search(src))
+    if pct:
+        src = src[:m_pct.start()]                # 末尾 × 100%：结果按百分数写，比对时乘 100
+    expr = REF_RE.sub(slot, src)
     if missing:
         return [NumIssue(sid, raw, "算式占位符取不到值",
                          f"占位符 {r} 在账本里取不到研究时点可见的值") for r in missing]
@@ -303,15 +321,16 @@ def _check_formula(f: _Formula, pages: list[str], sid: int | None,
         v = _recompute(expr, names)
     except (SyntaxError, ValueError, ZeroDivisionError, RecursionError) as e:
         return [NumIssue(sid, raw, "算式无法解析", f"解析不了：{e.__class__.__name__}")]
-    ops = list(dict.fromkeys(_NUM.findall(REF_RE.sub(" ", f.expr))))
-    miss = [o for o in ops if o not in FORMULA_OPERAND_EXEMPT
+    ops = list(dict.fromkeys(_NUM.findall(_POW10_SPAN.sub(" ", REF_RE.sub(" ", src)))))
+    miss = [o for o in ops if o not in FORMULA_OPERAND_EXEMPT and not _POW10_OPERAND.fullmatch(o)
             and not any(has_number(p, o) for p in pages)]
     if miss:
         return [NumIssue(sid, raw, "算式操作数找不到",
                          f"操作数 {o} 在所引出处里找不到") for o in miss]
     if f.x is None:
         return []
-    ok = _close(f.x, v) or (f.unit != "" and _close(f.x, v * 100))
+    ok = (_close(f.x, v * 100) if pct
+          else _close(f.x, v) or (f.unit != "" and _close(f.x, v * 100)))
     if ok:
         return []
     return [NumIssue(sid, raw, "算式不等",

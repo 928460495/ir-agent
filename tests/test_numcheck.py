@@ -190,9 +190,10 @@ def test_算式占位符_账本取不到值_说清楚不报语法错误():
 
 
 def test_算式占位符与字面操作数混用_字面数仍要有出处():
-    t = f"折算 4.7（算式：({REV} − {US}) ÷ {REV} × 10）"
+    # 系数用 7：10 的整数次幂是单位换算常数，免出处（审查 2026-12-14 3.7）
+    t = f"折算 3.3（算式：({REV} − {US}) ÷ {REV} × 7）"
     assert N.check(t, [], refs=REFS)[0].kind == "算式操作数找不到"
-    assert N.check(t, ["系数 10"], refs=REFS) == []
+    assert N.check(t, ["系数 7"], refs=REFS) == []
 
 
 def test_标签里写占位符算式_期间年份不当声明数字():
@@ -250,3 +251,45 @@ def test_标签体里的数据数字照核_期间标签豁免(t, want):
 def test_账本值不是有限数_算式报取不到值不崩():
     out = N.check(ADBE_R1, [], refs={REV: Decimal("NaN"), US: REFS[US]})
     assert [i.kind for i in out] == ["算式占位符取不到值"]
+
+
+# ── 2026-12-14 审查 3.7：算式写得出单位换算（÷ 1000000、÷ 10^6、末尾 × 100%）──
+SRC_1214 = ["分部收入 3.01 亿元，营收 6.87 亿元"]
+REFS_1214 = {"[[seg_rev.de@2025FY]]": __import__("decimal").Decimal("5864000000")}
+
+
+@pytest.mark.parametrize("text", [
+    "体验收入 5864（算式：[[seg_rev.de@2025FY]] ÷ 1000000）",
+    "体验收入 5864（算式：[[seg_rev.de@2025FY]] ÷ 10^6）",
+])
+def test_十的整数次幂换算免出处(text):
+    assert N.check(text, SRC_1214, refs=REFS_1214) == []
+
+
+@pytest.mark.parametrize("text", ["占比 43.8%（算式：3.01 ÷ 6.87 × 100%）",
+                                  "占比 43.8（算式：3.01 ÷ 6.87 × 100%）"])
+def test_末尾乘百分之百按百分数比(text):
+    assert N.check(text, SRC_1214) == []
+
+
+def test_非十次幂操作数照旧要出处():
+    got = N.check("占比 0.43（算式：3.01 ÷ 7）", SRC_1214)
+    assert [i.kind for i in got] == ["算式操作数找不到"]
+
+
+def test_换算后结果不等照旧报():
+    got = N.check("体验收入 586（算式：[[seg_rev.de@2025FY]] ÷ 10^6）", SRC_1214, refs=REFS_1214)
+    assert [i.kind for i in got] == ["算式不等"]
+
+
+@pytest.mark.parametrize("expr", ["10^13", "2^3", "9^9^9", "10^-1", "10^1.5"])
+def test_越界幂次不真算(expr):
+    got = N.check(f"x 1（算式：6.87 × {expr}）", SRC_1214)
+    assert [i.kind for i in got] == ["算式无法解析"]
+
+
+def test_提示词写明单位换算写法_审查1214():
+    from ir_agent import methodology
+    from ir_agent import review_prompts as RP
+    assert "÷ 10^6" in RP.NUMBER_RULES and "× 100%" in RP.NUMBER_RULES
+    assert "÷ 10^6）" in methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
