@@ -2102,6 +2102,7 @@ def _check_factors(a: AssumptionSet, years: int, decomps,
         a.decomps = list(decomps)
     if facts.blocking:
         return
+    given_margin = base_margin           # 调用方给的账本毛利率；没给时下面回落 0.10，不能拿它对账
     if base_margin is None:
         base_margin = Decimal("0.10")
     try:
@@ -2109,8 +2110,50 @@ def _check_factors(a: AssumptionSet, years: int, decomps,
         a.margin_bases = margin_bases(a, base_margin, anchor)
         facts.problems += _monotonic_problems(a, base_margin, a.margin_bases)
         facts.problems += _anchor_split_problems(a, base_margin)
+        if m.mode == "水平":
+            _year0_reconcile(a, base_margin, given_margin, facts)
     except AssumeFailed as e:
         facts.blocking.append(str(e))
+
+
+# 水平模式第 0 年对账（审查 2026-12-14 3.3，用户定甲方案）：第 0 年是历史，合成值必须等于报表。
+# 差出数量级 = 计算错误 → 算不下去（阶段③ 退回补丁，阶段④ 签了名也停）；合理近似（分部
+# 加总缺「其他」、量×价用行业均价）落在中档 → 事实交审核者。
+Y0_REV_FACT, Y0_REV_BLOCK = Decimal("0.02"), Decimal("0.50")
+Y0_GM_FACT, Y0_GM_BLOCK = Decimal("0.02"), Decimal("0.10")
+_Y0_HINT = "多半是某个基期值或常量的单位、数量级错了（来源为账本的基期值也要查）"
+
+
+def _fmt_amt(v: Decimal) -> str:
+    s = f"{v:,.2f}"
+    return s.rstrip("0").rstrip(".")
+
+
+def _year0_reconcile(a: AssumptionSet, base_margin: Decimal, given_margin: Decimal | None,
+                     facts: "Facts") -> None:
+    p = _simulate(a, Case.BASE, base_margin)        # 第 0 年由基期因子算出，与档位无关
+    unit = "亿元"                                    # 与 `_base_revenue_scale`、工作簿同口径
+    if p.revenue0 is not None:
+        if a.base_revenue is None:
+            facts.problems.append("水平模式第 0 年合成营收：报表没有第 0 年营收，无法对账")
+        elif a.base_revenue != 0:
+            dev = p.revenue0 / a.base_revenue - 1
+            if abs(dev) > Y0_REV_FACT:
+                msg = (f"水平模式第 0 年合成营收 {_fmt_amt(p.revenue0)} {unit}，报表 "
+                       f"{_fmt_amt(a.base_revenue)} {unit}，相差 {dev:+.1%}")
+                if abs(dev) > Y0_REV_BLOCK:
+                    facts.blocking.append(f"{msg}：{_Y0_HINT}")
+                else:
+                    facts.problems.append(f"{msg}（第 0 年是历史，合成应与报表吻合；请说明差在哪）")
+    if p.margin0 is not None and given_margin is not None:
+        diff = p.margin0 - Decimal(given_margin)
+        if abs(diff) > Y0_GM_FACT:
+            msg = (f"水平模式第 0 年合成毛利率 {p.margin0:.2%}，报表 {Decimal(given_margin):.2%}，"
+                   f"相差 {diff * 100:+.1f} 个百分点")
+            if abs(diff) > Y0_GM_BLOCK:
+                facts.blocking.append(f"{msg}：{_Y0_HINT}")
+            else:
+                facts.problems.append(f"{msg}（第 0 年是历史，合成应与报表吻合；请说明差在哪）")
 
 
 def _anchor_split_problems(a: AssumptionSet, base_margin: Decimal) -> list[str]:

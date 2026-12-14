@@ -2511,11 +2511,14 @@ def _require_opex(a, path) -> None:
 
 def _stop_if_uncomputable(facts) -> None:
     """第二阶段唯一会停下的情况：批准的判断项**算不下去**（缺年份、缺基期、重复
-    行、公式算不动 —— 多半是人手改坏了 JSON）。内容上的问题（三档、单调、依据、
+    行、公式算不动 —— 多半是人手改坏了 JSON），或水平模式第 0 年与报表差出数量级
+    （2026-12-14 用户定：第 0 年是历史，差出 50% / 10pp 是计算错误，签了名也停）。内容上的问题（三档、单调、依据、
     平衡点）不再拦人批准过的判断项（子项目三）。"""
     if facts.blocking:
         raise SystemExit("批准的判断项算不下去，无法建模：\n"
-                         + "\n".join(f"  - {x}" for x in facts.blocking))
+                         + "\n".join(f"  - {x}" for x in facts.blocking)
+                         + "\n改 out 目录下 assumptions.json 里对应的因子单位、基期值或常量后，"
+                           "重新运行 --value --approved-by。")
 
 
 def _human_edit_lines(edits: list[str]) -> list[str]:
@@ -3843,7 +3846,8 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     except dcf.DcfUnavailable:
         anchor = None
     # **只计算，不再判断**（子项目三）：人在门③ 签了字，AI 审核也已在第一阶段
-    # 做过；这里只看算不算得下去（缺年份、缺基期、重复行、公式算不动）。此前
+    # 做过；这里只看算不算得下去（缺年份、缺基期、重复行、公式算不动），或第 0 年
+    # 与报表差出数量级（2026-12-14 用户定：签了名也停 —— 那是计算错误，不是内容判断）。此前
     # 这里会把人批准的判断项再按内容闸门拒绝一遍 —— 600584 实测，人批准了，
     # 建模前一刻又被拒，人工门被架空。
     # 首年填写值与锚定值不一致（人改了首年 / 旧文件）：check() 会改写两标量首年行，先取证（终审 I1）

@@ -433,3 +433,49 @@ def test_不带数量词的非金额单位_原值(fu, unit):
 @pytest.mark.parametrize("unit", ["百分比", "%", "pp"])
 def test_比率填百分数因子_乘100_百分比不当前缀(unit):
     assert _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.85", "ratio")])["商业占比"].value == 85
+
+
+# ── 2026-12-14 审查 3.3：水平模式第 0 年合成值与报表对账（甲方案：>50% / >10pp 算不下去）──
+
+class TestYear0Reconcile:
+    # LEVEL：营收 = 量 × 价；_level_lines 基期 量=100、本=7.2；_ledger(asp) 给 价。
+    # _ledger 自带 revenue=2000000000（as_of 4-1）；这里再放一条 as_of 4-2 的，get 取较晚的那条
+    def _run(self, rev_yuan, asp="9.5", base_margin=D("0.25")):
+        led = _ledger(asp)
+        led.put(Fact(key="revenue", value=D(rev_yuan), unit="x", period="2025FY",
+                     as_of=date(2026, 4, 2), source_id="t", method=Method.REPORTED))
+        a = assume.parse(_level_lines(), 1, decomps=LEVEL)
+        return _check(a, 1, LEVEL, ledger=led, base_margin=base_margin)
+
+    def test_吻合不报(self):          # 100 × 9.5 = 950 亿元
+        f = self._run("95000000000")
+        assert not [x for x in f.blocking + f.problems if "第 0 年合成" in x]
+
+    def test_中档偏差记事实(self):     # 950 对 1000：−5%
+        f = self._run("100000000000")
+        assert any("水平模式第 0 年合成营收" in x for x in f.problems)
+        assert not any("第 0 年合成" in x for x in f.blocking)
+
+    def test_数量级错误硬拦(self):     # 950 对 20：+4650%
+        f = self._run("2000000000")
+        assert any("水平模式第 0 年合成营收" in x and "数量级" in x for x in f.blocking)
+
+    def test_毛利率大偏差硬拦(self):   # (9.5−7.2)/9.5 = 24.2% 对 40%
+        f = self._run("95000000000", base_margin=D("0.40"))
+        assert any("水平模式第 0 年合成毛利率" in x for x in f.blocking)
+
+    def test_毛利率中档偏差记事实(self):   # 24.2% 对 30%
+        f = self._run("95000000000", base_margin=D("0.30"))
+        assert any("水平模式第 0 年合成毛利率" in x for x in f.problems)
+        assert not any("第 0 年合成" in x for x in f.blocking)
+
+    def test_没给基期毛利率不比(self):
+        f = self._run("95000000000", base_margin=None)
+        assert not any("第 0 年合成毛利率" in x for x in f.blocking + f.problems)
+
+
+def test_阶段4第0年大偏差也停_签了名也停():
+    from ir_agent import full
+    with pytest.raises(SystemExit) as e:
+        full._stop_if_uncomputable(assume.Facts(blocking=["水平模式第 0 年合成营收 950 亿元，报表 20 亿元"]))
+    assert "assumptions.json" in str(e.value) and "--value" in str(e.value)
