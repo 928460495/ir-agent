@@ -399,8 +399,10 @@ def _checked_text(text: str) -> tuple[str, str] | None:
         parts = assume._cells(m.group(1))
         return (parts[5] if len(parts) > 5 else ""), " ".join(parts[2:5])
     if (m := assume._BASE_LINE.search(text)):
+        # 不足两栏（只写因子名、说明行、第一栏后的句号把竖线切到下一句）：没有取值可核，不崩 ——
+        # 解析器记「基期一行字段不足 3 段，没读进来」交审核者（2026-12-14 ADBE-1213 阶段③ IndexError）
         parts = assume._cells(m.group(1))
-        return " | ".join(parts[2:]), parts[1]
+        return " | ".join(parts[2:]), (parts[1] if len(parts) > 1 else "")
     if (m := assume._ANCHOR_EXPLAIN_RE.match(text)):
         return m.group(1), ""
     return None

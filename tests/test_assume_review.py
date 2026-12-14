@@ -746,3 +746,20 @@ def test_停下底稿_两稿都算不下去_存合成稿并写明缺什么_1213(
     assert "缺第 [2] 年" in s.draft_kind and s.draft_kind.endswith("，补齐后才能签）")
     assert "亲改" in s.last_draft
     _same_draft(s)
+
+
+# ── 2026-12-14 ADBE-1213 阶段③：「基期:」句子里没有竖线，代码核对取第二栏崩溃 ──
+
+@pytest.mark.parametrize("draft", [
+    "基期: 创意收入",
+    "基期: 创意收入（FY2025 全年，百万美元）。 | 12030 | 8-K",
+    "基期：以下为水平模式因子的第 0 年取值，单位百万美元。\n基期: 创意收入 | 12030 | 8-K 业绩发布",
+])
+def test_基期行缺竖线_核对不崩(draft):
+    rows = list(AR._checked_sentences(draft))
+    assert rows and all(isinstance(r[2], str) for r in rows)
+
+
+def test_基期行完整_本行取值照旧():
+    (_, _, text, own, is_row), = AR._checked_sentences("基期: 创意收入 | 12030 | 8-K 业绩发布")
+    assert is_row and own == "12030" and text == "8-K 业绩发布"
