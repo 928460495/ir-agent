@@ -18,6 +18,9 @@ _TAIL = "。！？」”)）"
 _URL = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 _LABEL = re.compile(r"\[S\d+\] ?")
 _MARK = re.compile(r"【待人工裁决：[^】]*】")
+# 有序列表序号（2026-12-14 ADBE-1213 门②）：行首「1. 」「- 3. 」的句点不是句末，序号与条目同句 ——
+# 单独成句的「1.」被逐句裸数字核对当成字面值，简报顶部挂了三条误报。
+_LIST_NO = re.compile(r"(?:[-*+]\s*)?\d{1,3}")
 _QUOTES = "「」“”\"'‘’"
 
 
@@ -96,7 +99,8 @@ def split(text: str) -> list[Sent]:
                 i = start
                 continue
             if c in ".!?" and (i + 1 >= n or text[i + 1].isspace()):
-                if c == "." and (_prev_word(text[start:i]) in ABBREV):
+                if c == "." and (_prev_word(text[start:i]) in ABBREV
+                                 or _LIST_NO.fullmatch(text[start:i])):
                     i += 1
                     continue
                 start = emit(i + 1)

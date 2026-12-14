@@ -594,3 +594,14 @@ class TestBriefSoftOk1213:
         out = soft_issues(self.BARE, catalog)
         assert len(out) == 1 and out[0].startswith("S3") and "1000" in out[0], out
         assert soft_issues(TestWriteBodyEnforcesTheContract.GOOD, catalog) == []
+
+
+# ── 2026-12-14 ADBE-1213 门②：简报有序列表的序号「1.」被切成单独一句，逐句核对误报成裸数字 ──
+
+def test_soft_issues_有序列表序号不算裸数字(catalog):
+    from ir_agent.analyst import soft_issues
+    body = ("## 风险提示\n"
+            "1. **营收增速（revenue_growth，方向下调）。** 竞争加剧。\n"
+            "2. **毛利率（gross_margin，方向下调）。** 小幅回落。\n"
+            "3. **费用率（opex_pct_revenue，方向上调）。** 加大投入。\n")
+    assert soft_issues(body, catalog) == []

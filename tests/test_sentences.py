@@ -270,3 +270,19 @@ def test_覆盖改成别的行头_仍拒绝_说明里点出可互换():
                  named={1}, allow_append=False)
     assert ap.rejected and ap.text == COVER
     assert "未覆盖" in ap.rejected[0]
+
+
+# ---- 2026-12-14 ADBE-1213：有序列表序号「1.」不单独成句 ----
+
+def test_有序列表序号与条目同句():
+    from ir_agent import sentences as S
+    t = "风险如下。\n\n1. **营收增速（方向下调）。** 竞争加剧。\n12. 毛利率回落。\n- 3. 费用率上行。\n"
+    texts = [s.text for s in S.split(t)]
+    assert texts[1] == "1. **营收增速（方向下调）。"
+    assert "12. 毛利率回落。" in texts and "- 3. 费用率上行。" in texts
+    assert "".join(s.text + s.sep for s in S.split(t)) == t
+
+
+def test_英文句末的数字照旧断句():
+    from ir_agent import sentences as S
+    assert [s.text for s in S.split("Revenue grew 5. Margin fell.")] == ["Revenue grew 5.", "Margin fell."]
