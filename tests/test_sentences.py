@@ -234,3 +234,39 @@ def test_删格式行_不受这条规则影响():
     from ir_agent import sentences as S
     ap = S.apply(ROW + "丁。", [S.Patch("删", 1, "", "")], named={1}, allow_append=False)
     assert not ap.rejected
+
+
+# ---- 2026-12-14 ADBE-1213：「覆盖」与「未覆盖」可以互换行头 ----
+# 撰写者两轮、审核者亲改都写「改 S14: 未覆盖: 价格 | …」，三次被「行头和各栏都保留」拒掉，
+# 第二审核者看到原句判「仍致命」。两种都是覆盖声明，换行头是正当改法。
+
+COVER = "覆盖: 价格 | 创意增速\n"
+UNCOVER = "未覆盖: 价格 | 资料没有同口径单价、实现价格或客单价，无法因子化；价格影响只体现在板块增速里"
+
+
+def test_覆盖改成未覆盖_生效():
+    from ir_agent import sentences as S
+    ap = S.apply(COVER, [S.Patch("改", 1, UNCOVER, "")], named={1}, allow_append=False)
+    assert not ap.rejected and ap.text.startswith("未覆盖: 价格 | 资料没有")
+
+
+def test_未覆盖改成覆盖_生效():
+    from ir_agent import sentences as S
+    ap = S.apply(UNCOVER + "\n", [S.Patch("改", 1, "覆盖: 价格 | 价格拖累", "")],
+                 named={1}, allow_append=False)
+    assert not ap.rejected and ap.text.startswith("覆盖: 价格 | 价格拖累")
+
+
+def test_覆盖改成未覆盖但没有竖线_仍拒绝():
+    from ir_agent import sentences as S
+    ap = S.apply(COVER, [S.Patch("改", 1, "未覆盖: 价格，资料没有单价", "")],
+                 named={1}, allow_append=False)
+    assert ap.rejected and ap.text == COVER
+
+
+def test_覆盖改成别的行头_仍拒绝_说明里点出可互换():
+    from ir_agent import sentences as S
+    ap = S.apply(COVER, [S.Patch("改", 1, "陷阱: 价格 | 创意增速不是价格", "")],
+                 named={1}, allow_append=False)
+    assert ap.rejected and ap.text == COVER
+    assert "未覆盖" in ap.rejected[0]

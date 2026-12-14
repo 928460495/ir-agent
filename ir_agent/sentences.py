@@ -190,15 +190,26 @@ def _row_head(t: str) -> tuple[str, int] | None:
     return (m.group(1), t.count("|")) if m and "|" in t else None
 
 
+# 可以互换的行头（2026-12-14 ADBE-1213 S14）：同一类声明的两种写法，换行头是正当改法 ——
+# 「覆盖: 价格 | 创意增速」被判错配，改成「未覆盖: 价格 | 为什么不能因子化」。
+_SWAPPABLE = ({"覆盖", "未覆盖"},)
+
+
+def _same_kind(a: str, b: str) -> bool:
+    return a == b or any(a in g and b in g for g in _SWAPPABLE)
+
+
 def _row_guard(k: int, old: str, new: str) -> str:
-    """改写格式行：新句行头相同、竖线不少于原句才收；否则返回拒绝理由。"""
+    """改写格式行：新句行头相同（或同组可互换）、竖线不少于原句才收；否则返回拒绝理由。"""
     head = _row_head(old)
     if head is None:
         return ""
     got = _row_head(new)
-    if got is not None and got[0] == head[0] and got[1] >= head[1]:
+    if got is not None and _same_kind(got[0], head[0]) and got[1] >= head[1]:
         return ""
-    return f"S{k} 是「{head[0]}：」格式行，要整行重写，行头和各栏都保留"
+    alt = [h for g in _SWAPPABLE if head[0] in g for h in sorted(g - {head[0]})]
+    hint = "".join(f"；也可以整行改成「{h}：」行，同样用竖线分栏" for h in alt)
+    return f"S{k} 是「{head[0]}：」格式行，要整行重写，行头和各栏都保留{hint}"
 
 
 def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: bool) -> Applied:
