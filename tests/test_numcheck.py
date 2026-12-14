@@ -293,3 +293,10 @@ def test_提示词写明单位换算写法_审查1214():
     from ir_agent import review_prompts as RP
     assert "÷ 10^6" in RP.NUMBER_RULES and "× 100%" in RP.NUMBER_RULES
     assert "÷ 10^6）" in methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
+
+
+def test_算式只有免出处的数_不能凭空成立_终审I1():
+    """10^6、10 × 100 这类只含豁免数的算式，结果等于凭空写；必须有占位符或一个有出处的操作数。"""
+    for t in ("规模 1000000（算式：10^6）", "规模 1000（算式：10 × 100）"):
+        assert [i.kind for i in N.check(t, SRC_1214)] == ["算式操作数找不到"]
+    assert N.check("规模 1000（算式：10 × 100）", SRC_1214, strict=True)[0].kind == "算式操作数找不到"

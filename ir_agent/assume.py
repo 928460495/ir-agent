@@ -188,7 +188,9 @@ def _split_unit(unit: str) -> tuple[Decimal, str]:
     if u in _PP_UNITS or u[:2] in ("百分", "千分", "万分"):
         return Decimal(1), u
     for word, scale in _PREFIX:
-        if u.startswith(word) and len(u) > len(word):
+        if u == word:                            # 单写数量词（「万」「亿」）：余下部分为空（终审 I2）
+            return Decimal(scale), ""
+        if u.startswith(word):
             rest = _UNIT_ALIAS.get(u[len(word):], u[len(word):])
             return Decimal(scale), rest
     return Decimal(1), u

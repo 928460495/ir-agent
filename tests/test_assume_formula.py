@@ -479,3 +479,13 @@ def test_阶段4第0年大偏差也停_签了名也停():
     with pytest.raises(SystemExit) as e:
         full._stop_if_uncomputable(assume.Facts(blocking=["水平模式第 0 年合成营收 950 亿元，报表 20 亿元"]))
     assert "assumptions.json" in str(e.value) and "--value" in str(e.value)
+
+
+@pytest.mark.parametrize("fu, unit, want", [
+    ("万", "亿", D("5")),           # 单写数量词：同为「纯数量词」，按倍数换算（终审 I2）
+    ("家", "万", None),             # 一边带数量词、余下部分不同 → 不猜
+    ("x", "亿", None),
+])
+def test_单写数量词的单位不当原值_终审I2(fu, unit, want):
+    got = _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "50000", fu)])
+    assert (got["商业占比"].value if "商业占比" in got else None) == want

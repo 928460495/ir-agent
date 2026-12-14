@@ -327,6 +327,12 @@ def _check_formula(f: _Formula, pages: list[str], sid: int | None,
     if miss:
         return [NumIssue(sid, raw, "算式操作数找不到",
                          f"操作数 {o} 在所引出处里找不到") for o in miss]
+    if not slots and not [o for o in ops if o not in FORMULA_OPERAND_EXEMPT
+                          and not _POW10_OPERAND.fullmatch(o)]:
+        # 只有 1、100、10 的整数次幂：结果等于凭空写（终审 I1）
+        return [NumIssue(sid, raw, "算式操作数找不到",
+                         "算式里没有一个有出处的操作数（只有 1、100、10 的整数次幂），"
+                         "要挂占位符或写出原文里的数")]
     if f.x is None:
         return []
     ok = (_close(f.x, v * 100) if pct
