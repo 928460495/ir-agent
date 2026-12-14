@@ -38,6 +38,8 @@ _UNCOVER = keyed("未覆盖")
 _MODE = keyed("模式")
 _FACTOR = keyed("因子")
 _CONST = keyed("常量")
+# 数值栏写成「0.438（算式：3.01 ÷ 6.87）」也读得出：算式交 numcheck 核，公式只代入结果（2026-12-14）
+_CONST_FORMULA = re.compile(r"\s*[（(]\s*算式\s*[:：].*$")
 _FORMULA = keyed("公式")
 _APPROACH = keyed("路径")
 
@@ -161,7 +163,7 @@ def _parse_formulas(text: str) -> Methodology:
                 f"不逐年判断的数，得说清它从哪来。得到 {h.group(1)!r}")
         _check_name(parts[0], "常量名")
         try:
-            consts.append(Constant(parts[0], parse_constant(parts[1]), parts[2]))
+            consts.append(Constant(parts[0], parse_constant(_CONST_FORMULA.sub("", parts[1])), parts[2]))
         except FormulaInvalid as e:
             raise MethodologyFailed(str(e)) from e
     declared = {f.short for f in factors} | {c.name for c in consts}
@@ -451,6 +453,9 @@ PROMPT = """你正在为一份 A 股公司研究报告做**方法论预研**。
   `[[key@期间]]`，代码会拿账本值核对；数值栏本身不能写占位符（公式要直接代入数字）。
   只抄数字和 %，不带金额单位；比率带 %。金额常量要与营收单位（{revenue_unit}）一致：
   账本显示值的单位不同时，抄原值并在公式里换算，不要自己换算后再写（换算出的数核不到）。
+- 算出来的常量（原文没有这个数，由原文两个数相除之类得来）：数值栏写结果，出处栏写（算式：…），
+  如 `常量: 高端占比 | 0.438 | 上年分产品收入：高端 30.1 ÷ 营收 68.7（算式：30.1 ÷ 68.7）`；
+  操作数照抄原文，代码重算后与数值栏比对（按数值栏的小数位四舍五入）。不写算式，原文里找不到的结果会被退回。
 
 **检索词**
 

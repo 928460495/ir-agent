@@ -611,8 +611,31 @@ def _checked_fields(line: str) -> str:
         return parts[3] if len(parts) > 3 else ""
     if (h := M._CONST.search(line)):
         parts = M._fields(h.group(1))
-        return " | ".join(parts[1:3])
+        if len(parts) < 3:
+            return " | ".join(parts[1:3])
+        return " | ".join(_attach_src_formula(parts[1], parts[2]))
     return ""
+
+
+def _attach_src_formula(value: str, src: str) -> tuple[str, str]:
+    """算出来的常量（2026-12-14 ADBE-1213 S9）：出处栏里**前面没写结果**的第一个「（算式：…）」
+    挪到数值栏后面，成为「数值（算式：…）」交 numcheck 重算比对；出处栏里留下其余文字。
+    数值栏自己已写算式、或出处栏没有这样的算式，原样返回。"""
+    from ir_agent import numcheck
+
+    if "算式" in value:
+        return value, src
+    t = numcheck.page_form(src)
+    for m in re.finditer(r"\(\s*算式\s*:", t):
+        if numcheck._PRE_X.search(t[:m.start()]):
+            continue                      # 紧挨着前面的数：那是它自己的结果，照旧在出处栏里核
+        depth, i = 0, m.start()
+        while i < len(t):
+            depth += {"(": 1, ")": -1}.get(t[i], 0)
+            if depth == 0:
+                return f"{value}{t[m.start():i + 1]}", f"{t[:m.start()]} {t[i + 1:]}"
+            i += 1
+    return value, src
 
 
 def code_issues(draft: str, hay: str, *, ledger=None, as_of=None) -> list[Verdict]:
@@ -642,14 +665,19 @@ def code_issues(draft: str, hay: str, *, ledger=None, as_of=None) -> list[Verdic
                                 refs=numcheck.ref_values(fields, ledger, as_of))
         if issues:
             cm = M._CONST.search(sent.text)
+            cparts = M._fields(cm.group(1)) if cm else []
+            value = (_attach_src_formula(cparts[1], cparts[2])[0] if len(cparts) > 2
+                     else cparts[1] if len(cparts) > 1 else "")
             fatal = (cm is not None and REF_RE.search(fields) is not None
-                     and bool(numcheck.check(M._fields(cm.group(1))[1], srcs, strict=True)))
+                     and bool(numcheck.check(strip_bad_refs(value), srcs, strict=True,
+                                             refs=numcheck.ref_values(fields, ledger, as_of))))
             out.append(Verdict(
                 "代码", f"S{k} 数字核对", "致命" if fatal else FACT_LEVEL,
                 "；".join(f"{i.kind}：{i.detail}" for i in issues)
                 + "（对照年报全文、语料与本行占位符的账本值）",
                 suggest="数字照抄年报或语料里的原数；取自账本的，数值照抄账本值、出处栏挂占位符"
-                        " [[key@期间]]（数值栏不能写占位符）；或删去这个数字",
+                        " [[key@期间]]（数值栏不能写占位符）；算出来的常量，数值栏写结果、出处栏写"
+                        "（算式：a ÷ b），操作数照抄原文，代码重算核对；或删去这个数字",
                 sentences=(k,), origin="code"))
     return out
 

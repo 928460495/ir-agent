@@ -133,3 +133,9 @@ def test_提示词说明账本取值常量的写法():
 def test_提示词说明只抄数字与单位一致_审查M1M2():
     p = methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
     assert "只抄数字和 %" in p and "与营收单位" in p
+
+
+def test_提示词说明算出来的常量写算式_ADBE1213():
+    """2026-12-14：算出来的常量，数值栏写结果、出处栏写（算式：…），代码重算核对。"""
+    p = methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
+    assert "算出来的常量" in p and "出处栏写（算式：" in p

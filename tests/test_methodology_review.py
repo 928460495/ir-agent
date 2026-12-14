@@ -751,3 +751,48 @@ class TestFacts1213:
                          source_id="t", method=Method.REPORTED))
         line = "因子: 差 | 内外销毛利差 | pp | 差为 9.98（算式：([[a@2025FY]] − [[b@2025FY]]) × 100） | 毛利"
         assert R.code_issues(line, "", ledger=led, as_of=AS_OF) == []
+
+
+# ── 2026-12-14 ADBE-1213 阶段②：算出来的常量（数值栏写结果，出处栏写算式，代码重算） ──
+
+class TestComputedConstant1214:
+    """ADBE-1213 S9：「创意占比 | 0.438 | 3.01 billion ÷ 6.87 billion」没有一种写法能过核对 ——
+    0.438 不在原文里、数值栏不能写算式。现在出处栏写（算式：…），代码重算后与数值栏比对。"""
+
+    HAY = "Form 8-K. Creativity subscription revenue was $3.01 billion; total revenue $6.87 billion."
+    TAIL = ("（Q4 占比，暂代上年全年占比）；分部表补齐后替换，与生产力占比之和不得超过 "
+            "[[seg_rev.segment.DigitalMedia@2025FY]] ÷ [[revenue@2025FY]]")
+
+    def _line(self, value, expr):
+        return (f"常量: 创意占比 | {value} | 8-K 中 Q4 Creativity 订阅收入 3.01 billion ÷ "
+                f"营收 6.87 billion（算式：{expr}）" + self.TAIL)
+
+    def test_出处栏写算式_重算等于数值_通过(self):
+        assert R.code_issues(self._line("0.438", "3.01 ÷ 6.87"), self.HAY) == []
+
+    def test_出处栏写算式_数值写百分比_通过(self):
+        assert R.code_issues(self._line("43.8%", "3.01 ÷ 6.87"), self.HAY) == []
+
+    def test_出处栏算式重算不等_挂占位符仍致命(self):
+        out = R.code_issues(self._line("0.45", "3.01 ÷ 6.87"), self.HAY)
+        assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "致命")]
+        assert "算式不等" in out[0].why
+
+    def test_出处栏算式操作数找不到_挂占位符仍致命(self):
+        out = R.code_issues(self._line("0.438", "3.01 ÷ 6.88"), self.HAY)
+        assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "致命")]
+        assert "6.88" in out[0].why
+
+    def test_数值栏写算式_也能读数也能核(self):
+        line = ("常量: 创意占比 | 0.438（算式：3.01 ÷ 6.87） | 8-K 中 Q4 Creativity 订阅收入 "
+                "3.01 billion ÷ 营收 6.87 billion" + self.TAIL)
+        assert R.code_issues(line, self.HAY) == []
+        m = parse_meth(CHANGE.replace("常量: 上期稼动率 | 78%", "常量: 上期稼动率 | 78%（算式：78 ÷ 100）"))
+        assert m.model.constants[0].value == D("0.78")
+
+    def test_原样不写算式_仍致命_建议指出算式写法(self):
+        line = ("常量: 创意占比 | 0.438 | 8-K 中 Q4 Creativity 订阅收入 3.01 billion ÷ "
+                "营收 6.87 billion" + self.TAIL)
+        out = R.code_issues(line, self.HAY)
+        assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "致命")]
+        assert "（算式：" in out[0].suggest
