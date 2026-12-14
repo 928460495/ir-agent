@@ -105,7 +105,9 @@ def main(argv: list[str] | None = None) -> int:
     # 或用分析时点之后才披露的数去配旧稿（前视）。后续阶段（--brief / --assume / --value）同一规矩
     # （2026-12-03，NVDA-1202：阶段② 跨过零点没写 --as-of，按次日重取行情、改写了 state.json）——
     # 没给时点就沿用目录的；给了对不上就拒绝，要换时点另开新目录从 --analyse 重跑。
-    for flag in ("views", "brief", "assume", "value"):
+    # --analyse 在已有产物目录里原地重跑同一规矩（2026-12-14，ADBE-1213：不写 --as-of 会按当天重取行情，
+    # 与已通过的宏观、产业链稿不在同一时点）；新目录没有 state.json，照旧取今天。
+    for flag in ("views", "analyse", "brief", "assume", "value"):
         d = getattr(a, flag)
         if not d or (flag != "views" and not (Path(d) / "state.json").exists()):
             continue

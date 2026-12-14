@@ -58,3 +58,26 @@ def test_没有状态文件时不拦_照旧取今天(tmp_path, monkeypatch):
     seen = _stop_at_run(monkeypatch)
     cli.main(["NVDA", "--year", "2026", "--brief", str(tmp_path), "--verified-by", "xl"])
     assert seen["as_of"] == date.today()
+
+
+# ── 2026-12-14（ADBE-1213 原地重跑）：--analyse 在已有产物目录里重跑，同一规矩 ─────────────
+
+def test_原地重跑第一阶段没给时点就沿用产物目录的(tmp_path, monkeypatch):
+    _state(tmp_path)
+    seen = _stop_at_run(monkeypatch)
+    cli.main(["NVDA", "--year", "2026", "--analyse", str(tmp_path)])
+    assert seen["as_of"] == date(2026, 12, 2)
+
+
+def test_原地重跑第一阶段时点不符时拒绝且不开跑(tmp_path, monkeypatch, capsys):
+    _state(tmp_path)
+    seen = _stop_at_run(monkeypatch)
+    assert cli.main(["NVDA", "--year", "2026", "--analyse", str(tmp_path), "--as-of", "2026-12-03"]) == 2
+    err = capsys.readouterr().err
+    assert "分析时点" in err and "新目录" in err and "as_of" not in seen
+
+
+def test_新目录跑第一阶段照旧取今天(tmp_path, monkeypatch):
+    seen = _stop_at_run(monkeypatch)
+    cli.main(["NVDA", "--year", "2026", "--analyse", str(tmp_path / "新目录")])
+    assert seen["as_of"] == date.today()
