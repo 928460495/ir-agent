@@ -172,29 +172,50 @@ class Row:
 _PP_UNITS = frozenset({"pp", "%", "百分比"})
 
 
-# 金额单位 → (币种, 相对元 / 美元的倍数)。ADBE-1213：账本美元原值 5,864,000,000 填进「百万美元」
-# 因子没换算，基期营收放大百万倍，首年合成营收增速 −100%。
-_MONEY_SCALE = {"元": ("CNY", 1), "CNY": ("CNY", 1), "万元": ("CNY", 10 ** 4), "亿元": ("CNY", 10 ** 8),
-                "美元": ("USD", 1), "USD": ("USD", 1), "百万美元": ("USD", 10 ** 6),
-                "亿美元": ("USD", 10 ** 8)}
+# 单位 = 数量词前缀 + 余下部分（审查 2026-12-14 3.1）。ADBE-1213：账本美元原值 5,864,000,000 填进
+# 「百万美元」因子没换算，基期营收放大百万倍，首年合成营收增速 −100%；行业规模（单位「元」、币种为空）
+# 挂到「亿元」因子上同样会放大 1 亿倍。换算看单位本身，不看币种字段有没有填。
+_PREFIX = (("十亿", 10 ** 9), ("千万", 10 ** 7), ("百万", 10 ** 6), ("十万", 10 ** 5),
+           ("亿", 10 ** 8), ("万", 10 ** 4), ("千", 10 ** 3), ("百", 100), ("十", 10))
+_UNIT_ALIAS = {"CNY": "元", "USD": "美元"}
+_MONEY_BASE = {"元": "CNY", "美元": "USD"}
+
+
+def _split_unit(unit: str) -> tuple[Decimal, str]:
+    """单位 → (数量词倍数, 余下部分)：「十亿美元」→ (10⁹, 美元)，「万元/吨」→ (10⁴, 元/吨)。
+    百分比、百分点、千分比之类整词不拆（「百分比」不是「百 + 分比」）。"""
+    u = _UNIT_ALIAS.get((unit or "").strip(), (unit or "").strip())
+    if u in _PP_UNITS or u[:2] in ("百分", "千分", "万分"):
+        return Decimal(1), u
+    for word, scale in _PREFIX:
+        if u.startswith(word) and len(u) > len(word):
+            rest = _UNIT_ALIAS.get(u[len(word):], u[len(word):])
+            return Decimal(scale), rest
+    return Decimal(1), u
 
 
 def _as_unit(fact, unit: str) -> Decimal | None:
-    """账本原值换算成因子声明的单位；换不了（币种不一致）返回 None，交 AI 补填。
+    """账本原值换算成因子声明的单位；换不了返回 None，交 AI 补填并给依据。**唯一的换算处**
+    （阶段② 试算、账本声明展示、阶段③④ 基期填充都经 `ledger_base` 调它）。
 
-    账本的 ratio 存小数（稼动率 0.85、份额变化 -0.0139），因子声明 % 或 pp 时填的
-    是百分数（85、-1.39）—— 不换算，基期值与 AI 逐年填的值差 100 倍，同一条序列
-    从第 0 年到第 1 年凭空跳 100 倍（中国巨石 2026-10-18 试跑）。声明「变化率」的
-    因子本身就是小数口径，原样取。金额按 `_MONEY_SCALE` 缩放（美元 → 百万美元除以 10⁶）。
+    - 比率：账本存小数（稼动率 0.85），因子声明 % / pp 时填百分数 85（中国巨石 2026-10-18：
+      不换算，第 0 年到第 1 年凭空跳 100 倍）；声明「变化率」等小数口径的原样取。
+    - 其余拆成「数量词前缀 + 余下部分」：余下部分相同 → 按前缀倍数换算（美元→百万美元、
+      吨→万吨、元/吨→万元/吨）；金额还要核币种。
+    - 余下部分不同：任一边是金额或带数量词 → None（不猜量级）；两边都是不带数量词的非金额
+      单位（x 与 倍）→ 原值。
     """
-    if fact.unit == "ratio" and unit in _PP_UNITS:
-        return fact.value * 100
-    if getattr(fact, "currency", None) and unit in _MONEY_SCALE:
-        cur, scale = _MONEY_SCALE[unit]
-        f_cur, f_scale = _MONEY_SCALE.get(fact.unit, (fact.currency, 1))
-        if cur != fact.currency or f_cur != fact.currency:
+    if fact.unit == "ratio":
+        return fact.value * 100 if unit in _PP_UNITS else fact.value
+    f_scale, f_base = _split_unit(fact.unit)
+    u_scale, u_base = _split_unit(unit)
+    if f_base == u_base:
+        cur = _MONEY_BASE.get(f_base)
+        if cur and getattr(fact, "currency", None) and fact.currency != cur:
             return None
-        return fact.value * f_scale / scale
+        return fact.value * f_scale / u_scale
+    if f_base in _MONEY_BASE or u_base in _MONEY_BASE or f_scale != 1 or u_scale != 1:
+        return None
     return fact.value
 
 
@@ -1973,9 +1994,6 @@ def _write_anchor_rows(a: AssumptionSet, inv: dict, anchor: dict | None = None) 
 
 _RATIO_HINT = re.compile(r"除以|÷|/|占比|比重")
 # 金额类因子的单位。其余单位（比例、%、pp、变化率、x 等）一律不接金额事实
-_MONEY_UNITS = frozenset({"美元", "元", "亿元", "万元", "百万美元", "亿美元", "USD", "CNY"})
-
-
 def _fill_from_ledger(a: AssumptionSet, ledger: FactLedger, as_of: date) -> None:
     """第 0 年取值里账本拿得到的部分（spec 2026-10-14 决定 9：账本有就用账本）。
 
@@ -1995,11 +2013,9 @@ def _fill_from_ledger(a: AssumptionSet, ledger: FactLedger, as_of: date) -> None
             continue
         key, per = have[0].rsplit("@", 1)
         fact = ledger.get(key, per, as_of=as_of)
-        if getattr(fact, "currency", None) and f.unit not in _MONEY_UNITS:
-            continue                                 # 金额填不进比例 / 变化率 / pp 因子
         value = _as_unit(fact, f.unit)
         if value is None:
-            continue                                 # 币种对不上：交 AI 补填并给依据
+            continue                                 # 单位换不了（金额填比例、币种不同）：交 AI 补填
         a.base_values[f.short] = BaseValue(
             value=value, bases=[Basis.fact(f"[[{key}@{per}]]")], source="账本")
     if a.base_revenue is None:

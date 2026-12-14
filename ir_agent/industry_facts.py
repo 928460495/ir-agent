@@ -273,13 +273,13 @@ def industry_facts(agg: IndustryAggregate) -> list[Fact]:
     """
     out: list[Fact] = []
 
-    def add(key, value, unit, period=None, derived=()):
+    def add(key, value, unit, period=None, derived=(), currency=None):
         if value is None:
             return
         out.append(Fact(key=key, value=value, unit=unit,
                         period=period or agg.period, as_of=agg.as_of,
                         source_id=SOURCE_ID, method=Method.COMPUTED,
-                        derived_from=tuple(derived)))
+                        derived_from=tuple(derived), currency=currency))
 
     src = tuple(f"revenue@{agg.period}#{c}" for c in sorted(agg.revenues))
     both = tuple(f"revenue@{p}#{c}" for c in agg.both
@@ -292,7 +292,7 @@ def industry_facts(agg: IndustryAggregate) -> list[Fact]:
         derived=both)
 
     if agg.covered:
-        add("industry.revenue", agg.total, "元", derived=src)
+        add("industry.revenue", agg.total, "元", derived=src, currency="CNY")
         add("industry.cr5", agg.cr5, "ratio", derived=src)
         add("company.market_share", agg.share, "ratio", derived=src)
         add("company.market_share_delta", agg.share_delta, "ratio",

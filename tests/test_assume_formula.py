@@ -400,3 +400,36 @@ def test_账本币种与因子单位不一致_交AI填():
 def test_判断项审核规则_合成对不上不是引擎错误():
     from ir_agent import assume_review as AR
     assert "不会读错" in AR.RULES and "基期值" in AR.RULES
+
+
+# ── 2026-12-14 审查 3.1：按单位结构换算，不依赖币种字段；换不了交 AI ──
+
+@pytest.mark.parametrize("fu, fcur, unit, want", [
+    ("元", None, "亿元", D("5123")),            # industry.revenue：币种为空也按单位换算
+    ("吨", None, "万吨", D("12.3456")),
+    ("美元", "USD", "十亿美元", D("5.864")),     # 最长前缀：十亿 + 美元
+    ("股", None, "亿股", D("0.00123456")),
+    ("元/吨", None, "万元/吨", D("12.3456")),
+])
+def test_按单位结构换算(fu, fcur, unit, want):
+    v = {"元": "512300000000", "美元": "5864000000"}.get(fu, "123456")
+    got = _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", v, fu, fcur)])
+    assert got["商业占比"].value == want
+
+
+@pytest.mark.parametrize("fu, fcur, unit", [
+    ("元", None, "吨"), ("元", "CNY", "美元"), ("美元", "USD", "%"),
+    ("万吨", None, "台"), ("x", None, "万吨"), ("元", "USD", "亿元"),
+])
+def test_换不了的单位交AI(fu, fcur, unit):
+    assert "商业占比" not in _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "100", fu, fcur)])
+
+
+@pytest.mark.parametrize("fu, unit", [("x", "倍"), ("天", "天"), ("x", "元/平方米")])
+def test_不带数量词的非金额单位_原值(fu, unit):
+    assert _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "7.5", fu)])["商业占比"].value == D("7.5")
+
+
+@pytest.mark.parametrize("unit", ["百分比", "%", "pp"])
+def test_比率填百分数因子_乘100_百分比不当前缀(unit):
+    assert _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.85", "ratio")])["商业占比"].value == 85
