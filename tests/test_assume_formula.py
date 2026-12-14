@@ -369,3 +369,34 @@ def test_金额类事实不填给比例因子():
 def test_单个同口径键照旧由代码取():
     got = _fill("[[gross_margin@2025FY]]", "比例", [_fact("gross_margin", "2025FY", "0.82", "ratio")])
     assert got["商业占比"].value == __import__("decimal").Decimal("0.82") and got["商业占比"].source == "账本"
+
+
+# ── 2026-12-14 ADBE-1213 阶段③：金额因子从账本取基期值，美元原值没换成百万美元，基期营收放大百万倍 ──
+
+def test_账本美元换成百万美元():
+    got = _fill("[[seg_rev.segment.DigitalExperience@2025FY]]", "百万美元",
+                [_fact("seg_rev.segment.DigitalExperience", "2025FY", "5864000000", "美元", "USD")])
+    assert got["商业占比"].value == 5864
+
+
+def test_账本元换成亿元与万元():
+    f = [_fact("depreciation_amortization", "2025FY", "5055000000", "元", "CNY")]
+    assert _fill("[[depreciation_amortization@2025FY]]", "亿元", f)["商业占比"].value == D("50.55")
+    assert _fill("[[depreciation_amortization@2025FY]]", "万元", f)["商业占比"].value == 505500
+
+
+def test_账本金额单位相同_原样():
+    got = _fill("[[seg_rev.segment.DigitalExperience@2025FY]]", "美元",
+                [_fact("seg_rev.segment.DigitalExperience", "2025FY", "5864000000", "美元", "USD")])
+    assert got["商业占比"].value == 5864000000
+
+
+def test_账本币种与因子单位不一致_交AI填():
+    got = _fill("[[depreciation_amortization@2025FY]]", "百万美元",
+                [_fact("depreciation_amortization", "2025FY", "5055000000", "元", "CNY")])
+    assert "商业占比" not in got
+
+
+def test_判断项审核规则_合成对不上不是引擎错误():
+    from ir_agent import assume_review as AR
+    assert "不会读错" in AR.RULES and "基期值" in AR.RULES

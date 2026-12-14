@@ -172,16 +172,29 @@ class Row:
 _PP_UNITS = frozenset({"pp", "%", "百分比"})
 
 
-def _as_unit(fact, unit: str) -> Decimal:
-    """账本原值换算成因子声明的单位。
+# 金额单位 → (币种, 相对元 / 美元的倍数)。ADBE-1213：账本美元原值 5,864,000,000 填进「百万美元」
+# 因子没换算，基期营收放大百万倍，首年合成营收增速 −100%。
+_MONEY_SCALE = {"元": ("CNY", 1), "CNY": ("CNY", 1), "万元": ("CNY", 10 ** 4), "亿元": ("CNY", 10 ** 8),
+                "美元": ("USD", 1), "USD": ("USD", 1), "百万美元": ("USD", 10 ** 6),
+                "亿美元": ("USD", 10 ** 8)}
+
+
+def _as_unit(fact, unit: str) -> Decimal | None:
+    """账本原值换算成因子声明的单位；换不了（币种不一致）返回 None，交 AI 补填。
 
     账本的 ratio 存小数（稼动率 0.85、份额变化 -0.0139），因子声明 % 或 pp 时填的
     是百分数（85、-1.39）—— 不换算，基期值与 AI 逐年填的值差 100 倍，同一条序列
     从第 0 年到第 1 年凭空跳 100 倍（中国巨石 2026-10-18 试跑）。声明「变化率」的
-    因子本身就是小数口径，原样取。
+    因子本身就是小数口径，原样取。金额按 `_MONEY_SCALE` 缩放（美元 → 百万美元除以 10⁶）。
     """
     if fact.unit == "ratio" and unit in _PP_UNITS:
         return fact.value * 100
+    if getattr(fact, "currency", None) and unit in _MONEY_SCALE:
+        cur, scale = _MONEY_SCALE[unit]
+        f_cur, f_scale = _MONEY_SCALE.get(fact.unit, (fact.currency, 1))
+        if cur != fact.currency or f_cur != fact.currency:
+            return None
+        return fact.value * f_scale / scale
     return fact.value
 
 
@@ -1984,9 +1997,11 @@ def _fill_from_ledger(a: AssumptionSet, ledger: FactLedger, as_of: date) -> None
         fact = ledger.get(key, per, as_of=as_of)
         if getattr(fact, "currency", None) and f.unit not in _MONEY_UNITS:
             continue                                 # 金额填不进比例 / 变化率 / pp 因子
+        value = _as_unit(fact, f.unit)
+        if value is None:
+            continue                                 # 币种对不上：交 AI 补填并给依据
         a.base_values[f.short] = BaseValue(
-            value=_as_unit(fact, f.unit),
-            bases=[Basis.fact(f"[[{key}@{per}]]")], source="账本")
+            value=value, bases=[Basis.fact(f"[[{key}@{per}]]")], source="账本")
     if a.base_revenue is None:
         pers = annual_periods(ledger, as_of, years=1)
         if pers:
