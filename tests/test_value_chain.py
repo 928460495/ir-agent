@@ -340,3 +340,21 @@ def test_格式说明_行业规模数值栏加标签():
 def test_行业规模数值栏带标签_读得出():
     v = VC.parse(_out().replace("| 7803 |", "| ⟨7803⟩ |"))
     assert v.size.value == D("7803") and v.size.period == "2025FY"
+
+
+# ── 2026-12-15 与 us-ir-agent 对齐（8d3c424）：多条行业规模逐行读，优先取有账本外依据的那条 ──
+def test_多条行业规模时取有外部依据的那条_账本复述不算外部规模():
+    text = (f"行业规模: 账本同业样本营收合计 | 6000 | 亿元 | {P} | [[industry.revenue@{P}]]\n"
+            f"行业规模: 规模以上白酒企业营业收入 | 7803 | 亿元 | {P} | 「{Q_SIZE}」——甲证券《白酒行业深度》\n")
+    view = VC.parse(text, _corpus())
+    assert view.size is not None and view.size.value == D("7803")
+
+
+def test_只有账本依据的行业规模不另记外部规模_也不报错(tmp_path):
+    from ir_agent import full
+    from ir_agent.basis import Basis
+    from ir_agent.sources.snapshot import SnapshotStore
+    from ir_agent.value_chain import SizeClaim
+    size = SizeClaim(label="账本合计", value=D(1), unit="亿元", period=P,
+                     bases=[Basis.fact(f"[[industry.revenue@{P}]]")])
+    assert full._size_source(size, Corpus(as_of=AS_OF), SnapshotStore(tmp_path)) == (None, "")
