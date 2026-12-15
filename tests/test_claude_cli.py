@@ -373,3 +373,38 @@ class TestUserSettingsIsolation:
         assert cmd.count("--model") == 1
         assert cmd[cmd.index("--model") + 1] == "claude-opus-5"
         assert "sonnet" not in cmd
+
+
+# ── 2026-12-15 审查 3.14：子进程不继承取数 key（纵深防御），保留 ANTHROPIC_API_KEY ──
+def test_子进程去掉取数key(monkeypatch):
+    import subprocess
+
+    from ir_agent.clients import claude_cli
+    for k in ("FMP_API_KEY", "TIINGO_API_KEY", "FRED_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(k, "v")
+    seen = {}
+
+    class P:
+        returncode, stdout, stderr = 0, "{}", ""
+
+    def run(cmd, **kw):
+        seen.update(kw)
+        return P()
+    monkeypatch.setattr(subprocess, "run", run)
+    claude_cli._subprocess_runner(["claude"], "hi", 5)
+    env = seen["env"]
+    assert not {"FMP_API_KEY", "TIINGO_API_KEY", "FRED_API_KEY"} & set(env)
+    assert env["ANTHROPIC_API_KEY"] == "v" and "PATH" in env
+
+
+def test_子进程环境缺取数key不报错(monkeypatch):
+    import subprocess
+
+    from ir_agent.clients import claude_cli
+    for k in ("FMP_API_KEY", "TIINGO_API_KEY", "FRED_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+
+    class P:
+        returncode, stdout, stderr = 0, "{}", ""
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: P())
+    claude_cli._subprocess_runner(["claude"], "hi", 5)

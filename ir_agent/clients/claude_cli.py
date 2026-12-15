@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -126,10 +127,15 @@ def parse_result(raw: str) -> tuple[str, float]:
     return text, float(d.get("total_cost_usd") or 0.0)
 
 
+# 取数 key 不进模型子进程（审查 2026-12-14 3.14，纵深防御）。ANTHROPIC_API_KEY 保留 —— claude 自己可能要用
+_DATA_KEYS = ("FMP_API_KEY", "TIINGO_API_KEY", "FRED_API_KEY")
+
+
 def _subprocess_runner(cmd: list[str], prompt: str, timeout: int) -> str:
+    env = {k: v for k, v in os.environ.items() if k not in _DATA_KEYS}
     try:
         p = subprocess.run(cmd, input=prompt, capture_output=True,
-                           text=True, timeout=timeout)
+                           text=True, timeout=timeout, env=env)
     except FileNotFoundError as e:
         raise ClaudeCliError(
             "找不到 claude 命令。请确认 Claude Code 已安装且在 PATH 中。") from e
