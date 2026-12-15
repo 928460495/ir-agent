@@ -453,7 +453,7 @@ def ledger_decl_lines(model, *, ledger, as_of) -> list[str]:
         if lb is not None and lb.ref == f"{key}@{per}":
             if lb.value is None:
                 line += f"（{lb.reason}）"
-            elif lb.value != fact.value or f.unit != fact.unit:
+            elif lb.value != fact.value:
                 line += f"，已换算为 {_num(lb.value)} {f.unit}（代码按此填基期）"
             else:
                 line += "（代码按此填基期）"

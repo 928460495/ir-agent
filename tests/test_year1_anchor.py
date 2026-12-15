@@ -266,7 +266,7 @@ def test_I1_第二阶段在check之前取证并进研报():
     import inspect
     from ir_agent import full
     src = inspect.getsource(full.run_valuation)
-    assert src.index("year1_override_note(") < src.index("facts = assume.check(")
+    assert src.index("_year1_note(") < src.index("facts = assume.check(")   # 2026-12-15：经 _year1_note（先重填基期）
 
 
 def test_I2_替换记录送到审核者():

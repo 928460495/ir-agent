@@ -869,3 +869,15 @@ def test_加粗编号与条目名不一致不认():
     exp = [("公式", "revenue"), ("公式", "gross_margin")]
     with pytest.raises(R.ReviewIncomplete):
         R.parse("**R1** [公式] gross_margin：通过\n**R2** [公式] revenue：通过", exp, ids=True)
+
+
+# ── 2026-12-15 第一批遗留 M5（ir 只移植展示措辞：营收单位固定亿元，无三处判断）──
+def test_比率填x因子_不写已换算_M5():
+    lv = """模式: 水平
+因子: 率 | 稼动率 | x | [[k]] | 稼动率
+因子: 量 | 产能 | 万吨 | 年报 | 产能
+公式: 营收 = 率 × 量
+公式: 毛利率 = 0.3
+"""
+    txt = R.extra_facts(_model(lv), ledger=_ledger(k=("2025FY", "0.85", "ratio")), as_of=AS_OF)
+    assert "= 0.85（代码按此填基期）" in txt and "已换算" not in txt
