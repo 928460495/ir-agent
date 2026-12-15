@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ir_agent import lineparse
+
 ABBREV = {"U.S", "Inc", "Co", "Ltd", "Corp", "Mr", "Mrs", "Dr", "e.g", "i.e", "vs", "No"}
 
 _CN_END = "。！？"
@@ -185,13 +187,13 @@ def _has_end(t: str) -> bool:
 
 # 格式行（2026-12-13 D2）：行首「关键词：」且含 `|` —— 假设、基期、因子、常量、政策取向……
 # ADBE-1210：审核者亲改只写了「理由：…」，整句替换把行头与三档数值一起丢了。
-_ROW_HEAD = re.compile(r"^[ \t]*[-*•·]*[ \t]*(?:\*\*)?([\u4e00-\u9fffA-Za-z·]{1,8})(?:\*\*)?[ \t]*[:：]")
+# 判定只在 lineparse 一处（审查 2026-12-14 3.5）。
 
 
 def _row_head(t: str) -> tuple[str, int] | None:
     """格式行的 (行头, 竖线数)；不是格式行返回 None。"""
-    m = _ROW_HEAD.match(t.lstrip("\n"))
-    return (m.group(1), t.count("|")) if m and "|" in t else None
+    head = lineparse.row_head(t.lstrip("\n"))
+    return (head, t.count("|")) if head else None
 
 
 # 可以互换的行头（2026-12-14 ADBE-1213 S14）：同一类声明的两种写法，换行头是正当改法 ——

@@ -286,3 +286,23 @@ def test_有序列表序号与条目同句():
 def test_英文句末的数字照旧断句():
     from ir_agent import sentences as S
     assert [s.text for s in S.split("Revenue grew 5. Margin fell.")] == ["Revenue grew 5.", "Margin fell."]
+
+
+# ── 2026-12-15 审查 3.5：格式行前缀只定义一处，守卫与解析器判定一致 ──
+import pytest as _pt                                   # noqa: E402
+
+from ir_agent import lineparse as _LP                   # noqa: E402
+
+
+@_pt.mark.parametrize("line, key", [
+    ("1. 传导: a | b | c", "传导"), ("2、假设: x | 1", "假设"), ("3) 假设: x | 1", "假设"),
+    ("一、假设: x | 1", "假设"), ("`假设: x | 1`", "假设"), ("**假设**: x | 1", "假设"),
+    ("  - 假设: x | 1", "假设"),
+])
+def test_格式行前缀两边一致(line, key):
+    assert _LP.keyed(key).search(line)
+    assert S._row_head(line)[0] == key
+
+
+def test_无竖线关键词行不是格式行():
+    assert S._row_head("注：甲。乙。") is None
