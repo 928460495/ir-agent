@@ -81,7 +81,7 @@ def test_研报降级写进产物清单(monkeypatch):
         corpus = consensus = ledger = None
 
     def gather(**kw):
-        R._TLS_DEGRADED.add("reportapi.eastmoney.com")
+        R._record_degraded("reportapi.eastmoney.com")
         return _Cp(), _Cs()
     monkeypatch.setattr(C, "gather", gather)
     monkeypatch.setattr(C, "consensus_prompt", lambda cs: "")
@@ -119,10 +119,46 @@ def test_同进程第二次只报本次新增的降级(monkeypatch):
     class _R:
         corpus = consensus = ledger = None
 
-    R._TLS_DEGRADED.add("old.example.com")                 # 上一次 _load_external 留下的
+    R._record_degraded("old.example.com")                 # 上一次 _load_external 留下的
     monkeypatch.setattr(C, "gather", lambda **kw: (_Cp(), _Cs()))
     monkeypatch.setattr(C, "consensus_prompt", lambda cs: "")
     monkeypatch.setattr(full, "_external_md", lambda *a, **k: "")
     monkeypatch.setattr(R, "consensus_facts", lambda cs: [])
     _, _, err = full._load_external("600183", _R(), date(2026, 9, 14))
     assert "old.example.com" not in (err or "")
+
+
+# ── 2026-12-15 终审 I1：按降级事件记，同一主机在同一进程里第二次降级也要报 ──
+def test_同一主机第二次降级也要报(monkeypatch):
+    from datetime import date
+
+    from ir_agent import corpus as C
+    from ir_agent import full
+
+    class _Cs:
+        def has_data(self):
+            return True
+
+    class _Cp:
+        docs = ["一篇研报"]
+
+    class _R:
+        corpus = consensus = ledger = None
+
+    def gather(**kw):
+        R._record_degraded("reportapi.eastmoney.com")      # 每次取数都降级（本机代理常态）
+        return _Cp(), _Cs()
+    monkeypatch.setattr(C, "gather", gather)
+    monkeypatch.setattr(C, "consensus_prompt", lambda cs: "")
+    monkeypatch.setattr(full, "_external_md", lambda *a, **k: "")
+    monkeypatch.setattr(R, "consensus_facts", lambda cs: [])
+    for _ in range(2):
+        _, _, err = full._load_external("600183", _R(), date(2026, 9, 14))
+        assert "reportapi.eastmoney.com" in (err or "")
+
+
+def test_tls_since只给标记之后的降级():
+    m = R.tls_mark()
+    assert R.tls_since(m) == []
+    R._record_degraded("a.example.com"); R._record_degraded("a.example.com")
+    assert R.tls_since(m) == ["a.example.com"]

@@ -72,7 +72,23 @@ MAX_FETCH = 40
 # 时常见）才降级为不校验重试一次，并记下主机 —— 调用方把它写进产物清单，读者知道哪些研报内容
 # 没验过来源。超时、403 等其他网络错误照旧抛出，不降级。此前一律关闭校验，中间人可篡改研报正文与
 # 一致预期，而这些内容进入提示词和账本。
-_TLS_DEGRADED: set[str] = set()
+# 降级**事件**（每次降级取数一条主机名）。按事件不按主机集合（终审 2026-12-15 I1）：同一进程里同一主机
+# 第二次降级也要报 —— 本机代理挡东财证书是常态，按集合取差集会把第二次漏掉。
+_TLS_DEGRADED: list[str] = []
+
+
+def _record_degraded(host: str) -> None:
+    _TLS_DEGRADED.append(host)
+
+
+def tls_mark() -> int:
+    """当前降级事件的位置；配合 `tls_since` 取某段取数期间新发生的降级。"""
+    return len(_TLS_DEGRADED)
+
+
+def tls_since(mark: int) -> list[str]:
+    """`mark` 之后发生过降级的主机（去重、排序）。"""
+    return sorted(set(_TLS_DEGRADED[mark:]))
 
 
 def _ctx(verify: bool = True) -> ssl.SSLContext:
@@ -90,7 +106,7 @@ def _cert_error(e: BaseException) -> bool:
 
 def tls_degraded() -> list[str]:
     """本进程里证书校验失败、降级为不校验取数的主机（去重、排序）。"""
-    return sorted(_TLS_DEGRADED)
+    return sorted(set(_TLS_DEGRADED))
 
 
 def _get(url: str, timeout: int = 30) -> str:
@@ -105,7 +121,7 @@ def _get(url: str, timeout: int = 30) -> str:
             raise
     with urllib.request.urlopen(req, timeout=timeout, context=_ctx(verify=False)) as r:
         body = r.read().decode("utf-8", "replace")
-    _TLS_DEGRADED.add(urllib.parse.urlsplit(url).hostname or url)   # 重试成功才记（推迟次要 #12）
+    _record_degraded(urllib.parse.urlsplit(url).hostname or url)     # 重试成功才记（推迟次要 #12）
     return body
 
 

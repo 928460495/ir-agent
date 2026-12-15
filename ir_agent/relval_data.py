@@ -490,7 +490,7 @@ def peer_ntm(codes, as_of: date, snapshot_dir) -> dict[str, tuple[Decimal, str]]
         cache = {}
     changed = False
     out: dict[str, tuple[Decimal, str]] = {}
-    seen_tls = set(reports.tls_degraded())
+    tls_at = reports.tls_mark()
     for c in codes:
         if c not in cache:
             try:
@@ -509,7 +509,7 @@ def peer_ntm(codes, as_of: date, snapshot_dir) -> dict[str, tuple[Decimal, str]]
         if got is not None:
             out[c] = got
     # 本次取数里证书校验失败、降级取回的主机记进快照（第三轮终审 I1）：重跑读快照时同样要报出来
-    if (new_tls := set(reports.tls_degraded()) - seen_tls):
+    if (new_tls := set(reports.tls_since(tls_at))):
         cache[_TLS_KEY] = sorted(set(cache.get(_TLS_KEY) or []) | new_tls)
         changed = True
     if changed and path is not None:

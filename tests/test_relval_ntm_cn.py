@@ -155,10 +155,10 @@ def test_同业一致预期取数失败不落快照(monkeypatch, tmp_path):
 def test_同业一致预期降级记进快照_重跑读快照仍可报(monkeypatch, tmp_path):
     from ir_agent import relval_data
     from ir_agent.sources import reports
-    monkeypatch.setattr(reports, "_TLS_DEGRADED", set())
+    monkeypatch.setattr(reports, "_TLS_DEGRADED", [])
 
     def fake_search(*, as_of, code="", **kw):
-        reports._TLS_DEGRADED.add("reportapi.eastmoney.com")
+        reports._record_degraded("reportapi.eastmoney.com")
         return [_rep(code, "1", "2", date(2026, 10, 1)), _rep(code, "1", "2", date(2026, 10, 2))]
     monkeypatch.setattr(reports, "search", fake_search)
     relval_data.peer_ntm(["000001"], AS_OF, tmp_path)
@@ -172,7 +172,7 @@ def test_同业一致预期降级记进快照_重跑读快照仍可报(monkeypat
 def test_没有降级时快照里不记(monkeypatch, tmp_path):
     from ir_agent import relval_data
     from ir_agent.sources import reports
-    monkeypatch.setattr(reports, "_TLS_DEGRADED", set())
+    monkeypatch.setattr(reports, "_TLS_DEGRADED", [])
     monkeypatch.setattr(reports, "search", lambda *, as_of, code="", **kw: [
         _rep(code, "1", "2", date(2026, 10, 1)), _rep(code, "1", "2", date(2026, 10, 2))])
     relval_data.peer_ntm(["000001"], AS_OF, tmp_path)
