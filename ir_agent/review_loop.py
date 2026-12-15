@@ -371,7 +371,8 @@ def _unresolved_to_disputes(disputes: list, record: dict, fatal: list, why: str)
 def _vj(v: Verdict) -> dict:
     """结论的存档形式：不含建议。"""
     return {"kind": v.kind, "subject": v.subject, "level": v.level, "why": v.why,
-            "sentences": list(v.sentences), "new": v.new, "origin": v.origin}
+            "sentences": list(v.sentences), "new": v.new, "origin": v.origin,
+            "fact": getattr(v, "fact", "")}
 
 
 def _dispute_json(d) -> dict:
@@ -395,6 +396,9 @@ def dump(result: LoopResult) -> str:
             "fatal": [_vj(v) for v in fatal],
             "general": [_vj(v) for v in vs if v.level in ("提醒", "待采集")],
             "passed": [_vj(v) for v in vs if v.level == "通过"],
+            # 终审推迟项 M5：事实与未作答此前不进记录
+            "facts": [_vj(v) for v in vs if v.level == MR.FACT_LEVEL],
+            "unanswered": [_vj(v) for v in vs if v.level == MR.UNANSWERED_LEVEL],
             "remaining_fatal": [{"kind": v.kind, "subject": v.subject,
                                  "sentences": list(v.sentences), "new": v.new}
                                 for v in fatal],

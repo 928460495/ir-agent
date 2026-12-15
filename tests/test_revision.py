@@ -403,7 +403,8 @@ def test_研报正文争议记录页脚_直接改report不需重跑(tmp_path):
 
 def test_裸数字改为事实_1213():
     from ir_agent import revision
-    out = revision._issues("营收同比增长 15%。\n", catalog())
+    # 稿里留一个占位符：通篇没有占位符是另一回事（整稿级致命，终审推迟项 M3 起照报）
+    out = revision._issues("营收 [[revenue.yoy@2025FY]]，同比增长 15%。\n", catalog())
     assert [(v.subject, v.level, v.sentences) for v in out] == [("S1 数字核对", "事实", (1,))]
     assert "15" in out[0].why
 
@@ -419,3 +420,20 @@ def test_同句既有伪造又有裸数字_各出一条_1213():
     from ir_agent import revision
     out = revision._issues("营收同比 [[nosuch.key@2025FY]]，增长 15%。\n", catalog())
     assert sorted((v.subject, v.level) for v in out) == [("S1 数字核对", "事实"), ("S1 校验", "致命")]
+
+
+# ── 2026-12-15 终审推迟项 M3：只有事实时整稿兜底被跳过 ──
+def test_只有事实时整稿问题仍挂改动句_M3():
+    from ir_agent import revision
+    orig = "营收同比 [[revenue.yoy@2025FY]]。\n风险可控。\n"
+    out = revision._issues("营收同比增长 15%。\n风险可控。\n", catalog(), original=orig)
+    assert ("S1 数字核对", "事实") in [(v.subject, v.level) for v in out]
+    whole = [v for v in out if v.subject == "改动句校验"]
+    assert whole and whole[0].level == "致命" and whole[0].sentences == (1,)
+
+
+def test_只有事实无整稿问题_不多出致命_M3():
+    from ir_agent import revision
+    orig = "营收同比 [[revenue.yoy@2025FY]]。\n风险可控。\n"
+    out = revision._issues("营收同比 [[revenue.yoy@2025FY]]，增长 15%。\n风险可控。\n", catalog(), original=orig)
+    assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "事实")]

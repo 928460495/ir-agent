@@ -101,8 +101,16 @@ def review_tail(res) -> list[str]:
     """审核的提醒、待采集附在模块 summary 末尾（spec 六）—— 辩论、简报读得到。"""
     if res is None or not res.flagged():
         return []
-    return ["  审核遗留（审核者判为提醒/待采集）："] + [f"    · {v.line()}"
-                                                     for v in res.flagged()]
+    # 标题名实相符（终审推迟项 M2）：提醒/待采集一组；未作答与带代码事实的通过另起一组
+    vs = res.flagged()
+    main = [v for v in vs if v.level in ("提醒", "待采集")]
+    rest = [v for v in vs if v.level not in ("提醒", "待采集")]
+    out: list[str] = []
+    if main:
+        out += ["  审核遗留（审核者判为提醒/待采集）："] + [f"    · {v.line()}" for v in main]
+    if rest:
+        out += ["  审核遗留（事实、未作答，交审核者已看过）："] + [f"    · {v.line()}" for v in rest]
+    return out
 
 
 _NOISE = re.compile(r"[\s\W_]|关于|的")

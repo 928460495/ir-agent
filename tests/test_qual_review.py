@@ -224,6 +224,20 @@ def test_审核遗留附在摘要末尾_只列提醒与待采集():
     assert Q.review_tail(None) == []
 
 
+
+def test_review_tail只列提醒待采集_事实未作答另列_M2():
+    from ir_agent.methodology_review import UNANSWERED_LEVEL, ReviewResult, Verdict
+    res = ReviewResult(verdicts=[
+        Verdict("五力", "甲", "提醒", "牵强"), Verdict("五力", "乙", "待采集", "缺数"),
+        Verdict("五力", "丙", UNANSWERED_LEVEL, "未答"),
+        Verdict("五力", "丁", "通过", "", fact="15 找不到"), Verdict("五力", "戊", "通过", "")])
+    tail = Q.review_tail(res)
+    i = next(k for k, x in enumerate(tail) if "事实、未作答" in x)
+    first, second = "\n".join(tail[:i]), "\n".join(tail[i:])
+    assert "提醒/待采集" in tail[0] and "甲" in first and "乙" in first
+    assert "丙" not in first and "丁" not in first
+    assert "丙" in second and "丁" in second and "戊" not in "\n".join(tail)
+
 # ── 代码致命项（spec 5.6、R3）──────────────────────────────────────
 
 from decimal import Decimal  # noqa: E402

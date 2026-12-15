@@ -138,6 +138,10 @@ def _sentence_problems(text: str, catalog: FactCatalog) -> tuple[list[str], list
     return hard, soft
 
 
+# 逐句能定位的整稿问题前缀（`_sentence_problems` 同一副闸门）
+_LOCALIZED = (BARE_NUMBER_MSG, "以下引用在事实账本中不存在", "以下占位符后重复写了单位")
+
+
 def _issues(draft: str, catalog: FactCatalog, original: str | None = None) -> list[Verdict]:
     """正文只许占位符：沿用 `analyst._violations`（裸数字、未知占位符、重复单位、出处）。
 
@@ -170,8 +174,10 @@ def _issues(draft: str, catalog: FactCatalog, original: str | None = None) -> li
                                suggest="数字一律写占位符 [[字段@期间]]（清单内的字段），"
                                        "或删去这个数字",
                                sentences=(k,), origin="code"))
-    rest = [w for w in whole if w not in old_whole]
-    if not out and rest and changed:
+    # 只有事实（数字核对）时整稿问题照样要报（终审推迟项 M3：此前 out 非空就跳过）。逐句已定位过的
+    # 几类（裸数字、伪造占位符、重复单位）不再按整稿重复报；剩下的（如通篇没有占位符）挂到改动句上
+    rest = [w for w in whole if w not in old_whole and not w.startswith(_LOCALIZED)]
+    if not any(v.level == "致命" for v in out) and rest and changed:
         out.append(Verdict("代码", "改动句校验", "致命", "；".join(rest),
                            suggest="本轮改过的句子引入了整稿核对不过的问题，请据此改正",
                            sentences=changed, origin="code"))

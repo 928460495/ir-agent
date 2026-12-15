@@ -648,3 +648,15 @@ def test_亲改引入的代码事实_第二审核者看得到_并交人工_终�
     d = next(d for d in res.disputes if d.item == "S1 数字核对")
     assert any("9999" in h for h in d.history)
     assert "亲改" in res.escalation["[代码] S1 数字核对"]["note"]
+
+
+# ── 2026-12-15 终审推迟项 M5：循环记录带事实与未作答 ──
+def test_dump记录事实与未作答_M5():
+    from ir_agent.methodology_review import FACT_LEVEL, UNANSWERED_LEVEL, Verdict
+    res = run_stage(Writer(["甲。乙。"]), Judge({}, {}))
+    r = res.rounds[0]
+    r.code.append(Verdict("代码", "S1 数字核对", FACT_LEVEL, "15 找不到", sentences=(1,)))
+    r.code.append(Verdict("论点", "乙", UNANSWERED_LEVEL, "审核者补问两次仍未作答"))
+    d = json.loads(RL.dump(res))["rounds"][0]
+    assert [x["subject"] for x in d["facts"]] == ["S1 数字核对"]
+    assert [x["subject"] for x in d["unanswered"]] == ["乙"]
