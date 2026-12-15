@@ -33,6 +33,7 @@ import json
 import re
 import ssl
 import statistics
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -67,18 +68,43 @@ CONSENSUS_WINDOW = timedelta(days=180)
 MAX_FETCH = 40
 
 
-def _ctx() -> ssl.SSLContext:
+# 证书校验（审查 2026-12-14 3.14，用户定甲方案）：默认校验；**只有证书校验失败**（本机代理劫持 DNS
+# 时常见）才降级为不校验重试一次，并记下主机 —— 调用方把它写进产物清单，读者知道哪些研报内容
+# 没验过来源。超时、403 等其他网络错误照旧抛出，不降级。此前一律关闭校验，中间人可篡改研报正文与
+# 一致预期，而这些内容进入提示词和账本。
+_TLS_DEGRADED: set[str] = set()
+
+
+def _ctx(verify: bool = True) -> ssl.SSLContext:
     c = ssl.create_default_context()
-    c.check_hostname = False
-    c.verify_mode = ssl.CERT_NONE
+    if not verify:
+        c.check_hostname = False
+        c.verify_mode = ssl.CERT_NONE
     return c
+
+
+def _cert_error(e: BaseException) -> bool:
+    return isinstance(e, ssl.SSLCertVerificationError) or isinstance(
+        getattr(e, "reason", None), ssl.SSLCertVerificationError)
+
+
+def tls_degraded() -> list[str]:
+    """本进程里证书校验失败、降级为不校验取数的主机（去重、排序）。"""
+    return sorted(_TLS_DEGRADED)
 
 
 def _get(url: str, timeout: int = 30) -> str:
     req = urllib.request.Request(
         url, headers={"User-Agent": _UA, "Referer": _REF,
                       "Accept-Language": "zh-CN,zh;q=0.9"})
-    with urllib.request.urlopen(req, timeout=timeout, context=_ctx()) as r:
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ctx()) as r:
+            return r.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, ssl.SSLError) as e:
+        if not _cert_error(e):
+            raise
+    _TLS_DEGRADED.add(urllib.parse.urlsplit(url).hostname or url)
+    with urllib.request.urlopen(req, timeout=timeout, context=_ctx(verify=False)) as r:
         return r.read().decode("utf-8", "replace")
 
 

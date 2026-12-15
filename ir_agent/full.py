@@ -130,6 +130,10 @@ def _load_external(code: str, r, as_of: date) -> tuple[str, str, str]:
     if cs is None or not cs.has_data():
         notes.append("未取到一致预期（券商 EPS 预测），"
                      "同业比较与一致预期对照一节缺外部校验")
+    from ir_agent.sources.reports import tls_degraded
+    if (hosts := tls_degraded()):
+        notes.append("东财研报：证书校验失败，已降级为不校验取数（主机 " + "、".join(hosts)
+                     + "）—— 内容可能被中间人篡改，引用前核对")
     if notes:
         prompt = "" if not cp.docs else C.consensus_prompt(cs)
         return md, prompt, "外部资料（" + "；".join(notes) + "）"

@@ -1,0 +1,91 @@
+"""东财研报 TLS（审查 2026-12-14 3.14，甲方案）：默认校验证书；只有证书校验失败时降级为不校验重试一次，
+并记下主机，调用方写进产物清单。其他网络错误照旧抛出。"""
+from __future__ import annotations
+
+import ssl
+import urllib.error
+import urllib.request
+
+import pytest
+
+from ir_agent.sources import reports as R
+
+
+class _Resp:
+    def __init__(self, body=b"ok"):
+        self.body = body
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    R._TLS_DEGRADED.clear()
+    yield
+    R._TLS_DEGRADED.clear()
+
+
+def test_默认开启证书校验(monkeypatch):
+    seen = []
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, timeout=0, context=None: seen.append(context) or _Resp())
+    assert R._get("https://reportapi.eastmoney.com/x") == "ok"
+    assert seen[0].verify_mode == ssl.CERT_REQUIRED and seen[0].check_hostname
+    assert R.tls_degraded() == []
+
+
+def test_证书错误降级一次并记录(monkeypatch):
+    seen = []
+
+    def urlopen(req, timeout=0, context=None):
+        seen.append(context)
+        if len(seen) == 1:
+            raise urllib.error.URLError(ssl.SSLCertVerificationError("self signed"))
+        return _Resp()
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert R._get("https://reportapi.eastmoney.com/x") == "ok"
+    assert seen[1].verify_mode == ssl.CERT_NONE
+    assert R.tls_degraded() == ["reportapi.eastmoney.com"]
+
+
+def test_非证书错误不降级(monkeypatch):
+    def urlopen(req, timeout=0, context=None):
+        raise urllib.error.URLError(TimeoutError("timed out"))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(urllib.error.URLError):
+        R._get("https://reportapi.eastmoney.com/x")
+    assert R.tls_degraded() == []
+
+
+def test_研报降级写进产物清单(monkeypatch):
+    from datetime import date
+
+    from ir_agent import corpus as C
+    from ir_agent import full
+
+    class _Cs:
+        def has_data(self):
+            return True
+
+    class _Cp:
+        docs = ["一篇研报"]
+
+    class _R:
+        corpus = consensus = ledger = None
+
+    def gather(**kw):
+        R._TLS_DEGRADED.add("reportapi.eastmoney.com")
+        return _Cp(), _Cs()
+    monkeypatch.setattr(C, "gather", gather)
+    monkeypatch.setattr(C, "consensus_prompt", lambda cs: "")
+    monkeypatch.setattr(full, "_external_md", lambda *a, **k: "")
+    monkeypatch.setattr(R, "consensus_facts", lambda cs: [])
+    _, _, err = full._load_external("600183", _R(), date(2026, 9, 14))
+    assert "证书校验失败" in err and "reportapi.eastmoney.com" in err
