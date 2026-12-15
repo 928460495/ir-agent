@@ -394,3 +394,22 @@ def test_相对估值已生成时的提示行不该标成未生成():
         assert _mark(note) == "  ⚠ ", note
     for real in ("相对估值（本司缺 TTM 净利润）", "相对估值（KeyError: 'pe'）"):
         assert _mark(real) == "  – 未生成：", f"真失败被降级了：{real}"
+
+
+# ── 2026-12-15 ADBE-1213：估值已建好、研报没写成时，摘要不能说「估值未建模」──
+def test_估值已建模但研报未成_摘要不说估值未建模():
+    from datetime import date
+
+    from ir_agent.research import ResearchOutcome, Stage
+    o = ResearchOutcome(code="ADBE", period="2025FY", as_of=date(2026, 12, 13), stage=Stage.INCOMPLETE,
+                        artifacts={"DCF 模型": "out/x.xlsx"}, route_reason="每股内在价值 192.87 美元")
+    s = o.summary()
+    assert "估值未建模" not in s and "估值已建模" in s
+
+
+def test_估值没建成时照旧说估值未建模():
+    from datetime import date
+
+    from ir_agent.research import ResearchOutcome, Stage
+    o = ResearchOutcome(code="ADBE", period="2025FY", as_of=date(2026, 12, 13), stage=Stage.INCOMPLETE)
+    assert "估值未建模" in o.summary()

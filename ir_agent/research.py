@@ -88,6 +88,10 @@ class ResearchOutcome:
             lines.append("  ⚠ 估值未建模 —— 假设尚未定案，报告尚不完整")
         elif self.stage is Stage.NOT_APPLICABLE:
             lines.append("  ⚠ 估值未建模 —— 本标的不适用 DCF")
+        elif self.stage is Stage.INCOMPLETE and "DCF 模型" in self.artifacts:
+            # 估值建好了、后面的步骤（如完整研报）没跑完：不能说「估值未建模」（ADBE-1213 2026-12-15）
+            lines.append("  ⚠ 估值已建模，但本轮还有步骤未跑完（如完整研报，原因见下方"
+                         "清单），重跑即可")
         elif self.stage is Stage.INCOMPLETE:
             lines.append("  ⚠ 估值未建模 —— 本轮分析未跑完（原因见下方"
                          "清单），重跑即可")

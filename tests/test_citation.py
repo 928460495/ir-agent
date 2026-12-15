@@ -524,3 +524,18 @@ def test_audit_prose_标签数字仍列为账本外_终审I4():
     from ir_agent.citation import audit_prose
     assert audit_prose({"d": "毛利率 ⟨29.9%⟩"}) == ["d「29.9%」"]
     assert audit_prose({"d": "毛利率 <29.9%>"}) == ["d「29.9%」"]
+
+
+# ── 2026-12-15 ADBE-1213 阶段④：研报写「据 10-K 披露」，10-K 的 10 被当裸数字，连挂三次拒绝出稿 ──
+@pytest.mark.parametrize("text", ["据 10-K 披露，「limited barriers to entry」。", "据10-K披露。",
+                                  "8-K 显示管理层变动。", "10-Q 显示。", "见 Form 10-K。", "20-F 与 6-K 均已申报。",
+                                  "Form 10-K/A 更正了分部口径。"])
+def test_SEC表单编号不是裸数字(text):
+    from ir_agent.citation import audit_bare_numbers
+    assert audit_bare_numbers(text) == []
+
+
+def test_SEC表单旁边的真数字照旧报():
+    from ir_agent.citation import audit_bare_numbers
+    assert audit_bare_numbers("10-K 显示营收增长 25%。") == ["25%"]
+    assert audit_bare_numbers("增长 10%。") == ["10%"]
