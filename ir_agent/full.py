@@ -3028,7 +3028,8 @@ def _stance_round(client, out, fname, round_, subjects, ctx, cat, r,
                 skipped.append(f"多空辩论{round_}：沿用已有产物"
                                f"（要重抽加 --refresh-stance）")
             # 人补写的、沿用的也核对量级；理由里核不上的数字同样重核（2026-12-13：数字问题只记疑点，读回时不能丢）
-            res.doubts = (stance.unit_doubts(res.balances, units or {})
+            res.doubts = (res.read_doubts                       # 写坏的平衡值（终审 2026-12-15 I2）
+                          + stance.unit_doubts(res.balances, units or {})
                           + stance._note_number_problems(
                               res.balances, getattr(r, "corpus", None),
                               cat.render_for_prompt() if cat is not None else "",

@@ -371,3 +371,22 @@ def test_格式行守卫拒绝给删加增的改法():
 def test_普通句改成表格行照收():
     ap = _ap("正文。\n下一句。", "改 S1: | a | b |")
     assert not ap.rejected and ap.text.startswith("| a | b |\n")
+
+
+# ── 2026-12-15 终审 I1：只在行首免补句号；行中改 / 增成「行」照旧补「。」，不吞下一句 ──
+def test_行中句改成格式行_照旧补句号不粘下一句():
+    ap = _ap("甲。乙。丙。", "改 S2: 结论: a | b", k=2)
+    assert ap.text == "甲。结论: a | b。丙。" and ap.old_to_new[3] == [3]
+
+
+def test_行中句后增表格行_不吞下一句():
+    ps, _ = S.parse_patches("增 S1后: | x | y |")
+    ap = S.apply("甲。乙。", ps, named={1}, allow_append=False)
+    assert "乙。" in ap.text and ap.old_to_new[2]
+
+
+def test_末尾增格式行_另起一行():
+    ps, _ = S.parse_patches("增 末尾: 结论: a | b")
+    ap = S.apply("正文。", ps, named=set(), allow_append=True)
+    assert ap.text == "正文。\n结论: a | b"
+    assert [s.text for s in S.split(ap.text)] == ["正文。", "结论: a | b"]

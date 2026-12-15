@@ -216,6 +216,9 @@ class StanceResult:
     # 代码核对得到的疑点：量级（`unit_doubts`）、billion 换算、理由里核不上的数字
     # （`_note_number_problems`，2026-12-13）。**只标注，不驳回** —— 列入门②、交判断项审核者
     doubts: list[str] = field(default_factory=list)
+    # 读回 JSON 时写坏、读不成数字的平衡值（审查 3.15）。**不进 to_json**：入口重算 doubts 时要并上它，
+    # 否则被直接赋值冲掉（终审 2026-12-15 I2）
+    read_doubts: list[str] = field(default_factory=list)
 
     @property
     def unverified(self) -> list[Evidence]:
@@ -302,17 +305,20 @@ class StanceResult:
                 if x.get(k) in (None, ""):
                     return None
                 try:
-                    return Decimal(str(x[k]))
+                    v = Decimal(str(x[k]))
+                    if v.is_finite():
+                        return v
                 except (InvalidOperation, ValueError, TypeError):   # 人在门② 写成「8%」：置空，不崩（审查 3.15）
-                    bad.append(f"平衡值「{x.get('subject', '')}」{k} 写成「{x[k]}」，读不成数字，已置空")
-                    return None
+                    pass
+                bad.append(f"平衡值「{x.get('subject', '')}」{k} 写成「{x[k]}」，读不成数字，已置空")
+                return None
             bals.append(Balance(subject=x["subject"], bear=g("bear"),
                                 mid=g("mid"), bull=g("bull"),
                                 note=x.get("note", "")))
         return cls(round_=d.get("round", ""), evidence=evs, balances=bals,
                    manual=d.get("manual", ""),
                    dropped=list(d.get("dropped") or []),
-                   doubts=list(d.get("doubts") or []) + bad)
+                   doubts=list(d.get("doubts") or []) + bad, read_doubts=bad)
 
 
 def check_interval(balances: list[Balance]) -> list[str]:
@@ -332,8 +338,8 @@ def check_interval(balances: list[Balance]) -> list[str]:
     """
     out: list[str] = []
     for b in balances:
-        if b.mid is None:
-            continue
+        if b.mid is None or b.bear is None or b.bull is None:
+            continue                     # 端点读不成数字已记 read_doubts（终审 2026-12-15 I2），区间无从核起
         lo, hi = sorted((b.bear, b.bull))
         if not (lo <= b.mid <= hi):
             out.append(f"「{b.subject}」的平衡值 {b.mid} 落在两侧区间 "

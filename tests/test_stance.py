@@ -1001,3 +1001,24 @@ def test_平衡值写坏不崩_3_15():
     b = r.balances[0]
     assert b.bear is None and b.mid == D("0.03") and b.bull is None
     assert any("8%" in x and "读不成数字" in x for x in r.doubts)
+
+
+# ── 2026-12-15 终审 I2：读回疑点不被入口重算冲掉；NaN 也算读不成；端点置空下游不崩 ──
+def test_平衡值写坏_读回疑点单独保留():
+    from ir_agent.stance import StanceResult
+    r = StanceResult.from_json({"round": "②", "evidence": [], "balances": [
+        {"subject": "提价", "bear": "NaN", "mid": "0.03", "bull": "0.05"}]})
+    assert r.balances[0].bear is None
+    assert any("NaN" in x and "读不成数字" in x for x in r.read_doubts)
+
+
+def test_沿用入口保留读回疑点():
+    import inspect
+
+    from ir_agent import full
+    assert "res.read_doubts" in inspect.getsource(full._stance_round)
+
+
+def test_端点置空时区间核对不崩():
+    from ir_agent.stance import Balance, check_interval
+    assert check_interval([Balance(subject="提价", bear=None, mid=D("0.03"), bull=D("0.05"), note="")]) == []

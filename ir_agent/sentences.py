@@ -272,9 +272,10 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
         else:
             rejected.append(f"{desc}：未知操作")
 
-    def fix(t: str) -> str:
-        # 格式行、表格行不补「。」（审查 3.6：表格行尾补出「。」、格式行最后一栏多出句号）
-        if _has_end(t) or not t.strip() or _row_kind(t.lstrip("\n")):
+    def fix(t: str, at_line_start: bool) -> str:
+        # 行首的格式行、表格行不补「。」（审查 3.6）。行中间写成「行」的不算行（切句只在行首认行），
+        # 照旧补「。」—— 否则它会和下一句粘成一句，下一句的句号对应丢失（终审 2026-12-15 I1）
+        if _has_end(t) or not t.strip() or (at_line_start and _row_kind(t.lstrip("\n"))):
             return t
         return t + "。"
 
@@ -286,7 +287,7 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             chunks.append((k, s.text + s.sep))
         elif p.op == "改":
             touched.add(k)
-            new = fix(p.text)
+            new = fix(p.text, k == 1 or "\n" in sents[k - 2].sep)
             lost = [m for m in _MARK.findall(s.text) if m not in new]
             chunks.append((k, new + "".join(lost) + s.sep))
         else:
@@ -297,11 +298,14 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
                 if "\n" not in prev[len(prev.rstrip()):]:
                     chunks.append((None, s.sep))
         for a in adds.get(k, []):
-            chunks.append((None, fix(a.text) + s.sep))
+            chunks.append((None, fix(a.text, "\n" in s.sep) + s.sep))
     for a in tail:
         sep = sents[-1].sep if sents else ""
+        at_start = not sents or "\n" in sep
         lead = "\n" if sents and not sep and not _has_end(sents[-1].text) else ""
-        chunks.append((None, lead + fix(a.text) + sep))
+        if not at_start and _row_kind(a.text.lstrip("\n")):
+            lead, at_start = "\n", True          # 追加的是行：另起一行，才认得出是行
+        chunks.append((None, lead + fix(a.text, at_start) + sep))
 
     new_text = "".join(c for _, c in chunks)
     spans: list[tuple[int, int, int | None]] = []
