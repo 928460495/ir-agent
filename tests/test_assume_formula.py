@@ -489,3 +489,59 @@ def test_阶段4第0年大偏差也停_签了名也停():
 def test_单写数量词的单位不当原值_终审I2(fu, unit, want):
     got = _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "50000", fu)])
     assert (got["商业占比"].value if "商业占比" in got else None) == want
+
+
+# ── 2026-12-15 第一批遗留：阶段④ 首年说明用了 assumptions.json 里的旧基期（ADBE-1213 研报写出 −100%）──
+ADBE_Y1 = parse_meth("""模式: 水平
+因子: 体验 | 数字体验收入 | 百万美元 | [[seg_rev.de]] | Digital Experience
+因子: 媒体 | 数字媒体收入 | 百万美元 | [[seg_rev.dm]] | Digital Media
+因子: 本 | 营业成本 | 百万美元 | 年报 | 营业成本
+公式: 营收 = 体验 + 媒体
+公式: 毛利率 = 1 − 本 ÷ (体验 + 媒体)
+""").model
+
+
+def _adbe_y1():
+    from ir_agent.assume import BaseValue
+    led = FactLedger()
+    for k, v in (("seg_rev.de", "5864000000"), ("seg_rev.dm", "17650000000")):
+        led.put(Fact(key=k, value=D(v), unit="美元", currency="USD", period="2025FY",
+                     as_of=date(2026, 4, 1), source_id="t", method=Method.REPORTED))
+    a = assume.parse("\n".join([
+        f"假设: 体验 | 第1年 | 6744 | 6744 | 6744 | 增长 {Q}",
+        f"假设: 媒体 | 第1年 | 19702 | 19702 | 19702 | 增长 {Q}",
+        f"假设: 本 | 第1年 | 2955 | 2955 | 2955 | 成本 {Q}",
+        f"基期: 本 | 2551 | 年报 {Q}"]), 1, decomps=ADBE_Y1)
+    a.base_values["体验"] = BaseValue(value=D("5864000000"), source="账本")   # 阶段③ 存下的旧值
+    a.base_values["媒体"] = BaseValue(value=D("17650"), source="账本")
+    a.base_margin = D("0.8915")
+    return a, led
+
+
+def test_阶段4首年说明先重填基期_ADBE1214():
+    from ir_agent import full
+    a, led = _adbe_y1()
+    note = full._year1_note(a, led, AS_OF, {"fy_rev": 26000, "fy_cogs": 2800, "base_rev": 23514})
+    assert "-100" not in note and "−100" not in note
+    assert a.base_values["体验"].value == 5864
+
+
+def test_阶段4重填不动AI来源基期():
+    from ir_agent import full
+    a, led = _adbe_y1()
+    full._year1_note(a, led, AS_OF, {"fy_rev": 26000, "fy_cogs": 2800, "base_rev": 23514})
+    assert a.base_values["本"].value == D("2551") and a.base_values["本"].source == "AI"
+
+
+def test_run_valuation用_year1_note():
+    import inspect
+
+    from ir_agent import full
+    src = inspect.getsource(full.run_valuation)
+    assert "_year1_note(" in src and "assume.year1_override_note(" not in src
+
+
+def test_阶段4停下提示说明账本基期每次重填():
+    from ir_agent import full
+    with pytest.raises(SystemExit, match="来源为账本的基期由代码每次重填"):
+        full._stop_if_uncomputable(assume.Facts(blocking=["水平模式第 0 年合成营收 …"]))

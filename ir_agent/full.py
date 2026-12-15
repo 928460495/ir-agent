@@ -2509,6 +2509,17 @@ def _require_opex(a, path) -> None:
                          "或按 assumptions.md 的格式在 assumptions.json 里补上 opex_rows / steady_rows。")
 
 
+def _year1_note(a, ledger, as_of, anchor) -> str:
+    """阶段④ 的首年说明：**先从账本重填基期，再合成**（2026-12-15）。ADBE-1213：此前直接用
+    assumptions.json 里阶段③ 存下的旧基期（体验收入 5,864,000,000 美元，没换成百万美元）合成，
+    研报写出「读回的首年营收增速 −100%」—— 模型用的是重填后的值，说明却按旧值算。重填只动
+    账本来源的因子，AI 来源（含人改过的）不动；check() 里还会再填一次，重复填结果不变。"""
+    from ir_agent import assume
+    if a._m() is not None:
+        assume._fill_from_ledger(a, ledger, as_of)
+    return assume.year1_override_note(a, anchor)
+
+
 def _stop_if_uncomputable(facts) -> None:
     """第二阶段唯一会停下的情况：批准的判断项**算不下去**（缺年份、缺基期、重复
     行、公式算不动 —— 多半是人手改坏了 JSON），或水平模式第 0 年与报表差出数量级
@@ -2517,8 +2528,9 @@ def _stop_if_uncomputable(facts) -> None:
     if facts.blocking:
         raise SystemExit("批准的判断项算不下去，无法建模：\n"
                          + "\n".join(f"  - {x}" for x in facts.blocking)
-                         + "\n改 out 目录下 assumptions.json 里对应的因子单位、基期值或常量后，"
-                           "重新运行 --value --approved-by。")
+                         + "\n改 out 目录下 assumptions.json 后重新运行 --value --approved-by："
+                           "来源为账本的基期由代码每次重填，要改就改该因子的单位或数据线索；"
+                           "AI 来源的基期和常量可以直接改。")
 
 
 def _human_edit_lines(edits: list[str]) -> list[str]:
@@ -3853,7 +3865,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     # 首年填写值与锚定值不一致（人改了首年 / 旧文件）：check() 会改写两标量首年行，先取证（终审 I1）
     if a.base_margin is None:
         a.base_margin = base_margin
-    y1_override = assume.year1_override_note(a, anchor)
+    y1_override = _year1_note(a, r.ledger, as_of, anchor)
     if y1_override:
         skipped.append(f"判断项被锚定覆盖：{y1_override}")
     facts = assume.check(a, len(a.labels), ledger=r.ledger, body=body, as_of=as_of,
