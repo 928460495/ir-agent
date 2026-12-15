@@ -195,3 +195,34 @@ class TestDisagreementShapeTriage:
     def test_shape_appears_in_the_summary_as_a_hypothesis(self):
         r = self._res({"2024FY", "2025FY"})
         assert "追溯重述" in r.summary("2025FY")
+
+
+# ── 2026-12-15 与 us-ir-agent 对齐（审查第 5 节第 1 条）：真正比对过才算已核对；多版本取最晚披露 ──
+def _f(k, per, v, as_of=date(2026, 3, 20)):
+    return Fact(key=k, value=D(str(v)), unit="元", currency="CNY", period=per, as_of=as_of,
+                source_id="x", method=Method.REPORTED)
+
+
+def test_请求核对但次源失败_写不可用():
+    r = resolve([("sina", ok([_f("revenue", "2025FY", 1)])), ("eastmoney", boom())], cross_check=True)
+    s = r.summary("2025FY")
+    assert not r.cross_checked and "交叉核对不可用" in s and "已交叉验证" not in s
+
+
+def test_两源没有可比对的科目期间时不算已核对():
+    r = resolve([("sina", ok([_f("revenue", "2025FY", 1)])),
+                 ("eastmoney", ok([_f("revenue", "2025H1", 1)]))], cross_check=True)
+    assert not r.cross_checked and r.compared == 0 and "不可用" in r.summary("2025FY")
+
+
+def test_真正比对过才算已核对():
+    r = resolve([("sina", ok([_f("revenue", "2025FY", 1)])),
+                 ("eastmoney", ok([_f("revenue", "2025FY", 1)]))], cross_check=True)
+    assert r.cross_checked and r.compared == 1 and "已交叉验证" in r.summary("2025FY")
+
+
+def test_同科目同期多版本取最晚披露():
+    primary = [_f("revenue", "2024FY", 90, as_of=date(2025, 4, 1)),     # 更正后
+               _f("revenue", "2024FY", 100, as_of=date(2025, 3, 1))]    # 原始，列表里排后面
+    r = resolve([("sina", ok(primary)), ("eastmoney", ok([_f("revenue", "2024FY", 90)]))], cross_check=True)
+    assert r.disagreements == []
