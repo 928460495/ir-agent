@@ -390,3 +390,38 @@ def test_末尾增格式行_另起一行():
     ap = S.apply("正文。", ps, named=set(), allow_append=True)
     assert ap.text == "正文。\n结论: a | b"
     assert [s.text for s in S.split(ap.text)] == ["正文。", "结论: a | b"]
+
+
+# ── 2026-12-15 推迟次要 #7–#11 ──
+def test_文首空行时首行格式行也整行一句_7():
+    t = "\n结论: a | 甲。乙\n后。"
+    assert [s.text.strip() for s in S.split(t)] == ["结论: a | 甲。乙", "后。"]
+    assert "".join(s.text + s.sep for s in S.split(t)) == t
+
+
+def test_文首空行无格式行时断句照旧_7():
+    assert [s.text.strip() for s in S.split("\n\n甲。乙。")] == ["甲。", "乙。"]
+
+
+def test_单行超长切句是线性耗时_8():
+    import time
+    t0 = time.perf_counter()
+    n = len(S.split("甲。" * 120000))          # 改前单行约 7 秒（平方级），多行同量约 0.2 秒
+    assert n == 120000 and time.perf_counter() - t0 < 1.0
+
+
+def test_引号里的竖线不算_9():
+    assert _LP.row_head("建议：中「a | b」说明。") is None
+    assert _LP.row_head("假设: x | 1「a | b」") == "假设"
+    assert [s.text for s in S.split("建议：中「a | b」说明。下一句。")] == ["建议：中「a | b」说明。", "下一句。"]
+
+
+def test_带待裁决标记的格式行被拒时不提示删_10():
+    mark = "【待人工裁决：争议记录_x.md#1】"
+    ap = _ap(f"假设: 营收 | 第1年 | 1 | 2 | 3 | 理由{mark}\n正文。", "改 S1: 常量: x | 1 | 出处")
+    assert ap.rejected and "删 S" not in ap.rejected[0]
+
+
+def test_行中以竖线开头的句子不按表格行守_11():
+    ap = _ap("甲。| a | 乙。", "改 S2: 普通。", k=2)
+    assert not ap.rejected

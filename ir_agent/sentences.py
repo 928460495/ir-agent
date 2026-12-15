@@ -53,15 +53,19 @@ def split(text: str) -> list[Sent]:
     i = 0
     start = 0  # 当前句起点
     quote = 0
+    ls = 0       # 当前行的行首位置；随吞掉的换行增量更新（推迟次要 #8：此前每个句首 rfind，单行超长时平方级）
+    done_ls = -1  # 已判断过行类型的那一行的行首
 
     def emit(end: int) -> int:
         """以 text[start:end] 为一句，吞掉其后的空白；返回新起点。"""
-        nonlocal quote
+        nonlocal quote, ls
         raw = text[start:end]
         body = raw.rstrip()
         j = end
         while j < n and text[j].isspace():
             j += 1
+        if (k := text.rfind("\n", end, j)) >= 0:
+            ls = k + 1
         sep = raw[len(body):] + text[end:j]
         quote = 0
         if not body and out:
@@ -73,13 +77,17 @@ def split(text: str) -> list[Sent]:
         return j
 
     while i < n:
-        if i == start and not text[text.rfind("\n", 0, i) + 1:i].strip():
-            eol = text.find("\n", i)
-            eol = n if eol < 0 else eol
-            if _row_kind(text[i:eol]):          # 行首：格式行 / 表格行整行一句，只在换行处断
-                start = emit(eol)
-                i = start
-                continue
+        # 每行第一个非空白字符处判断一次行类型；本句从行首（或文首空白）开始才算（推迟次要 #7：
+        # 此前要求 i == start，文首有空行时 start 停在 0，第一行的格式行照旧被句号切开）
+        if ls != done_ls and i >= ls and not text[i].isspace():
+            done_ls = ls
+            if not text[start:i].strip():
+                eol = text.find("\n", i)
+                eol = n if eol < 0 else eol
+                if _row_kind(text[i:eol]):      # 行首：格式行 / 表格行整行一句，只在换行处断
+                    start = emit(eol)
+                    i = start
+                    continue
         c = text[i]
         m = _URL.match(text, i) if c in "hH" else None
         if m:
@@ -221,11 +229,12 @@ def _same_kind(a: str, b: str) -> bool:
     return a == b or any(a in g and b in g for g in _SWAPPABLE)
 
 
-def _row_guard(k: int, old: str, new: str) -> str:
+def _row_guard(k: int, old: str, new: str, at_line_start: bool = True) -> str:
     """改写格式行：新句行头相同（或同组可互换）、竖线不少于原句才收；改写表格行：新句仍是表格行、
     竖线不少于原句才收（审查 2026-12-14 3.6）。否则返回拒绝理由，并给出合法改法（3.11）。"""
-    other = f"；要换成别的行：删 S{k}，再 增 S{k}后: <新行>"
-    if _row_kind(old.lstrip("\n")) == "表格":
+    # 带待人工裁决标记的句子不许删（推迟次要 #10）：那时不给「删 + 增」这条走不通的路
+    other = "" if _MARK.search(old) else f"；要换成别的行：删 S{k}，再 增 S{k}后: <新行>"
+    if at_line_start and _row_kind(old.lstrip("\n")) == "表格":     # 行中间以 | 开头的不是表格行（#11）
         if _row_kind(new.lstrip("\n")) == "表格" and new.count("|") >= old.count("|"):
             return ""
         return f"S{k} 是表格行，要整行重写，竖线分栏都保留{other}"
@@ -265,7 +274,8 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             adds.setdefault(p.target, []).append(p)
         elif p.op == "删" and _MARK.search(sents[p.target - 1].text):
             rejected.append(f"{desc}：该句带待人工裁决标记，不得删除")
-        elif p.op == "改" and (why := _row_guard(p.target, sents[p.target - 1].text, p.text)):
+        elif p.op == "改" and (why := _row_guard(p.target, sents[p.target - 1].text, p.text,
+                                                 p.target == 1 or "\n" in sents[p.target - 2].sep)):
             rejected.append(f"{desc}：{why}")
         elif p.op in ("改", "删"):
             final[p.target] = p

@@ -36,12 +36,17 @@ ROW_PREFIX = _PREFIX     # 公共名（审查 2026-12-14 3.5）：格式行前�
 _ROW_HEAD = re.compile(rf"^\s*{_PREFIX}([\u4e00-\u9fffA-Za-z·]{{1,8}})[*＊]{{0,2}}\s*[:：]")
 
 
+# 引号里的「|」是原文，不是分栏（推迟次要 #9：「建议：中「a | b」说明」此前被整行算一句）。
+# 反引号不在此列：整行包在反引号里本身就是一种格式行写法。
+_QUOTED = re.compile(r"「[^」]*」|“[^”]*”")
+
+
 def row_head(line: str) -> str | None:
     """格式行的关键词；不是格式行（没有「关键词：」行头，或整行没有 `|`）返回 None。
     与 `keyed` 用同一份前缀定义 —— 此前守卫只认 `-*•·` 与 `**`，「1. 」「一、」、整行反引号写法
     解析器认、守卫不认，补丁只写「理由：…」也被收下，下一轮这一行就读不到了。"""
     m = _ROW_HEAD.match(line)
-    return m.group(1) if m and "|" in line else None
+    return m.group(1) if m and "|" in _QUOTED.sub("", line) else None
 
 
 # 行的内容：普通字符，或成对的 `代码片段`。**行尾落单的那个反引号不算内容** ——
