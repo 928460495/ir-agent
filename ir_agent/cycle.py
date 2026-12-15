@@ -440,7 +440,6 @@ def transmission(view: CycleView, total_leverage: Decimal | None,
                     if total_leverage > Decimal("1.2")
                     else "利润端几乎不放大（DTL 接近一）")
     hint = "；".join(bits)
-    strength = ""
 
     tail = {
         Phase.EARLY: "该阶段历史上利好利率敏感与经济敏感板块",

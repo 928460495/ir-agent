@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 from ir_agent.ledger import FactLedger, LookAheadError
 from ir_agent.market import quote_symbol

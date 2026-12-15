@@ -219,7 +219,6 @@ def lifecycle(revenue_by_period: dict[str, Decimal],
     # **只有可靠（单调）的方向才允许改变阶段判定**: 拿一个取决于起点选择的
     # 信号去推翻增速给出的判定，是让噪声压过证据。
     trend, reliable = margin_trend(margin_by_period)
-    improving = reliable and trend == "持续改善"
     deteriorating = reliable and trend == "持续下滑"
 
     consolidated = hhi is not None and hhi >= HHI_MODERATE

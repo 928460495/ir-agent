@@ -781,7 +781,7 @@ def _sheets(wb, cal, path):
         for i in range(NH):
             cc=w.cell(row,2+i,hist[i] if hist else None); cc.number_format=fmt; cc.font=F_H
         if link is not None:
-            cc=w.cell(row,1+len(PR["annual"]) if False else 2+len(PR["annual"])-1,link); cc.font=F_LNK; cc.number_format=fmt
+            cc=w.cell(row,1+len(PR["annual"]),link); cc.font=F_LNK; cc.number_format=fmt
         for i,c in enumerate(CC):
             cc=w.cell(row,2+NH+i,fx(c,i)); cc.number_format=fmt
             cc.font=Font(bold=True,size=10) if bold else F_FX
@@ -1750,7 +1750,7 @@ def _charts(w, cal, ROWS, d3, start):
     sr=start+34
     w.cell(sr,13,"杜邦三因子对比（图⑥数据源）").font=Font(bold=True,size=10,color=NAVY)
     w.cell(sr+1,13,"因子").font=F_COL; w.cell(sr+1,13).fill=P_B
-    w.cell(sr+1,14,HL[len(PR["analysis"]) if False else len(PR["annual"])-1]).font=F_COL
+    w.cell(sr+1,14,HL[len(PR["annual"])-1]).font=F_COL
     w.cell(sr+1,14).fill=P_B
     w.cell(sr+1,15,YE[-1]).font=F_COL; w.cell(sr+1,15).fill=P_B
     for k,(lab,rw) in enumerate([("归母净利率",d3),("总资产周转率",d3+1),("权益乘数",d3+2)]):

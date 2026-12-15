@@ -92,7 +92,7 @@ def _liquidity(f) -> dict:
 
 
 def _solvency(f) -> dict:
-    tl, te, ta = f("total_liabilities"), f("total_equity"), f("total_assets")
+    tl, te, _ta = f("total_liabilities"), f("total_equity"), f("total_assets")
     op, ie = f("operating_profit"), f("interest_expense_fe")
     out = {}
     if tl and te:
@@ -111,7 +111,7 @@ def _profitability(f) -> dict:
     rev, cost = f("revenue"), f("cost_of_revenue")
     rt, op, np_ = f("revenue_total"), f("operating_profit"), f("net_profit")
     ta = f("total_assets")
-    npp, eqp = f("net_profit_attr_parent"), f("equity_attr_parent")
+    _npp, _eqp = f("net_profit_attr_parent"), f("equity_attr_parent")
     bme, ini = f("business_manage_expense"), f("interest_net_income")
     out = {}
     if rev and cost:
@@ -132,7 +132,7 @@ def _profitability(f) -> dict:
 
 def _efficiency(f) -> dict:
     rt, rev, cost = f("revenue_total"), f("revenue"), f("cost_of_revenue")
-    ta, fa = f("total_assets"), f("fixed_asset")
+    _ta, fa = f("total_assets"), f("fixed_asset")
     ar, inv, ap = f("accounts_receivable"), f("inventory"), f("accounts_payable")
     out = {}
     if rt and fa:

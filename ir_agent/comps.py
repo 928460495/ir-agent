@@ -138,8 +138,6 @@ class CompsTable:
         """样本混入不同报表模板时，哪些指标失去可比性。"""
         if not self.mixed_types:
             return []
-        from ir_agent.comps import comparable_metrics
-
         ok = set(comparable_metrics(self.company_types))
         present = {k for r in self.rows for k in r.metrics}
         return sorted(present - ok)

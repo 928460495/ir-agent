@@ -269,8 +269,6 @@ def _anchor_lines(a, anchor: dict) -> list[str]:
 
     order = (("bear", "悲观"), ("base", "中性"), ("bull", "乐观"))
     g1, m1 = assume.anchor_year1(anchor)["base"]
-    k = int(anchor.get("k") or 0)
-    qs = "Q1" + (f"–Q{k}" if k > 1 else "")
     from ir_agent import dcf
     lines = ["", "【首年锚定】（代码的处理，填写者改不了）",
              f"- 首个预测年按季度估算：{assume.anchor_rule_text(anchor)}"

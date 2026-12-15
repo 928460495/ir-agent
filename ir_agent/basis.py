@@ -134,7 +134,6 @@ def validate(
     if not bases:
         return ["未提供任何依据。"]
 
-    body_norm = norm(body)
     problems: list[str] = []
     for b in bases:
         if b.kind is BasisKind.FACT:

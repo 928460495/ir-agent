@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from ir_agent.ledger import FactLedger
+from ir_agent.ledger import Fact, FactLedger
 from ir_agent.operators.base import derive
 
 
