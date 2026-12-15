@@ -113,6 +113,7 @@ def test_首年三档相同_切换情景首年生效值不变(cal, tmp_path):
     assert firsts[0][1] == pytest.approx(cal["interim"]["fy_cogs"], rel=1e-6)
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_公式引擎验算仍然全过(cal, tmp_path):
     p = _build(cal, tmp_path)
     fails, _ = V.verify(str(p), quiet=True)

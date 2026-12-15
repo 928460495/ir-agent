@@ -163,6 +163,7 @@ def test_无形部分_摊销压低时取0(tmp_path):
         assert G("3_资产负债表", f"{c}34") == 0
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_两行ROIC与开关(tmp_path):
     for sw in (1, 0):
         wb, G, cal = _calc(tmp_path, _with_rd(_fixture_cal(), rd_cap=sw), name=f"r{sw}.xlsx")
@@ -183,6 +184,7 @@ def test_两行ROIC与开关(tmp_path):
         assert G(bs, f"{c}35") == pytest.approx(ic_rep, rel=1e-9)
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_默认模式每股价值不随开关变(tmp_path):
     base = _fixture_cal()
     wb1, G1, _ = _calc(tmp_path, _with_rd(base, rd_cap=1), name="a1.xlsx")
@@ -190,6 +192,7 @@ def test_默认模式每股价值不随开关变(tmp_path):
     assert _ps(wb1, G1) == pytest.approx(_ps(wb0, G0), rel=1e-9)
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_模式1终值用生效IC(tmp_path):
     base = _fixture_cal()
     wb1, G1, _ = _calc(tmp_path, _with_rd(base, rd_cap=1, roic_mode=1), name="m1.xlsx")

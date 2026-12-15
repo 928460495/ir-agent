@@ -94,6 +94,7 @@ def test_终值ROIC收敛与终值Beta(built):
     assert abs(dv["wacc_term"] - wt) < 1e-12 and abs(dv["roic"] - (wt + 0.03)) < 1e-12
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_十年结构三档验算通过(built):
     fails = V.verify(built, quiet=True)
     fails = fails[0] if isinstance(fails, tuple) else fails
@@ -101,6 +102,7 @@ def test_十年结构三档验算通过(built):
     assert V.verify_all_scenarios(built, quiet=True) == []
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_无判断项时按校准值建表仍可验算(tmp_path):
     fails = V.verify(_build(tmp_path, cal10()), quiet=True)
     fails = fails[0] if isinstance(fails, tuple) else fails
@@ -135,6 +137,7 @@ def test_蒙特卡洛零波动复现确定性结果(built):
     assert abs(float(out["ps"].mean()) - dv["ps"]) < 1e-6 * max(1.0, abs(dv["ps"]))
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_全局营收增速Δ不为零时引擎与主模型一致(tmp_path):
     """终审 I2：引擎变动 g 的模块里，过渡期从「第 5 年生效值 + 本行 Δ」收敛到本行 g，Δ 在第 10 年消失；
     主模型 Δ 加在每一年 —— 中心格对不上，验算失败。"""

@@ -161,6 +161,7 @@ def _with_fin(cal, fb):
     return c
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_有财务公司科目时1_假设逐项列示且验算通过(tmp_path, cal600183):
     import ashare_build as B, ashare_verify as V
     from openpyxl import load_workbook

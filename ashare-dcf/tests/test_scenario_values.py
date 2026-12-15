@@ -27,6 +27,7 @@ def wb(tmp_path_factory):
     return str(p)
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_三档每股价值一并带回(wb):
     vals = {}
     assert V.verify_all_scenarios(wb, quiet=True, values=vals) == []
@@ -35,5 +36,6 @@ def test_三档每股价值一并带回(wb):
     assert vals["Bear"] < vals["Base"] < vals["Bull"]
 
 
+@pytest.mark.slow                # 整表公式引擎重算，单条 >20 秒（审查 2026-12-14 第 6 节）
 def test_不传values时行为不变(wb):
     assert V.verify_all_scenarios(wb, quiet=True) == []

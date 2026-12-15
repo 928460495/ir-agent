@@ -11,6 +11,13 @@ import pytest
 
 from ir_agent import __main__ as cli
 
+
+class _FixedDate(date):
+    """固定「今天」（审查 2026-12-14 3.20）：被测代码与断言用同一天，跨零点跑不再偶发失败。"""
+    @classmethod
+    def today(cls):
+        return cls(2026, 12, 15)
+
 STAGES = [("--brief", "--verified-by"), ("--assume", "--reviewed-by"), ("--value", "--approved-by")]
 
 
@@ -56,8 +63,9 @@ def test_后续阶段代码与产物目录不符时拒绝(tmp_path, monkeypatch,
 
 def test_没有状态文件时不拦_照旧取今天(tmp_path, monkeypatch):
     seen = _stop_at_run(monkeypatch)
+    monkeypatch.setattr(cli, "date", _FixedDate)
     cli.main(["NVDA", "--year", "2026", "--brief", str(tmp_path), "--verified-by", "xl"])
-    assert seen["as_of"] == date.today()
+    assert seen["as_of"] == _FixedDate.today()
 
 
 # ── 2026-12-14（ADBE-1213 原地重跑）：--analyse 在已有产物目录里重跑，同一规矩 ─────────────
@@ -79,5 +87,6 @@ def test_原地重跑第一阶段时点不符时拒绝且不开跑(tmp_path, mon
 
 def test_新目录跑第一阶段照旧取今天(tmp_path, monkeypatch):
     seen = _stop_at_run(monkeypatch)
+    monkeypatch.setattr(cli, "date", _FixedDate)
     cli.main(["NVDA", "--year", "2026", "--analyse", str(tmp_path / "新目录")])
-    assert seen["as_of"] == date.today()
+    assert seen["as_of"] == _FixedDate.today()
