@@ -296,16 +296,23 @@ class StanceResult:
                                 unverified=x.get("unverified", ""),
                                 source=x.get("source", ""),
                                 verbatim=bool(x.get("verbatim", False))))
-        bals = []
+        bals, bad = [], []
         for x in d.get("balances") or []:
-            g = lambda k: (None if x.get(k) in (None, "") else Decimal(x[k]))
+            def g(k, x=x):
+                if x.get(k) in (None, ""):
+                    return None
+                try:
+                    return Decimal(str(x[k]))
+                except (InvalidOperation, ValueError, TypeError):   # 人在门② 写成「8%」：置空，不崩（审查 3.15）
+                    bad.append(f"平衡值「{x.get('subject', '')}」{k} 写成「{x[k]}」，读不成数字，已置空")
+                    return None
             bals.append(Balance(subject=x["subject"], bear=g("bear"),
                                 mid=g("mid"), bull=g("bull"),
                                 note=x.get("note", "")))
         return cls(round_=d.get("round", ""), evidence=evs, balances=bals,
                    manual=d.get("manual", ""),
                    dropped=list(d.get("dropped") or []),
-                   doubts=list(d.get("doubts") or []))
+                   doubts=list(d.get("doubts") or []) + bad)
 
 
 def check_interval(balances: list[Balance]) -> list[str]:

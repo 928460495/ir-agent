@@ -470,3 +470,11 @@ def test_亲改分组与第二审核者认全角星号_M4():
     final, disputes = run_escalate(Script("＊＊R1＊＊\n改 S2: 乙改。"),
                                    Script("＊＊R1＊＊：原判定 成立　修改稿 已解决　理由"), f)
     assert final == "甲。乙改。丙。" and not disputes
+
+
+def test_分组头只写条目名_同名跨类别不归组_3_10():
+    full = "AI成本率变动（AI 推理成本）"
+    items = [E._Item("取值", full, (5,), False, [], False), E._Item("依据", full, (5,), False, [], False)]
+    assert E._match_header(f"[{full}]", items) is None
+    groups, problems = E._split_groups(f"[{full}]\n改 S5: 甲。", items)
+    assert not groups and problems and "无法对应条目的分组" in problems[0]

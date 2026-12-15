@@ -992,3 +992,12 @@ class TestBalanceDoubts1213:
         r = run_stance(t._client(t.BULL, t.BEAR, ok), round_="B", subjects=["销量"], context="",
                        catalog=cat, ledger=led, as_of=date(2026, 6, 1))
         assert not [d for d in r.doubts if "算式" in d], r.doubts
+
+
+def test_平衡值写坏不崩_3_15():
+    from ir_agent.stance import StanceResult
+    r = StanceResult.from_json({"round": "②", "evidence": [], "balances": [
+        {"subject": "提价", "bear": "8%", "mid": "0.03", "bull": ""}]})
+    b = r.balances[0]
+    assert b.bear is None and b.mid == D("0.03") and b.bull is None
+    assert any("8%" in x and "读不成数字" in x for x in r.doubts)

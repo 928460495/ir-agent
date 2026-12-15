@@ -106,7 +106,7 @@ def _extract_formulas(t: str) -> tuple[str, list[_Formula]]:
                 depth += 1
             elif c == ")":
                 depth -= 1
-                if depth <= 0:
+                if depth < 0 or (enclosed and depth == 0):   # 非包裹式里成对的括号是算式本身（审查 3.9）
                     break
             elif not enclosed and c in "。；;\n":
                 break

@@ -141,7 +141,8 @@ def _match_header(line: str, items: list[_Item]) -> _Item | None:
         same = [it for it in items if it.kind == head]
         hit = MR.match_item(rest + "：", [it.subject for it in same], head)
         return next((it for it in same if it.subject == hit[0]), None) if hit else None
-    return next((it for it in items if it.subject == head), None)
+    same = [it for it in items if it.subject == head]
+    return same[0] if len(same) == 1 else None   # 同名跨类别（[取值] 与 [依据]）不猜（审查 3.10）
 
 
 def _split_groups(raw: str, items: list[_Item]) -> tuple[dict, list[str]]:
