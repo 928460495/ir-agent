@@ -463,3 +463,10 @@ def test_亲改分组与第二审核者认加粗编号(head, verdict):
     f = [fv("买方议价", [2])]
     final, disputes = run_escalate(Script(f"{head}\n改 S2: 乙改。"), Script(verdict), f)
     assert final == "甲。乙改。丙。" and not disputes
+
+
+def test_亲改分组与第二审核者认全角星号_M4():
+    f = [fv("买方议价", [2])]
+    final, disputes = run_escalate(Script("＊＊R1＊＊\n改 S2: 乙改。"),
+                                   Script("＊＊R1＊＊：原判定 成立　修改稿 已解决　理由"), f)
+    assert final == "甲。乙改。丙。" and not disputes

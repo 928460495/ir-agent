@@ -117,7 +117,7 @@ _HEAD = re.compile(r"^\[([^\[\]]+)\]\s*(.*)$")
 
 
 def _match_header(line: str, items: list[_Item]) -> _Item | None:
-    text = line.strip().lstrip("-*• ").rstrip()
+    text = line.strip().lstrip("-*＊•· ").rstrip()
     iid = MR.item_id(text)
     if iid is not None:                    # 分组头写编号（`R1`、`[R1] [类别] 条目`）
         rest = MR._ID.sub("", text, count=1).strip()
@@ -153,7 +153,7 @@ def _split_groups(raw: str, items: list[_Item]) -> tuple[dict, list[str]]:
     for line in raw.splitlines():
         if not line.strip():
             continue
-        bare = line.strip().lstrip("-*• ")
+        bare = line.strip().lstrip("-*＊•· ")
         if MR.item_id(bare) is not None and not re.match(
                 r"\[?R\d+\]?[*＊]*[ \t]*[：:]?[*＊]*[ \t]*(?:\[[^\[\]]+\][^：:]*)?[：:]?[*＊]*$", bare):
             pass                               # 编号后面还有内容（不是分组头），按普通行处理
@@ -170,7 +170,7 @@ def _split_groups(raw: str, items: list[_Item]) -> tuple[dict, list[str]]:
             continue
         if _HEAD.match(bare):
             it = _match_header(line, items)
-            hm = _HEAD.match(line.strip().lstrip("-*• "))
+            hm = _HEAD.match(line.strip().lstrip("-*＊•· "))
             if it is not None:
                 cur = it.key
                 groups.setdefault(cur, [])
@@ -238,7 +238,7 @@ def _second_lines(raw: str, items: list[tuple[str, str]]) -> dict:
     与审核者同一个匹配函数：规整全名、唯一短名都认）；编号与条目名不符的行不认。"""
     got: dict = {}
     for line in raw.splitlines():
-        text = line.strip().lstrip("-*• ").strip()
+        text = line.strip().lstrip("-*＊•· ").strip()
         iid = MR.item_id(text)
         if iid is not None:
             if not 1 <= iid <= len(items):
