@@ -454,6 +454,23 @@ def gather(r, as_of: date, snapshot_dir):
     return target, sample, comps, mc_fact.value / price, price, notes
 
 
+_TLS_KEY = "_tls_degraded"
+
+
+def peer_tls_degraded(as_of: date, snapshot_dir) -> list[str]:
+    """同业一致预期快照里记下的、证书校验失败降级取数的主机；没有快照或没有降级返回空列表。"""
+    import json
+    from pathlib import Path
+
+    if not snapshot_dir:
+        return []
+    try:
+        cache = json.loads((Path(snapshot_dir) / f"peer_consensus_{as_of.isoformat()}.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return []
+    return list(cache.get(_TLS_KEY) or [])
+
+
 def peer_ntm(codes, as_of: date, snapshot_dir) -> dict[str, tuple[Decimal, str]]:
     """PE(NTM) 可比（沿用 PE 选中的名单）的一致预期：东财研报按分析时点检索、取中位数，财年末 12-31。
 
@@ -473,6 +490,7 @@ def peer_ntm(codes, as_of: date, snapshot_dir) -> dict[str, tuple[Decimal, str]]
         cache = {}
     changed = False
     out: dict[str, tuple[Decimal, str]] = {}
+    seen_tls = set(reports.tls_degraded())
     for c in codes:
         if c not in cache:
             try:
@@ -490,6 +508,10 @@ def peer_ntm(codes, as_of: date, snapshot_dir) -> dict[str, tuple[Decimal, str]]
         got = ntm_eps(cons, CN_FYE, as_of, source="东财研报")
         if got is not None:
             out[c] = got
+    # 本次取数里证书校验失败、降级取回的主机记进快照（第三轮终审 I1）：重跑读快照时同样要报出来
+    if (new_tls := set(reports.tls_degraded()) - seen_tls):
+        cache[_TLS_KEY] = sorted(set(cache.get(_TLS_KEY) or []) | new_tls)
+        changed = True
     if changed and path is not None:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

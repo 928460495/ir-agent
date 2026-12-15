@@ -149,3 +149,47 @@ def test_同业一致预期取数失败不落快照(monkeypatch, tmp_path):
     monkeypatch.setattr(reports, "search", lambda *, as_of, code="", **kw: [
         _rep(code, "1", "2", date(2026, 10, 1)), _rep(code, "1", "2", date(2026, 10, 2))])
     assert set(relval_data.peer_ntm(["000001"], AS_OF, tmp_path)) == {"000001"}
+
+
+# ── 2026-12-15 第三轮终审 I1：估值阶段同业一致预期的证书降级也要写进产物清单，重跑读快照也报 ──
+def test_同业一致预期降级记进快照_重跑读快照仍可报(monkeypatch, tmp_path):
+    from ir_agent import relval_data
+    from ir_agent.sources import reports
+    monkeypatch.setattr(reports, "_TLS_DEGRADED", set())
+
+    def fake_search(*, as_of, code="", **kw):
+        reports._TLS_DEGRADED.add("reportapi.eastmoney.com")
+        return [_rep(code, "1", "2", date(2026, 10, 1)), _rep(code, "1", "2", date(2026, 10, 2))]
+    monkeypatch.setattr(reports, "search", fake_search)
+    relval_data.peer_ntm(["000001"], AS_OF, tmp_path)
+    assert relval_data.peer_tls_degraded(AS_OF, tmp_path) == ["reportapi.eastmoney.com"]
+    reports._TLS_DEGRADED.clear()
+    monkeypatch.setattr(reports, "search", lambda **kw: pytest.fail("应读快照"))
+    relval_data.peer_ntm(["000001"], AS_OF, tmp_path)
+    assert relval_data.peer_tls_degraded(AS_OF, tmp_path) == ["reportapi.eastmoney.com"]
+
+
+def test_没有降级时快照里不记(monkeypatch, tmp_path):
+    from ir_agent import relval_data
+    from ir_agent.sources import reports
+    monkeypatch.setattr(reports, "_TLS_DEGRADED", set())
+    monkeypatch.setattr(reports, "search", lambda *, as_of, code="", **kw: [
+        _rep(code, "1", "2", date(2026, 10, 1)), _rep(code, "1", "2", date(2026, 10, 2))])
+    relval_data.peer_ntm(["000001"], AS_OF, tmp_path)
+    assert relval_data.peer_tls_degraded(AS_OF, tmp_path) == []
+
+
+def test_相对估值把同业一致预期降级写进产物清单(monkeypatch, tmp_path):
+    from ir_agent import full, relval_data
+    from tests.test_relval_wiring import _r
+
+    tgt = _o("600183")
+    tgt.price, tgt.eps_ntm = D(100), D(5)
+    sample = [_pe_peer(f"60000{i}", 10 + i) for i in range(8)]
+    for p in sample:
+        p.price = D(50)
+    monkeypatch.setattr(relval_data, "gather", _gather_with(sample, tgt))
+    monkeypatch.setattr(relval_data, "peer_ntm", lambda codes, as_of, snap: {c: (D(2), "NTM") for c in codes})
+    monkeypatch.setattr(relval_data, "peer_tls_degraded", lambda as_of, snap: ["reportapi.eastmoney.com"])
+    _, skipped = full._relative_valuation("600183", _r(), AS_OF, None, tmp_path)
+    assert any("证书校验失败" in s and "reportapi.eastmoney.com" in s for s in skipped)

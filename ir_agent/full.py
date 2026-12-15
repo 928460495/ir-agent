@@ -4037,6 +4037,9 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
                     by_kind[k] = []
                     continue
                 fill = relval_data.peer_ntm([p.code for p in base if p.eps_ntm is None], as_of, snapshot_dir)
+                if (hosts := relval_data.peer_tls_degraded(as_of, snapshot_dir)):
+                    sel_notes.append("PE(NTM)：同业一致预期取自东财研报时证书校验失败，已降级为不校验取数（主机 "
+                                     + "、".join(hosts) + "）—— 内容可能被中间人篡改，引用前核对")
                 for p in base:
                     if p.code in fill:
                         p.eps_ntm, p.ntm_basis = fill[p.code]
@@ -4071,7 +4074,7 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
         return None, [f"相对估值（{e}）"]
     except Exception as e:                                  # noqa: BLE001
         return None, [f"相对估值（{e.__class__.__name__}: {str(e)[:160]}）"]
-    skipped = [f"相对估值：{n}" for n in sel_notes if "退回" in n]
+    skipped = [f"相对估值：{n}" for n in sel_notes if "退回" in n or "证书校验失败" in n]
     skipped += [f"相对估值：{n}" for n in cnotes]
     skipped += [f"相对估值：回归 {relval.REG_SPEC[k][2]} 不可用 —— {g.why}"
                 for k, g in regs.items() if not g.usable]
