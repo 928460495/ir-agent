@@ -2519,11 +2519,34 @@ def _year1_note(a, ledger, as_of, anchor) -> str:
     """阶段④ 的首年说明：**先从账本重填基期，再合成**（2026-12-15）。ADBE-1213：此前直接用
     assumptions.json 里阶段③ 存下的旧基期（体验收入 5,864,000,000 美元，没换成百万美元）合成，
     研报写出「读回的首年营收增速 −100%」—— 模型用的是重填后的值，说明却按旧值算。重填只动
-    账本来源的因子，AI 来源（含人改过的）不动；check() 里还会再填一次，重复填结果不变。"""
+    数据线索在账本里取得到、单位换算得了的因子（不看来源字段）；check() 里还会再填一次，结果不变。"""
     from ir_agent import assume
     if a._m() is not None:
         assume._fill_from_ledger(a, ledger, as_of)
     return assume.year1_override_note(a, anchor)
+
+
+def _refill_notes(a, ledger, as_of) -> list[str]:
+    """阶段④ 按现行规则从账本重填基期，并说清对旧文件的影响（推迟次要 #2）：换算规则升级后，已签名
+    旧文件里来源为「账本」的基期会被改掉（百分点类变 100 倍），或代码不再自动填、沿用旧值 ——
+    两种都写进产物清单，不悄悄改。AI 来源的基期不在此列。"""
+    from ir_agent import assume
+    m = a._m()
+    if m is None:
+        return []
+    before = {k: v.value for k, v in a.base_values.items() if v.source == "账本"}
+    assume._fill_from_ledger(a, ledger, as_of)
+    out: list[str] = []
+    for f in m.needs_base():
+        if f.short not in before:
+            continue
+        old, new = before[f.short], a.base_values[f.short].value
+        lb = assume.ledger_base(f, ledger, as_of)
+        if lb.value is None:
+            out.append(f"判断项基期「{f.short}」沿用旧文件的值 {old}（代码现已不自动填：{lb.reason}），请核对")
+        elif new != old:
+            out.append(f"判断项基期「{f.short}」按现行换算规则重填：{old} → {new}（{f.unit}）")
+    return out
 
 
 def _stop_if_uncomputable(facts) -> None:
@@ -3870,6 +3893,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     # 首年填写值与锚定值不一致（人改了首年 / 旧文件）：check() 会改写两标量首年行，先取证（终审 I1）
     if a.base_margin is None:
         a.base_margin = base_margin
+    skipped += _refill_notes(a, r.ledger, as_of)          # 先报重填对旧文件的影响，再算首年说明
     y1_override = _year1_note(a, r.ledger, as_of, anchor)
     if y1_override:
         skipped.append(f"判断项被锚定覆盖：{y1_override}")

@@ -527,7 +527,7 @@ def test_阶段4首年说明先重填基期_ADBE1214():
     assert a.base_values["体验"].value == 5864
 
 
-def test_阶段4重填不动AI来源基期():
+def test_阶段4重填不动线索取不到的基期():
     from ir_agent import full
     a, led = _adbe_y1()
     full._year1_note(a, led, AS_OF, {"fy_rev": 26000, "fy_cogs": 2800, "base_rev": 23514})
@@ -568,3 +568,52 @@ def test_比率填比例变化率x照旧原值(unit):
 @pytest.mark.parametrize("unit", ["元/吨", "美元/桶", "港元", "人民币", "RMB"])
 def test_比率不填单价与其他币种因子_终审I1(unit):
     assert "商业占比" not in _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.85", "ratio")])
+
+
+# ── 2026-12-15 推迟次要 #2：新规则改了已签名旧文件的账本基期，要写进产物清单 ──
+def test_阶段4基期按新规则重填写进清单():
+    from ir_agent import full
+    a, led = _adbe_y1()
+    notes = full._refill_notes(a, led, AS_OF)
+    assert any("体验" in n and "5864000000 → 5864" in n for n in notes)
+    assert not any("「本」" in n for n in notes)                       # AI 来源不报
+
+
+def test_阶段4新规则不再自动填的基期_沿用旧值并提示():
+    from ir_agent import full
+    from ir_agent.assume import BaseValue
+    m = parse_meth("""模式: 水平
+因子: 率 | 某比率 | 亿元 | [[k]] | 某比率
+公式: 营收 = 率
+公式: 毛利率 = 0.3
+""").model
+    led = FactLedger()
+    led.put(Fact(key="k", value=D("0.85"), unit="ratio", period="2025FY", as_of=date(2026, 4, 1),
+                 source_id="t", method=Method.REPORTED))
+    a = assume.AssumptionSet(code="600000", labels=["2026"])
+    a.model = m
+    a.base_values["率"] = BaseValue(value=D("0.85"), source="账本")
+    notes = full._refill_notes(a, led, AS_OF)
+    assert any("「率」" in n and "沿用旧文件的值 0.85" in n for n in notes)
+    assert a.base_values["率"].value == D("0.85")
+
+
+# ── 推迟次要 #3、#5、#6 ──
+def test_比率填带空格的百分点单位():
+    assert _fill("[[k@2025FY]]", " 百分点 ", [_fact("k", "2025FY", "0.0087", "ratio")])["商业占比"].value == D("0.87")
+
+
+@pytest.mark.parametrize("unit, want", [("千分比", D("8.7")), ("‰", D("8.7")), ("基点", D("87")),
+                                        ("bp", D("87")), ("变化率", D("0.0087"))])
+def test_比率填千分比与基点(unit, want):
+    assert _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.0087", "ratio")])["商业占比"].value == want
+
+
+def test_基期重填说明不被渲染成未生成():
+    from ir_agent import full, research
+    a, led = _adbe_y1()
+    notes = full._refill_notes(a, led, AS_OF)
+    assert notes
+    for n in notes:
+        line = f"  {research._mark(n)}{n}"
+        assert "未生成" not in line and "⚠" in line, line

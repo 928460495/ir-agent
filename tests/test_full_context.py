@@ -2910,6 +2910,8 @@ def test_本分支新增的清单生产者逐个断言渲染标记(monkeypatch, 
                             "成未生成是对的"),
         "_load_openweb": "本分支未改动其清单措辞；共用 _openweb_notes",
         "_judged_labels": "不是清单生产者：返回第③步要判断的年份标签（前五年）",
+        "_refill_notes": ("前缀「判断项基期「」已登记（⚠），断言在 tests/test_assume_formula.py 的 "
+                          "test_基期重填说明不被渲染成未生成"),
         "_human_edit_lines": ("前缀「判断项经人工调整：」已登记（✎），断言在 "
                               "test_signed_edits.test_判断项人工改动记录不再说未经审核或原依据未必支撑"),
         "_restore_openweb": ("按模块读回（spec 2026-11-21-staged-collection）：采到的走 _openweb_notes(label)，"

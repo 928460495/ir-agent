@@ -169,7 +169,10 @@ class Row:
     raw: tuple = ()
 
 
-_PP_UNITS = frozenset({"pp", "%", "％", "百分比", "百分点", "个百分点"})
+# 比率（账本存小数）填进下列单位的因子时的倍数（推迟次要 #6：千分比 / 基点此前按原值填）
+_RATIO_SCALE = {"pp": 100, "%": 100, "％": 100, "百分比": 100, "百分点": 100, "个百分点": 100,
+                "‰": 1000, "千分比": 1000, "千分点": 1000, "基点": 10000, "bp": 10000, "bps": 10000}
+_PP_UNITS = frozenset(k for k, v in _RATIO_SCALE.items() if v == 100)
 
 
 # 单位 = 数量词前缀 + 余下部分（审查 2026-12-14 3.1）。ADBE-1213：账本美元原值 5,864,000,000 填进
@@ -191,7 +194,7 @@ def _split_unit(unit: str) -> tuple[Decimal, str]:
     """单位 → (数量词倍数, 余下部分)：「十亿美元」→ (10⁹, 美元)，「万元/吨」→ (10⁴, 元/吨)。
     百分比、百分点、千分比之类整词不拆（「百分比」不是「百 + 分比」）。"""
     u = _UNIT_ALIAS.get((unit or "").strip(), (unit or "").strip())
-    if u in _PP_UNITS or u[:2] in ("百分", "千分", "万分"):
+    if u in _RATIO_SCALE or u[:2] in ("百分", "千分", "万分"):
         return Decimal(1), u
     for word, scale in _PREFIX:
         if u == word:                            # 单写数量词（「万」「亿」）：余下部分为空（终审 I2）
@@ -215,8 +218,8 @@ def _as_unit(fact, unit: str) -> Decimal | None:
       单位（x 与 倍）→ 原值。
     """
     if fact.unit == "ratio":
-        if unit in _PP_UNITS:
-            return fact.value * 100
+        if (u := (unit or "").strip()) in _RATIO_SCALE:
+            return fact.value * _RATIO_SCALE[u]
         u_scale, u_base = _split_unit(unit)
         if u_scale != 1 or _money_of(u_base):
             return None                  # 比率填金额 / 带数量词的因子：量级无从谈起，交 AI（2026-12-15 M3）
@@ -2146,7 +2149,7 @@ def _fmt_amt(v: Decimal) -> str:
 def _year0_reconcile(a: AssumptionSet, base_margin: Decimal, given_margin: Decimal | None,
                      facts: "Facts") -> None:
     p = _simulate(a, Case.BASE, base_margin)        # 第 0 年由基期因子算出，与档位无关
-    unit = "亿元"                                    # 与 `_base_revenue_scale`、工作簿同口径
+    unit = "亿元"                                    # ir 只做 A 股：基期营收与工作簿都按亿元计
     if p.revenue0 is not None:
         if a.base_revenue is None:
             facts.problems.append("水平模式第 0 年合成营收：报表没有第 0 年营收，无法对账")
