@@ -177,8 +177,14 @@ _PP_UNITS = frozenset({"pp", "%", "％", "百分比", "百分点", "个百分点
 # 挂到「亿元」因子上同样会放大 1 亿倍。换算看单位本身，不看币种字段有没有填。
 _PREFIX = (("十亿", 10 ** 9), ("千万", 10 ** 7), ("百万", 10 ** 6), ("十万", 10 ** 5),
            ("亿", 10 ** 8), ("万", 10 ** 4), ("千", 10 ** 3), ("百", 100), ("十", 10))
-_UNIT_ALIAS = {"CNY": "元", "USD": "美元"}
-_MONEY_BASE = {"元": "CNY", "美元": "USD"}
+_UNIT_ALIAS = {"CNY": "元", "USD": "美元", "人民币": "元", "RMB": "元", "HKD": "港元"}
+_MONEY_BASE = {"元": "CNY", "美元": "USD", "港元": "HKD"}
+
+
+def _money_of(base: str) -> str | None:
+    """余下部分是金额（含单价「元/吨」的分子）时返回币种，否则 None（终审 2026-12-15 I1）。"""
+    head = base.split("/", 1)[0]
+    return _MONEY_BASE.get(_UNIT_ALIAS.get(head, head))
 
 
 def _split_unit(unit: str) -> tuple[Decimal, str]:
@@ -212,13 +218,13 @@ def _as_unit(fact, unit: str) -> Decimal | None:
         if unit in _PP_UNITS:
             return fact.value * 100
         u_scale, u_base = _split_unit(unit)
-        if u_scale != 1 or u_base in _MONEY_BASE:
+        if u_scale != 1 or _money_of(u_base):
             return None                  # 比率填金额 / 带数量词的因子：量级无从谈起，交 AI（2026-12-15 M3）
         return fact.value
     f_scale, f_base = _split_unit(fact.unit)
     u_scale, u_base = _split_unit(unit)
     if f_base == u_base:
-        cur = _MONEY_BASE.get(f_base)
+        cur = _money_of(f_base)
         if cur and getattr(fact, "currency", None) and fact.currency != cur:
             return None
         return fact.value * f_scale / u_scale
