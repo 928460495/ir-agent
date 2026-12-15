@@ -80,3 +80,21 @@ def test_eval_arith_single_star_still_works():
     """回归锁定：单个 '*'（乘法）不能被这次的显式拒绝误伤。"""
     wb = Workbook()
     assert V._eval_arith(wb, wb.active, "2*3", 0) == 6.0
+
+
+# ── 2026-12-15 与 us-ir-agent 对齐（d5ada6d）：三档验算的临时副本每次一个独立目录 ──
+def test_三档验算临时副本各用独立目录(tmp_path, monkeypatch):
+    import tempfile
+    import openpyxl
+    import ashare_verify as V
+    p = tmp_path / "m.xlsx"
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = "1_假设"
+    ws["A1"], ws["B1"] = "选择情景", 2
+    wb.save(p)
+    made = []
+    real = tempfile.mkdtemp
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda prefix="": made.append(real(prefix=prefix, dir=tmp_path)) or made[-1])
+    monkeypatch.setattr(V, "verify", lambda f, quiet=True: ([], {}))
+    V.verify_all_scenarios(str(p), quiet=True)
+    assert [os.path.basename(d)[:5] for d in made] == ["_sc1_", "_sc3_"]
+    assert not any(os.path.exists(d) for d in made)          # 用完整个目录删掉
