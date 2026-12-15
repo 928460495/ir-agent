@@ -545,3 +545,20 @@ def test_阶段4停下提示说明账本基期每次重填():
     from ir_agent import full
     with pytest.raises(SystemExit, match="来源为账本的基期由代码每次重填"):
         full._stop_if_uncomputable(assume.Facts(blocking=["水平模式第 0 年合成营收 …"]))
+
+
+# ── 2026-12-15 第一批遗留 M2/M3：比率填百分点类因子乘 100；不填金额或带数量词的因子 ──
+
+@pytest.mark.parametrize("unit", ["百分点", "个百分点", "％"])
+def test_比率填百分点类因子乘100_M2(unit):
+    assert _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.0087", "ratio")])["商业占比"].value == D("0.87")
+
+
+@pytest.mark.parametrize("unit", ["亿元", "百万美元", "万吨"])
+def test_比率不填金额或带数量词因子_M3(unit):
+    assert "商业占比" not in _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.85", "ratio")])
+
+
+@pytest.mark.parametrize("unit", ["比例", "变化率", "x"])
+def test_比率填比例变化率x照旧原值(unit):
+    assert _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.85", "ratio")])["商业占比"].value == D("0.85")

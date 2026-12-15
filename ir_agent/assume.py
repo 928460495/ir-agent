@@ -169,7 +169,7 @@ class Row:
     raw: tuple = ()
 
 
-_PP_UNITS = frozenset({"pp", "%", "百分比"})
+_PP_UNITS = frozenset({"pp", "%", "％", "百分比", "百分点", "个百分点"})
 
 
 # 单位 = 数量词前缀 + 余下部分（审查 2026-12-14 3.1）。ADBE-1213：账本美元原值 5,864,000,000 填进
@@ -201,14 +201,20 @@ def _as_unit(fact, unit: str) -> Decimal | None:
     （阶段② 试算、账本声明展示、阶段③④ 基期填充都经 `ledger_base` 调它）。
 
     - 比率：账本存小数（稼动率 0.85），因子声明 % / pp 时填百分数 85（中国巨石 2026-10-18：
-      不换算，第 0 年到第 1 年凭空跳 100 倍）；声明「变化率」等小数口径的原样取。
+      不换算，第 0 年到第 1 年凭空跳 100 倍）；声明「变化率」等小数口径的原样取；填金额或带数量词的
+      因子（亿元、万吨）返回 None。
     - 其余拆成「数量词前缀 + 余下部分」：余下部分相同 → 按前缀倍数换算（美元→百万美元、
       吨→万吨、元/吨→万元/吨）；金额还要核币种。
     - 余下部分不同：任一边是金额或带数量词 → None（不猜量级）；两边都是不带数量词的非金额
       单位（x 与 倍）→ 原值。
     """
     if fact.unit == "ratio":
-        return fact.value * 100 if unit in _PP_UNITS else fact.value
+        if unit in _PP_UNITS:
+            return fact.value * 100
+        u_scale, u_base = _split_unit(unit)
+        if u_scale != 1 or u_base in _MONEY_BASE:
+            return None                  # 比率填金额 / 带数量词的因子：量级无从谈起，交 AI（2026-12-15 M3）
+        return fact.value
     f_scale, f_base = _split_unit(fact.unit)
     u_scale, u_base = _split_unit(unit)
     if f_base == u_base:
