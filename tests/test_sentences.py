@@ -1,3 +1,5 @@
+import pytest
+
 from ir_agent import sentences as S
 
 def _texts(t): return [s.text for s in S.split(t)]
@@ -289,12 +291,10 @@ def test_英文句末的数字照旧断句():
 
 
 # ── 2026-12-15 审查 3.5：格式行前缀只定义一处，守卫与解析器判定一致 ──
-import pytest as _pt                                   # noqa: E402
-
 from ir_agent import lineparse as _LP                   # noqa: E402
 
 
-@_pt.mark.parametrize("line, key", [
+@pytest.mark.parametrize("line, key", [
     ("1. 传导: a | b | c", "传导"), ("2、假设: x | 1", "假设"), ("3) 假设: x | 1", "假设"),
     ("一、假设: x | 1", "假设"), ("`假设: x | 1`", "假设"), ("**假设**: x | 1", "假设"),
     ("  - 假设: x | 1", "假设"),
@@ -306,3 +306,31 @@ def test_格式行前缀两边一致(line, key):
 
 def test_无竖线关键词行不是格式行():
     assert S._row_head("注：甲。乙。") is None
+
+
+# ── 2026-12-15 审查 3.6（甲方案）：格式行与表格行整行一句 ──
+_ROW_CASES = [
+    ("假设: 营收 | 第1年 | 5% | 6% | 7% | 理由一。依据[[revenue@2025FY]]\n下一段。",
+     ["假设: 营收 | 第1年 | 5% | 6% | 7% | 理由一。依据[[revenue@2025FY]]", "下一段。"]),
+    ("| 指标 | 值。 | 说明 |\n", ["| 指标 | 值。 | 说明 |"]),
+    ("注：甲。乙。", ["注：甲。", "乙。"]),
+    ("A | B 两种口径。下一句。", ["A | B 两种口径。", "下一句。"]),
+    ("x。\n假设: a | 1。2", ["x。", "假设: a | 1。2"]),
+    ("1. 传导: a。b | c。\n  | x | y。 |\n正文一。正文二。",
+     ["1. 传导: a。b | c。", "| x | y。 |", "正文一。", "正文二。"]),
+]
+
+
+@pytest.mark.parametrize("text, want", _ROW_CASES)
+def test_格式行与表格行整行一句(text, want):
+    assert [s.text for s in S.split(text)] == want
+
+
+@pytest.mark.parametrize("text, _w", _ROW_CASES)
+def test_整行一句往返不变(text, _w):
+    assert "".join(s.text + s.sep for s in S.split(text)) == text
+
+
+def test_提示词说明表格行整行一句():
+    from ir_agent import review_prompts as RP
+    assert "表格行" in RP.REVIEW_NOTE

@@ -325,20 +325,21 @@ class TestFix6争议落不到幸存结论:
 
 class TestFix7致命带句号:
     def test_结论内含句号且数字找不到_补丁而非整稿重写(self, fetched):
+        # 2026-12-15 格式行整行一句（审查 3.6）：结论行内的句号不再把行切成 S2、S3
         w = Writer(f"{ART1}\n结论: capacity | 名义产能约120万吨。同比增长⟨35%⟩ | 依据 1\n",
-                   "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1\n删 S3")
-        fd = _web(w, Judge({"数字": "致命"}, sentences={("数字", "S2"): (2,), ("数字", "S3"): (3,)}))
+                   "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1")
+        fd = _web(w, Judge({"数字": "致命"}, sentences={("数字", "S2"): (2,)}))
         facts = [v for v in fd.loop.rounds[0].code if v.level == "事实"]
-        assert facts and facts[0].sentences == (2, 3)
+        assert facts and facts[0].sentences == (2,)
         assert "上一稿整体读不出来" not in w.prompts[1] and "当前稿（已编句号）" in w.prompts[1]
         assert not fd.disputes
 
     def test_作废行含句号_致命带句号(self, fetched):
         w = Writer(f"{ART1}\n结论: capacity | 产能。很大\n",
-                   "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1\n删 S3")
+                   "改 S2: 结论: capacity | 名义产能约120万吨 | 依据 1")
         fd = _web(w, Judge())
         fatal = [v for v in fd.loop.rounds[0].code if v.level == "致命"]
-        assert fatal and fatal[0].sentences == (2, 3)
+        assert fatal and fatal[0].sentences == (2,)                 # 整行一句（审查 3.6）
         assert "上一稿整体读不出来" not in w.prompts[1]
 
 

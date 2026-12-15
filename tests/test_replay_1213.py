@@ -57,13 +57,20 @@ def test_第二审核者短名原话_认出AI成本率变动():               # 
     assert set(got) == set(items)
 
 
+_ROW101 = "假设: 稳态销售及管理费用率 | 稳态 |"
+
+
+def _row_no(draft: str) -> int:
+    """原 S101 那一行的句号。2026-12-15 格式行整行一句（审查 3.6）后句号前移（101 → 50），按内容定位。"""
+    return next(k for k, s in enumerate(S.split(draft), 1) if s.text.startswith(_ROW101))
+
+
 def test_S101亲改补丁_被拒且原行保留():                     # ADBE-1210
     draft = _txt("assume_round3.txt")
-    row = S.split(draft)[100].text
-    assert row.startswith("假设: 稳态销售及管理费用率 | 稳态 |")
-    patches, bad = S.parse_patches(_txt("s101_self_edit.txt"))
-    assert not bad and [(p.op, p.target) for p in patches] == [("改", 101)]
-    ap = S.apply(draft, patches, named={101}, allow_append=False)
+    k = _row_no(draft)
+    patches, bad = S.parse_patches(_txt("s101_self_edit.txt").replace("改 S101", f"改 S{k}"))
+    assert not bad and [(p.op, p.target) for p in patches] == [("改", k)]
+    ap = S.apply(draft, patches, named={k}, allow_append=False)
     assert ap.rejected and "格式行" in ap.rejected[0]
     assert "假设: 稳态销售及管理费用率 | 稳态 | 35.0% | 33.0% | 31.8%" in ap.text
 
@@ -73,10 +80,10 @@ def test_S6_S74_S101_是事实不是致命():                      # ADBE-1210
     r2 = AR.code_issues(_txt("assume_round2.txt"), hay="", ledger=led, as_of=AS_OF)
     r3 = AR.code_issues(_txt("assume_round3.txt"), hay="", ledger=led, as_of=AS_OF)
     assert [v for v in r2 + r3 if v.level == "致命"] == []
-    by2 = {v.sentences: v for v in r2}
-    for k in (6, 74):
-        assert (k,) not in by2 or "算式无法解析" not in by2[(k,)].why, by2[(k,)].why
-    s101 = next(v for v in r3 if v.sentences == (101,))
+    # 原 S6、S74 曾误报「算式无法解析」；整行一句后句号已变，改为全稿都不许有
+    assert not [v for v in r2 + r3 if "算式无法解析" in v.why]
+    k = _row_no(_txt("assume_round3.txt"))
+    s101 = next(v for v in r3 if v.sentences == (k,))
     assert s101.level == "事实" and "87.0 等于本稿 稳态毛利率 中性档" in s101.why
 
 

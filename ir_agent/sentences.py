@@ -38,6 +38,15 @@ def _prev_word(buf: str) -> str:
     return m.group(1).lstrip("([{\"'“「") if m else ""
 
 
+def _row_kind(line: str) -> str:
+    """一行的类型：「格式」（行首「关键词：」且含 `|`，判定在 lineparse）、「表格」（行首 `|`），否则空串。
+    这两类行整行是一句（审查 2026-12-14 3.6 甲方案）：行内的「。」不断句 —— 此前格式行在理由栏的
+    句号处被切开，依据与占位符落到下一句，核对拿到半行（ce29af5 IndexError、推迟项 M3）。"""
+    if lineparse.row_head(line):
+        return "格式"
+    return "表格" if line.lstrip().startswith("|") else ""
+
+
 def split(text: str) -> list[Sent]:
     out: list[Sent] = []
     n = len(text)
@@ -64,6 +73,13 @@ def split(text: str) -> list[Sent]:
         return j
 
     while i < n:
+        if i == start and not text[text.rfind("\n", 0, i) + 1:i].strip():
+            eol = text.find("\n", i)
+            eol = n if eol < 0 else eol
+            if _row_kind(text[i:eol]):          # 行首：格式行 / 表格行整行一句，只在换行处断
+                start = emit(eol)
+                i = start
+                continue
         c = text[i]
         m = _URL.match(text, i) if c in "hH" else None
         if m:
