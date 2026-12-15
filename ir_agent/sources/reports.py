@@ -103,9 +103,10 @@ def _get(url: str, timeout: int = 30) -> str:
     except (urllib.error.URLError, ssl.SSLError) as e:
         if not _cert_error(e):
             raise
-    _TLS_DEGRADED.add(urllib.parse.urlsplit(url).hostname or url)
     with urllib.request.urlopen(req, timeout=timeout, context=_ctx(verify=False)) as r:
-        return r.read().decode("utf-8", "replace")
+        body = r.read().decode("utf-8", "replace")
+    _TLS_DEGRADED.add(urllib.parse.urlsplit(url).hostname or url)   # 重试成功才记（推迟次要 #12）
+    return body
 
 
 def _num(raw) -> Decimal | None:

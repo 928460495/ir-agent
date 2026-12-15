@@ -105,6 +105,8 @@ def _load_external(code: str, r, as_of: date) -> tuple[str, str, str]:
     """
     from ir_agent import corpus as C
 
+    from ir_agent.sources.reports import tls_degraded
+    tls_before = set(tls_degraded())        # 只报本次取数新增的降级（推迟次要 #13：记录是进程级的）
     try:
         cp, cs = C.gather(as_of=as_of, code=code)
     except Exception as e:                                  # noqa: BLE001
@@ -129,8 +131,7 @@ def _load_external(code: str, r, as_of: date) -> tuple[str, str, str]:
     if cs is None or not cs.has_data():
         notes.append("未取到一致预期（券商 EPS 预测），"
                      "同业比较与一致预期对照一节缺外部校验")
-    from ir_agent.sources.reports import tls_degraded
-    if (hosts := tls_degraded()):
+    if (hosts := sorted(set(tls_degraded()) - tls_before)):
         notes.append("东财研报：证书校验失败，已降级为不校验取数（主机 " + "、".join(hosts)
                      + "）—— 内容可能被中间人篡改，引用前核对")
     if notes:

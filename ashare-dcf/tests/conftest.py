@@ -5,10 +5,12 @@ import pathlib as _pl
 import sys as _sys
 
 _p = _pl.Path(__file__).resolve().parents[2] / "tests" / "conftest.py"
-_spec = _ilu.spec_from_file_location("_repo_net_guard", _p)
-_m = _ilu.module_from_spec(_spec)
-_sys.modules.setdefault("_repo_net_guard", _m)
-_spec.loader.exec_module(_m)
+_m = _sys.modules.get("_repo_net_guard")      # 已加载过就复用同一份（推迟次要 #16）
+if _m is None:
+    _spec = _ilu.spec_from_file_location("_repo_net_guard", _p)
+    _m = _ilu.module_from_spec(_spec)
+    _sys.modules["_repo_net_guard"] = _m
+    _spec.loader.exec_module(_m)
 _no_network = _m._no_network
 NetworkBlocked = _m.NetworkBlocked
 

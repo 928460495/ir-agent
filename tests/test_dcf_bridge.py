@@ -9,6 +9,13 @@ from pathlib import Path
 import pytest
 
 from ir_agent import dcf
+
+
+class _FixedDate(date):
+    """固定「今天」（推迟次要 #15）：被测的 dcf._asof_note 与断言用同一天，跨零点跑不再偶发失败。"""
+    @classmethod
+    def today(cls):
+        return cls(2026, 12, 15)
 from ir_agent.ledger import Fact, FactLedger, Method
 
 D = Decimal
@@ -119,17 +126,19 @@ def test_没有年报期间就说不能核对():
 
 # ── 二、as_of：不报错的未来函数 ──────────────────────────────
 
-def test_asof早于今天必须说出来():
+def test_asof早于今天必须说出来(monkeypatch):
     """ashare-dcf 取的是**当日**行情与最新报表。as_of 早于今天时它用的是
     未来信息 —— 这不是它的缺陷（它本就为「今天做一份模型」而设计），
     但两者接在一起时不说，就是一个不报错的未来函数。"""
-    note = dcf._asof_note(date.today() - timedelta(days=30))
+    monkeypatch.setattr(dcf, "date", _FixedDate)
+    note = dcf._asof_note(_FixedDate.today() - timedelta(days=30))
     assert note and "未来" not in note[0]        # 措辞不必吓人，但要说清
     assert "今日" in note[0] and "30 天" in note[0]
 
 
-def test_asof就是今天则无需提示():
-    assert dcf._asof_note(date.today()) == []
+def test_asof就是今天则无需提示(monkeypatch):
+    monkeypatch.setattr(dcf, "date", _FixedDate)
+    assert dcf._asof_note(_FixedDate.today()) == []
 
 
 # ── 结果与落账本 ─────────────────────────────────────────────
