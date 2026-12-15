@@ -222,7 +222,13 @@ def _same_kind(a: str, b: str) -> bool:
 
 
 def _row_guard(k: int, old: str, new: str) -> str:
-    """改写格式行：新句行头相同（或同组可互换）、竖线不少于原句才收；否则返回拒绝理由。"""
+    """改写格式行：新句行头相同（或同组可互换）、竖线不少于原句才收；改写表格行：新句仍是表格行、
+    竖线不少于原句才收（审查 2026-12-14 3.6）。否则返回拒绝理由，并给出合法改法（3.11）。"""
+    other = f"；要换成别的行：删 S{k}，再 增 S{k}后: <新行>"
+    if _row_kind(old.lstrip("\n")) == "表格":
+        if _row_kind(new.lstrip("\n")) == "表格" and new.count("|") >= old.count("|"):
+            return ""
+        return f"S{k} 是表格行，要整行重写，竖线分栏都保留{other}"
     head = _row_head(old)
     if head is None:
         return ""
@@ -231,7 +237,7 @@ def _row_guard(k: int, old: str, new: str) -> str:
         return ""
     alt = [h for g in _SWAPPABLE if head[0] in g for h in sorted(g - {head[0]})]
     hint = "".join(f"；也可以整行改成「{h}：」行，同样用竖线分栏" for h in alt)
-    return f"S{k} 是「{head[0]}：」格式行，要整行重写，行头和各栏都保留{hint}"
+    return f"S{k} 是「{head[0]}：」格式行，要整行重写，行头和各栏都保留{hint}{other}"
 
 
 def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: bool) -> Applied:
@@ -267,7 +273,10 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             rejected.append(f"{desc}：未知操作")
 
     def fix(t: str) -> str:
-        return t if _has_end(t) or not t.strip() else t + "。"
+        # 格式行、表格行不补「。」（审查 3.6：表格行尾补出「。」、格式行最后一栏多出句号）
+        if _has_end(t) or not t.strip() or _row_kind(t.lstrip("\n")):
+            return t
+        return t + "。"
 
     chunks: list[tuple[int | None, str]] = []  # (原句号或 None, 文本)
     touched: set[int] = set()

@@ -227,9 +227,14 @@ def test_普通句子改写_不受影响():
 
 
 def test_表格行不算格式行():                           # 行首没有「关键词：」
+    # 2026-12-15 审查 3.6：表格行有自己的守卫 —— 改成普通句被拒（说的是「表格行」不是「格式行」），
+    # 要换掉整行走「删 + 增」
     from ir_agent import sentences as S
     ap = S.apply("| 甲 | 乙 |\n", [S.Patch("改", 1, "丙。", "")], named={1}, allow_append=False)
-    assert not ap.rejected
+    assert ap.rejected and "表格行" in ap.rejected[0] and "格式行" not in ap.rejected[0]
+    ap = S.apply("| 甲 | 乙 |\n", [S.Patch("删", 1, "", ""), S.Patch("增", 1, "丙。", "")],
+                 named={1}, allow_append=False)
+    assert not ap.rejected and "丙。" in ap.text and "| 甲 |" not in ap.text
 
 
 def test_删格式行_不受这条规则影响():
@@ -334,3 +339,35 @@ def test_整行一句往返不变(text, _w):
 def test_提示词说明表格行整行一句():
     from ir_agent import review_prompts as RP
     assert "表格行" in RP.REVIEW_NOTE
+
+
+# ── 2026-12-15 审查 3.6/3.11：补丁不给行补句号；表格行守卫；拒绝信息给出删 + 增 ──
+def _ap(text, patch, k=1):
+    ps, bad = S.parse_patches(patch)
+    assert not bad
+    return S.apply(text, ps, named={k}, allow_append=False)
+
+
+def test_改表格行不补句号():
+    ap = _ap("| a | b |\n正文。", "改 S1: | a | c |")
+    assert not ap.rejected and ap.text.startswith("| a | c |\n")
+
+
+def test_改格式行不补句号():
+    ap = _ap("假设: 营收 | 第1年 | 1 | 2 | 3 | 理由。\n正文。", "改 S1: 假设: 营收 | 第1年 | 1 | 2 | 3 | 理由")
+    assert not ap.rejected and ap.text.startswith("假设: 营收 | 第1年 | 1 | 2 | 3 | 理由\n")
+
+
+def test_表格行改成无竖线被拒():
+    ap = _ap("| a | b |\n正文。", "改 S1: 普通一句。")
+    assert ap.rejected and "表格行" in ap.rejected[0] and "| a | b |" in ap.text
+
+
+def test_格式行守卫拒绝给删加增的改法():
+    ap = _ap("假设: 营收 | 第1年 | 1 | 2 | 3 | 理由。\n正文。", "改 S1: 常量: x | 1 | 出处")
+    assert ap.rejected and "删 S1，再 增 S1后:" in ap.rejected[0]
+
+
+def test_普通句改成表格行照收():
+    ap = _ap("正文。\n下一句。", "改 S1: | a | b |")
+    assert not ap.rejected and ap.text.startswith("| a | b |\n")
