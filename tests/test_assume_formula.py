@@ -617,3 +617,21 @@ def test_基期重填说明不被渲染成未生成():
     for n in notes:
         line = f"  {research._mark(n)}{n}"
         assert "未生成" not in line and "⚠" in line, line
+
+
+# ── 2026-12-15 终审 I2（用户定补上）：AI / 人填的基期被账本值覆盖，也要写进清单 ──
+def test_AI或人填的基期被账本值覆盖也报():
+    from ir_agent import full
+    from ir_agent.assume import BaseValue
+    a, led = _adbe_y1()
+    a.base_values["媒体"] = BaseValue(value=D("99999"), source="AI")
+    notes = full._refill_notes(a, led, AS_OF)
+    hit = [n for n in notes if "「媒体」" in n]
+    assert hit and "99999" in hit[0] and "17650" in hit[0] and "覆盖" in hit[0]
+
+
+def test_AI来源基期账本取不到时不报():
+    from ir_agent import full
+    a, led = _adbe_y1()
+    notes = full._refill_notes(a, led, AS_OF)
+    assert not any("「本」" in n for n in notes)              # 「本」没有账本线索，保持 AI 值

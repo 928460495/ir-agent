@@ -2529,16 +2529,23 @@ def _year1_note(a, ledger, as_of, anchor) -> str:
 
 def _refill_notes(a, ledger, as_of) -> list[str]:
     """阶段④ 按现行规则从账本重填基期，并说清对旧文件的影响（推迟次要 #2）：换算规则升级后，已签名
-    旧文件里来源为「账本」的基期会被改掉（百分点类变 100 倍），或代码不再自动填、沿用旧值 ——
-    两种都写进产物清单，不悄悄改。AI 来源的基期不在此列。"""
+    旧文件里来源为「账本」的基期会被改掉（百分点类变 100 倍），或代码不再自动填、沿用旧值；AI 或人工
+    填的基期，在账本取得到值时也会被覆盖（终审 I2，用户 2026-12-15 定补上）—— 都写进产物清单，不悄悄改。"""
     from ir_agent import assume
     m = a._m()
     if m is None:
         return []
+    others = {k: v.value for k, v in a.base_values.items() if v.source != "账本"}
     before = {k: v.value for k, v in a.base_values.items() if v.source == "账本"}
     assume._fill_from_ledger(a, ledger, as_of)
     out: list[str] = []
     for f in m.needs_base():
+        if f.short in others:
+            bv = a.base_values[f.short]
+            if bv.source == "账本" and bv.value != others[f.short]:
+                out.append(f"判断项基期「{f.short}」原为 AI 或人工填写的 {others[f.short]}，已被账本值 "
+                           f"{bv.value}（{f.unit}）覆盖 —— 数据线索在账本里取得到，代码按账本填，请核对")
+            continue
         if f.short not in before:
             continue
         old, new = before[f.short], a.base_values[f.short].value
