@@ -20,7 +20,7 @@ def _wire(monkeypatch, pack="PACK", notes=("超长说明",)):
         seen["context"] = kw.get("context")
         return "正文", None
 
-    def fake_debate(cat, body, client, period, materials="", material_notes=None, out=None):
+    def fake_debate(cat, body, client, period, materials="", material_notes=None, out=None, **_ck):
         seen["materials"], seen["notes"] = materials, material_notes
         return body, 0, "", ""
 

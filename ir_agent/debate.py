@@ -83,6 +83,19 @@ class Challenge:
     def upheld(self) -> bool:
         return self.verdict == "成立"
 
+    def to_json(self) -> dict:
+        """阶段④ 检查点用（`stage4_ckpt`）：Enum 存值、tuple 存列表。"""
+        return {"index": self.index, "kind": self.kind.value, "passage": self.passage,
+                "objection": self.objection, "response": self.response, "verdict": self.verdict,
+                "rationale": self.rationale, "sentences": list(self.sentences)}
+
+    @classmethod
+    def from_json(cls, d: dict) -> "Challenge":
+        return cls(index=d["index"], kind=ChallengeKind(d["kind"]), passage=d["passage"],
+                   objection=d["objection"], response=d.get("response", ""),
+                   verdict=d.get("verdict", ""), rationale=d.get("rationale", ""),
+                   sentences=tuple(d.get("sentences") or ()))
+
 
 @dataclass
 class DebateResult:

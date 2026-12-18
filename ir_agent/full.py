@@ -12,12 +12,13 @@ import sys
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 from ir_agent.analyst import AnalystRefused, FactCatalog, write_body
 from ir_agent.audit import audit
 from ir_agent.clients.claude_cli import ClaudeCliError, make_client
 from ir_agent.dashboard import build_dashboard
-from ir_agent.debate import DebateRefused, run_debate
+from ir_agent.debate import Challenge, DebateRefused, run_debate
 from ir_agent.drivers import DecompositionInvalid
 from ir_agent.market import market_of
 from ir_agent import dcf, escalation
@@ -1398,7 +1399,8 @@ def _debate_banner(debate_md: str, dnote: str) -> str:
 
 
 def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
-                       material_notes: list[str] | None = None, out=None):
+                       material_notes: list[str] | None = None, out=None,
+                       resume: dict | None = None, save_step=None):
     """辩论 → 回写。返回 (正文, 成立挑战数, 辩论记录, 说明)。
 
     回写走统一审核循环（`revision.revise_in_loop`，spec 5.6a）：成立的挑战按句补丁、裁决者兼审核者。
@@ -1411,6 +1413,13 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
     写两遍，迟早只有一处被修。本会话已经三次撞上这种缝（规范化的三份副本、
     两处 except 的元组、辩论三方的指令），不再添第四处。
     """
+    # 阶段④ 检查点（2026-12-18）：`resume` 里有辩论结果就直接用；只存**真正成功**的步骤 ——
+    # 辩论 / 回写失败走下面的降级返回时不存，续跑仍会重做（NVDA-1216 撞额度正是降级路径）。
+    if resume and "debate" in resume:
+        dj = resume["debate"]
+        d = SimpleNamespace(challenges=[Challenge.from_json(x) for x in dj["challenges"]],
+                            upheld_count=dj["upheld"], summary=lambda s=dj["summary"]: s)
+        return _revise_step(cat, body, client, d, materials, out, resume, save_step)
     print("多空辩论…", file=sys.stderr)
     try:
         d = run_debate(cat, draft=body, client=client, period=period, materials=materials)
@@ -1440,6 +1449,20 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
     # 材料包降级 / 未生成的说明与放宽审计同一通道，进辩论记录（spec 2026-12-03 a-4）
     if material_notes:
         d.notes.extend(material_notes)
+    if save_step is not None:                 # 存追加了材料说明之后的记录；续跑不再追加
+        save_step("debate", {"challenges": [c.to_json() for c in d.challenges],
+                             "upheld": d.upheld_count, "summary": d.summary()})
+    return _revise_step(cat, body, client, d, materials, out, resume, save_step)
+
+
+def _revise_step(cat, body, client, d, materials, out, resume, save_step):
+    """回写成立的挑战（`_debate_and_revise` 的后半段）；命中检查点的 revised 时直接用存档。"""
+    if resume and "revised" in resume:
+        rv = resume["revised"]
+        for name, text in (rv.get("files") or {}).items():   # 回写的附带文件原样写回（争议记录、loop json）
+            if out is not None:
+                (Path(out) / name).write_text(text, encoding="utf-8")
+        return rv["body"], d.upheld_count, d.summary(), rv.get("note", "")
     note = ""
     if d.upheld_count:
         print(f"回写 {d.upheld_count} 项成立的挑战…", file=sys.stderr)
@@ -1465,7 +1488,15 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
                     "正文为**未修订稿**，上述挑战未落实到文字，"
                     "阅读时请对照辩论记录自行判断")
             print(f"回写失败，保留未修订稿：{str(e)[:80]}", file=sys.stderr)
-
+            return body, d.upheld_count, d.summary(), note      # 降级：不存检查点，续跑重做回写
+    if save_step is not None:
+        files = {}
+        if out is not None:
+            from ir_agent import revision
+            for name in (f"争议记录_{revision.MODULE}.md", revision.LOOP_JSON):
+                if (Path(out) / name).exists():
+                    files[name] = (Path(out) / name).read_text(encoding="utf-8")
+        save_step("revised", {"body": body, "note": note, "files": files})
     return body, d.upheld_count, d.summary(), note
 
 
@@ -3995,7 +4026,8 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         full, cost, ferr, debate_md, dnote = _write_full_report(
             code, r, body, model, dcf_res, out,
             caveat=caveat,
-            relval_summary=(rel_res.summary() if rel_res is not None else ""))
+            relval_summary=(rel_res.summary() if rel_res is not None else ""),
+            ck_notes=skipped)
         if ferr:
             skipped.append(ferr)
         if dnote:
@@ -4121,7 +4153,7 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
 
 
 def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
-                       relval_summary=""):
+                       relval_summary="", ck_notes: list[str] | None = None):
     """在简报之上补出完整研报 —— 第 8 节要拿估值结果与前面各节对账。"""
     from ir_agent import materials, review_prompts, revision
     from ir_agent.analyst import FactCatalog, write_body
@@ -4142,15 +4174,22 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         pack, dnotes = "", [f"前序材料包未生成（{e.__class__.__name__}: {str(e)[:160]}）"]
     # 退路上辩论三方同样拿到争议说明（与撰写者一致）
     dmat = pack or review_prompts.DISPUTE_NOTE
+    valuation = (dcf_res.summary() + ("\n\n" + relval_summary if relval_summary else "")
+                 + ("\n\n" + caveat if caveat else ""))
+    context = pack or _with_dispute_note(f"**已完成的分析简报**\n\n{brief}")
+    # 阶段④ 检查点（2026-12-18，NVDA-1216 回写撞额度）：指纹覆盖撰写与辩论的全部输入
+    steps, save_step = _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes)
     try:
-        print("撰写完整研报（含估值一节）…", file=sys.stderr)
-        full, _ = write_body(cat, client, code=code, period=r.period,
-                             valuation_summary=(dcf_res.summary()
-                                                + ("\n\n" + relval_summary
-                                                   if relval_summary else "")
-                                                + ("\n\n" + caveat if caveat else "")),
-                             # 争议说明在材料包里（规则之后），退回简报时才在这里补
-                             context=pack or _with_dispute_note(f"**已完成的分析简报**\n\n{brief}"))
+        if "draft" in steps:
+            full = steps["draft"]
+        else:
+            print("撰写完整研报（含估值一节）…", file=sys.stderr)
+            full, _ = write_body(cat, client, code=code, period=r.period,
+                                 valuation_summary=valuation,
+                                 # 争议说明在材料包里（规则之后），退回简报时才在这里补
+                                 context=context)
+            if save_step is not None:
+                save_step("draft", full)
         # **估值结论同样要过证伪环节。** 辩论此前只跑在第一阶段的简报上，
         # 而第二阶段把 DCF 结果写进第 8 节就直接产出 —— 整条链上最需要被
         # 质疑的一层反而没有质疑者。实测代价（生益科技）: 总股本错一个数量
@@ -4159,13 +4198,45 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         # 它们都在模型内部查一致性。质疑者是唯一被要求「找出站不住的地方」
         # 的角色，荒谬的量级恰恰是最容易被看出来的那种站不住。
         full, _upheld, debate_md, dnote = _debate_and_revise(
-            cat, full, client, r.period, materials=dmat, material_notes=dnotes, out=out)
+            cat, full, client, r.period, materials=dmat,
+            material_notes=None if "debate" in steps else dnotes, out=out,
+            resume=steps, save_step=save_step)
         return full, client.total_cost_usd, "", debate_md, dnote
     except (AnalystRefused, ClaudeCliError) as e:
         dumped = _dump_refused(out, getattr(e, "raw", ""), WRITE_FAILED_REPORT) if out else ""
         tail = f"（最后一稿已落盘：{dumped}）" if dumped else ""
         return None, client.total_cost_usd, \
             f"完整研报（{e.__class__.__name__}: {str(e)[:160]}）{tail}", "", "\n".join(dnotes)
+
+
+def _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes):
+    """读阶段④ 检查点，返回 (已完成的步骤, 存步骤的回调)。没有产物目录时不做检查点。"""
+    from ir_agent import stage4_ckpt as CK
+    if out is None:
+        return {}, None
+    js = Path(out) / ASSUMPTIONS_JSON
+    assumptions = js.read_text(encoding="utf-8") if js.exists() else ""
+    fp = CK.fingerprint(code, assumptions, brief or "", valuation, context, dmat, model or "")
+    steps, status = CK.load(Path(out), fp)
+    notes = ck_notes if ck_notes is not None else []
+    where = Path(out) / CK.CKPT
+    if status == "mismatch":
+        notes.append("阶段④ 检查点：与本次输入不一致（判断项、简报、估值或材料包变了），已从头撰写")
+    elif status == "corrupt":
+        notes.append("阶段④ 检查点：文件读不出，已从头撰写")
+    elif steps:
+        done = [n for k, n in (("draft", "研报初稿"), ("debate", "成稿辩论"), ("revised", "辩论回写"))
+                if k in steps]
+        notes.append(f"阶段④ 检查点：沿用上次运行的{'、'.join(done)}（不再调用模型）；"
+                     f"要从头写请删 {where}")
+        print(f"沿用检查点：{'、'.join(done)}", file=sys.stderr)
+    if status != "match":
+        steps = {}
+
+    def save_step(key, value):
+        steps[key] = value
+        CK.save(Path(out), fp, steps)
+    return steps, save_step
 
 
 def report(outcome: ResearchOutcome, out_dir: str | None = None,
