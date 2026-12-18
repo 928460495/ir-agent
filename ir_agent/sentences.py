@@ -217,7 +217,8 @@ def _has_end(t: str) -> bool:
 def _row_head(t: str) -> tuple[str, int] | None:
     """格式行的 (行头, 竖线数)；不是格式行返回 None。"""
     head = lineparse.row_head(t.lstrip("\n"))
-    return (head, t.count("|")) if head else None
+    # 数竖线不算引号里的（2026-12-18 F）：与 row_head 判定同一口径，否则「理由「a|b|c」」能冒充多栏
+    return (head, lineparse._QUOTED.sub("", t).count("|")) if head else None
 
 
 # 可以互换的行头（2026-12-14 ADBE-1213 S14）：同一类声明的两种写法，换行头是正当改法 ——

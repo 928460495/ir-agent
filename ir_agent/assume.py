@@ -170,8 +170,10 @@ class Row:
 
 
 # 比率（账本存小数）填进下列单位的因子时的倍数（推迟次要 #6：千分比 / 基点此前按原值填）
+# 键一律小写，查表前把单位转小写（2026-12-18 H：BP / PP 此前按原值填）
 _RATIO_SCALE = {"pp": 100, "%": 100, "％": 100, "百分比": 100, "百分点": 100, "个百分点": 100,
-                "‰": 1000, "千分比": 1000, "千分点": 1000, "基点": 10000, "bp": 10000, "bps": 10000}
+                "‰": 1000, "千分比": 1000, "千分点": 1000, "基点": 10000, "bp": 10000, "bps": 10000,
+                "万分比": 10000, "万分点": 10000, "‱": 10000}
 _PP_UNITS = frozenset(k for k, v in _RATIO_SCALE.items() if v == 100)
 
 
@@ -194,7 +196,7 @@ def _split_unit(unit: str) -> tuple[Decimal, str]:
     """单位 → (数量词倍数, 余下部分)：「十亿美元」→ (10⁹, 美元)，「万元/吨」→ (10⁴, 元/吨)。
     百分比、百分点、千分比之类整词不拆（「百分比」不是「百 + 分比」）。"""
     u = _UNIT_ALIAS.get((unit or "").strip(), (unit or "").strip())
-    if u in _RATIO_SCALE or u[:2] in ("百分", "千分", "万分"):
+    if u.lower() in _RATIO_SCALE or u[:2] in ("百分", "千分", "万分"):
         return Decimal(1), u
     for word, scale in _PREFIX:
         if u == word:                            # 单写数量词（「万」「亿」）：余下部分为空（终审 I2）
@@ -218,7 +220,7 @@ def _as_unit(fact, unit: str) -> Decimal | None:
       单位（x 与 倍）→ 原值。
     """
     if fact.unit == "ratio":
-        if (u := (unit or "").strip()) in _RATIO_SCALE:
+        if (u := (unit or "").strip().lower()) in _RATIO_SCALE:
             return fact.value * _RATIO_SCALE[u]
         u_scale, u_base = _split_unit(unit)
         if u_scale != 1 or _money_of(u_base):

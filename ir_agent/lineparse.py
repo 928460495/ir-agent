@@ -38,7 +38,7 @@ _ROW_HEAD = re.compile(rf"^\s*{_PREFIX}([\u4e00-\u9fffA-Za-z·]{{1,8}})[*＊]{{0
 
 # 引号里的「|」是原文，不是分栏（推迟次要 #9：「建议：中「a | b」说明」此前被整行算一句）。
 # 反引号不在此列：整行包在反引号里本身就是一种格式行写法。
-_QUOTED = re.compile(r"「[^」]*」|“[^”]*”")
+_QUOTED = re.compile(r"「[^「」]*」|“[^“”]*”")     # 只认成对的：落单的「不吞后面的竖线（2026-12-18 G）
 
 
 def row_head(line: str) -> str | None:

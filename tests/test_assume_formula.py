@@ -635,3 +635,29 @@ def test_AI来源基期账本取不到时不报():
     a, led = _adbe_y1()
     notes = full._refill_notes(a, led, AS_OF)
     assert not any("「本」" in n for n in notes)              # 「本」没有账本线索，保持 AI 值
+
+
+# ── 2026-12-18 E：重填说明按原因区分 ──
+def test_重填说明_账本暂时取不到():
+    from ir_agent import full
+    from ir_agent.assume import BaseValue
+    a, _ = _adbe_y1()
+    a.base_values["体验"] = BaseValue(value=D("5864"), source="账本")
+    notes = full._refill_notes(a, FactLedger(), AS_OF)            # 空账本：本次取不到
+    assert any("「体验」" in n and "本次账本取不到，沿用旧文件的值 5864" in n for n in notes)
+
+
+def test_重填说明_人改过的账本基期被覆盖():
+    from ir_agent import full
+    from ir_agent.assume import BaseValue
+    a, led = _adbe_y1()
+    a.base_values["体验"] = BaseValue(value=D("6000"), source="账本")   # 既不是原值也不是现值
+    notes = full._refill_notes(a, led, AS_OF)
+    assert any("「体验」" in n and "人改过的值 6000 被账本值 5864（百万美元）覆盖" in n for n in notes)
+
+
+# ── H：比率单位不分大小写；万分比 ──
+@pytest.mark.parametrize("unit, want", [("BP", D("87")), ("Bps", D("87")), ("PP", D("0.87")),
+                                        ("万分比", D("87")), ("‱", D("87"))])
+def test_比率单位大小写与万分比(unit, want):
+    assert _fill("[[k@2025FY]]", unit, [_fact("k", "2025FY", "0.0087", "ratio")])["商业占比"].value == want

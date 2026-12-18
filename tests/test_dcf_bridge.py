@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from ir_agent import dcf
+from ir_agent.ledger import Fact, FactLedger, Method
 
 
 class _FixedDate(date):
@@ -16,7 +17,7 @@ class _FixedDate(date):
     @classmethod
     def today(cls):
         return cls(2026, 12, 15)
-from ir_agent.ledger import Fact, FactLedger, Method
+
 
 D = Decimal
 AS_OF = date(2026, 9, 7)

@@ -425,3 +425,13 @@ def test_带待裁决标记的格式行被拒时不提示删_10():
 def test_行中以竖线开头的句子不按表格行守_11():
     ap = _ap("甲。| a | 乙。", "改 S2: 普通。", k=2)
     assert not ap.rejected
+
+
+# ── 2026-12-18 F、G ──
+def test_守卫数竖线不算引号里的_F():
+    ap = _ap("假设: 营收 | 第1年 | 1 | 2 | 3 | 理由\n正文。", "改 S1: 假设: 营收 | 理由「a | b | c | d | e」")
+    assert ap.rejected and "格式行" in ap.rejected[0]
+
+
+def test_落单引号不吞竖线_G():
+    assert _LP.row_head("假设: 「营收 | 第1年 | 1 | 2 | 3 | 依据「年报」") == "假设"

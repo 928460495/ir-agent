@@ -2550,10 +2550,17 @@ def _refill_notes(a, ledger, as_of) -> list[str]:
             continue
         old, new = before[f.short], a.base_values[f.short].value
         lb = assume.ledger_base(f, ledger, as_of)
-        if lb.value is None:
-            out.append(f"判断项基期「{f.short}」沿用旧文件的值 {old}（代码现已不自动填：{lb.reason}），请核对")
+        if lb.value is None:                       # 按原因区分措辞（2026-12-18 E）
+            if lb.reason == assume.LB_MISSING:
+                out.append(f"判断项基期「{f.short}」本次账本取不到，沿用旧文件的值 {old}，请核对")
+            else:
+                out.append(f"判断项基期「{f.short}」沿用旧文件的值 {old}（代码现已不自动填：{lb.reason}），请核对")
         elif new != old:
-            out.append(f"判断项基期「{f.short}」按现行换算规则重填：{old} → {new}（{f.unit}）")
+            if lb.raw is not None and old == lb.raw:   # 旧文件存的是账本原值：规则升级（换算）造成的变化
+                out.append(f"判断项基期「{f.short}」按现行换算规则重填：{old} → {new}（{f.unit}）")
+            else:                                      # 既不是原值也不是现值：人在门③ 改过
+                out.append(f"判断项基期「{f.short}」人改过的值 {old} 被账本值 {new}（{f.unit}）覆盖 —— "
+                           "来源为账本的基期由代码每次重填，要改就改该因子的单位或数据线索")
     return out
 
 
