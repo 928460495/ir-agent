@@ -112,7 +112,7 @@ def _reject_v(why: str) -> Verdict:
     return Verdict("代码", PATCH_VOID, "提醒", f"{why} —— {hint}原句保留", origin="code")
 
 
-def _feedback(n: int, verdicts: list, seeded: bool = False) -> str:
+def _feedback(n: int, verdicts: list, seeded: bool = False, named=frozenset()) -> str:
     fatal = [v for v in verdicts if v.level == "致命"]
     note = [v for v in verdicts if v.level == "提醒"]
     todo = [v for v in verdicts if v.level == "待采集"]
@@ -126,6 +126,10 @@ def _feedback(n: int, verdicts: list, seeded: bool = False) -> str:
         lines += ["以下为提醒（可改可不改）："] + [f"- {v.line()}" for v in note]
     if todo:
         lines += ["以下为待采集："] + [f"- {v.line()}" for v in todo]
+    if named:
+        # 列出具体句号（NVDA-1216：撰写者四个环节 6 次去改未点名的句子，被拒后多耗一轮）
+        lines += ["**本轮只能改、删或在其后新增的句子："
+                  + "、".join(f"S{k}" for k in sorted(named)) + "**；其余句子的补丁代码会拒绝"]
     return "\n".join(lines)
 
 
@@ -257,7 +261,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
                       f"{_feedback(n - 1, prev_verdicts)}\n")
             else:
                 wp = (f"{stage.prompt}\n\n{RP.REVIEW_NOTE}\n**当前稿（已编句号）**\n"
-                      f"{S.numbered(draft)}\n\n{_feedback(n - 1, prev_verdicts, first_seed)}\n")
+                      f"{S.numbered(draft)}\n\n{_feedback(n - 1, prev_verdicts, first_seed, named)}\n")
             raw = writer(wp)
             if (n == 1 and not seeded) or full:
                 draft = raw

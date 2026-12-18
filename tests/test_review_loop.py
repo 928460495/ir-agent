@@ -660,3 +660,22 @@ def test_dump记录事实与未作答_M5():
     d = json.loads(RL.dump(res))["rounds"][0]
     assert [x["subject"] for x in d["facts"]] == ["S1 数字核对"]
     assert [x["subject"] for x in d["unanswered"]] == ["乙"]
+
+
+# ── 2026-12-18 NVDA 实跑 B：退回撰写者时列出本轮能改的句号（四个环节 6 次改了未点名句）──
+def test_反馈列出本轮可改句号():
+    j = Judge({"论点": "致命"}, {}, sentences={"论点": (2,)})
+    w = Writer(["甲。乙。丙。", "改 S2: 乙改。"])
+    run_stage(w, j)
+    assert "本轮只能改、删或在其后新增的句子：S2" in w.prompts[1]
+
+
+def test_整稿重写轮不列可改句号():
+    st = stage()                                        # 代码致命项没有句号 → 整稿重写（写法同上面的整稿重写测试）
+    st.code_issues = lambda draft, view: ([Verdict("代码", "结构", "致命", "缺段落。", origin="code")]
+                                          if "旧" in draft else [])
+    j = Judge({}, extra=["补充：提醒　表述含糊　句：S2　建议：改一下"])
+    w = Writer(["旧第一句。旧第二句。", "全新第一句。全新第二句。"])
+    RL.run(w, j, st, max_rounds=2)
+    assert RP.FULL_REDRAFT.split("{")[0][:12] in w.prompts[1]
+    assert "本轮只能改" not in w.prompts[1]
