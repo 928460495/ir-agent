@@ -560,3 +560,17 @@ def test_豁免之外的真数据照报(text, want):
 def test_紧贴币种代码的金额不当型号():
     from ir_agent.citation import audit_bare_numbers
     assert audit_bare_numbers("RMB100 的补贴。") != [] and audit_bare_numbers("USD5 一股。") != []
+
+
+# ── 终审 I3：指标缩写紧贴数字、带单位的是数据，不是型号；真零值照报 ──
+@pytest.mark.parametrize("text", ["ROE15%。", "PE30倍。", "EBITDA3000万。", "Capex500亿。", "PS10。", "PB2。",
+                                  "Top10。", "JPY500。", "GBP20。", "营收为 0。", "利润为 0。"])
+def test_指标紧贴数字与真零值照报(text):
+    from ir_agent.citation import audit_bare_numbers
+    assert audit_bare_numbers(text) != [], text
+
+
+@pytest.mark.parametrize("text", ["从 0 起步。", "假设为 0。", "基准为 0。"])
+def test_基线语境的零照旧豁免(text):
+    from ir_agent.citation import audit_bare_numbers
+    assert audit_bare_numbers(text) == []

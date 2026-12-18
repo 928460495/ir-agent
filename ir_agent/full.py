@@ -4178,7 +4178,9 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
                  + ("\n\n" + caveat if caveat else ""))
     context = pack or _with_dispute_note(f"**已完成的分析简报**\n\n{brief}")
     # 阶段④ 检查点（2026-12-18，NVDA-1216 回写撞额度）：指纹覆盖撰写与辩论的全部输入
-    steps, save_step = _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes)
+    steps, save_step = _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes,
+                                      catalog=getattr(cat, "render_for_prompt", lambda: "")(),
+                                      as_of=str(getattr(r, "as_of", "")))
     try:
         if "draft" in steps:
             full = steps["draft"]
@@ -4209,33 +4211,75 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
             f"完整研报（{e.__class__.__name__}: {str(e)[:160]}）{tail}", "", "\n".join(dnotes)
 
 
-def _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes):
+def _ck_valid_steps(steps: dict) -> tuple[dict, str]:
+    """逐步校验检查点内容（终审：字段缺失或类型不对时此前直接 traceback）。返回 (可用的前缀步骤, 坏在哪一步)；
+    坏的那一步和之后的都丢掉、重做。"""
+    from ir_agent import revision
+    ok: dict = {}
+    if "draft" not in steps:
+        return ok, ""
+    if not isinstance(steps["draft"], str):
+        return ok, "研报初稿"
+    ok["draft"] = steps["draft"]
+    if "debate" not in steps:
+        return ok, ""
+    dj = steps["debate"]
+    try:
+        assert isinstance(dj, dict) and isinstance(dj["summary"], str) and isinstance(dj["upheld"], int)
+        [Challenge.from_json(x) for x in dj["challenges"]]
+    except (AssertionError, KeyError, TypeError, ValueError):
+        return ok, "成稿辩论"
+    ok["debate"] = dj
+    if "revised" not in steps:
+        return ok, ""
+    rv = steps["revised"]
+    allowed = {f"争议记录_{revision.MODULE}.md", revision.LOOP_JSON}   # 只写回已知的两个文件名
+    if not (isinstance(rv, dict) and isinstance(rv.get("body"), str) and isinstance(rv.get("note", ""), str)
+            and isinstance(rv.get("files", {}), dict)
+            and all(k in allowed and isinstance(v, str) for k, v in (rv.get("files") or {}).items())):
+        return ok, "辩论回写"
+    ok["revised"] = rv
+    return ok, ""
+
+
+def _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes, catalog="", as_of=""):
     """读阶段④ 检查点，返回 (已完成的步骤, 存步骤的回调)。没有产物目录时不做检查点。"""
     from ir_agent import stage4_ckpt as CK
     if out is None:
         return {}, None
     js = Path(out) / ASSUMPTIONS_JSON
     assumptions = js.read_text(encoding="utf-8") if js.exists() else ""
-    fp = CK.fingerprint(code, assumptions, brief or "", valuation, context, dmat, model or "")
+    # 指纹含撰写者看到的事实目录（账本数值）：重抓快照、修了解析代码，账本值变了就不复用旧稿（终审）
+    fp = CK.fingerprint(code, as_of, assumptions, brief or "", valuation, context, dmat, catalog,
+                        model or "")
     steps, status = CK.load(Path(out), fp)
     notes = ck_notes if ck_notes is not None else []
     where = Path(out) / CK.CKPT
+    bad = ""
     if status == "mismatch":
-        notes.append("阶段④ 检查点：与本次输入不一致（判断项、简报、估值或材料包变了），已从头撰写")
+        notes.append("阶段④ 检查点：与本次输入不一致（判断项、简报、估值、账本或材料包变了），已作废、从头撰写")
     elif status == "corrupt":
-        notes.append("阶段④ 检查点：文件读不出，已从头撰写")
-    elif steps:
+        notes.append("阶段④ 检查点：文件读不出，已作废、从头撰写")
+    steps, bad = _ck_valid_steps(steps) if status == "match" else ({}, "")
+    if steps:                                 # 先校验、再说沿用了哪几步（坏掉的步骤不算沿用）
         done = [n for k, n in (("draft", "研报初稿"), ("debate", "成稿辩论"), ("revised", "辩论回写"))
                 if k in steps]
         notes.append(f"阶段④ 检查点：沿用上次运行的{'、'.join(done)}（不再调用模型）；"
                      f"要从头写请删 {where}")
         print(f"沿用检查点：{'、'.join(done)}", file=sys.stderr)
-    if status != "match":
-        steps = {}
+    if bad:
+        notes.append(f"阶段④ 检查点：内容不完整（从「{bad}」起），已从这一步起重做")
+    warned: list = []
 
     def save_step(key, value):
         steps[key] = value
-        CK.save(Path(out), fp, steps)
+        try:
+            CK.save(Path(out), fp, steps)
+        except OSError as e:                 # 写盘失败不能在付过钱的调用之后崩；只是下次续跑不了
+            if not warned:
+                warned.append(1)
+                notes.append(f"阶段④ 检查点：写盘失败（{e.__class__.__name__}: {str(e)[:80]}），"
+                             "本次结果不受影响，下次无法从断点续跑")
     return steps, save_step
 
 

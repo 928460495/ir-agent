@@ -147,3 +147,51 @@ def test_无成立挑战时revised等于初稿_续跑不再调用(monkeypatch, t
 def test_检查点说明渲染成警示不是未生成(note):
     line = f"  {research._mark(note)}{note}"
     assert "未生成" not in line and "⚠" in line
+
+
+# ── 终审 I1：检查点字段缺失或类型不对 → 从坏的那一步起重做，不崩 ──
+def _corrupt(tmp_path, mutate):
+    import json
+    p = tmp_path / CK.CKPT
+    d = json.loads(p.read_text(encoding="utf-8"))
+    mutate(d["steps"])
+    p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("mutate, want", [
+    (lambda s: s["revised"].pop("body"), (1, 1, 2)),
+    (lambda s: s.__setitem__("revised", []), (1, 1, 2)),
+    (lambda s: s["debate"].pop("challenges"), (1, 2, 2)),
+    (lambda s: s["debate"]["challenges"][0].__setitem__("kind", "XX"), (1, 2, 2)),
+    (lambda s: s.__setitem__("draft", None), (2, 2, 2)),
+])
+def test_检查点字段坏了从坏的那步起重做(monkeypatch, tmp_path, mutate, want):
+    calls = _Calls(); _wire(monkeypatch, calls)
+    _run(tmp_path)
+    _corrupt(tmp_path, mutate)
+    res, notes = _run(tmp_path)
+    assert (calls.write, calls.debate, calls.revise) == want and res[0] == "修订稿。"
+    assert any(n.startswith("阶段④ 检查点：") and "不完整" in n for n in notes)
+
+
+# ── 终审 I2：撰写者看到的账本数值变了，指纹要变 ──
+def test_账本数值变了不复用(monkeypatch, tmp_path):
+    calls = _Calls(); _wire(monkeypatch, calls)
+    cat_text = {"v": "营收 100"}
+    monkeypatch.setattr(analyst.FactCatalog, "from_ledger",
+                        lambda *a, **k: SimpleNamespace(evidence=None, render_for_prompt=lambda: cat_text["v"]))
+    _run(tmp_path)
+    cat_text["v"] = "营收 120"
+    _run(tmp_path)
+    assert calls.write == 2
+
+
+# ── 写盘失败不能在付过钱的调用之后崩 ──
+def test_检查点写盘失败不崩(monkeypatch, tmp_path):
+    calls = _Calls(); _wire(monkeypatch, calls)
+
+    def boom(*a, **k):
+        raise OSError("磁盘满")
+    monkeypatch.setattr(CK, "save", boom)
+    res, notes = _run(tmp_path)
+    assert res[0] == "修订稿。" and any("写盘失败" in n for n in notes)
