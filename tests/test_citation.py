@@ -539,3 +539,24 @@ def test_SEC表单旁边的真数字照旧报():
     from ir_agent.citation import audit_bare_numbers
     assert audit_bare_numbers("10-K 显示营收增长 25%。") == ["25%"]
     assert audit_bare_numbers("增长 10%。") == ["10%"]
+
+
+# ── 2026-12-18 NVDA 实跑 C、D：序数、基线 0、产品型号不是数据 ──
+@pytest.mark.parametrize("text", ["第 2 年份额继续被蚕食。", "第3季度出货。", "指引基线为 0。", "取 0 或正值。",
+                                  "H200 与 B200 同时出货。", "HBM4 产能紧张。", "MI300X 是对手。", "主力是 H200."])
+def test_序数基线零与型号不是裸数字(text):
+    from ir_agent import numcheck
+    from ir_agent.citation import audit_bare_numbers
+    assert audit_bare_numbers(text) == [] and numcheck.undeclared(text) == []
+
+
+@pytest.mark.parametrize("text, want", [("3nm 工艺。", "3"), ("增长 2%。", "2%"), ("增速 0%。", "0%"),
+                                        ("第 2 年增长 25%。", "25%"), ("H2.5 规格。", "2.5")])
+def test_豁免之外的真数据照报(text, want):
+    from ir_agent.citation import audit_bare_numbers
+    assert want in audit_bare_numbers(text)
+
+
+def test_紧贴币种代码的金额不当型号():
+    from ir_agent.citation import audit_bare_numbers
+    assert audit_bare_numbers("RMB100 的补贴。") != [] and audit_bare_numbers("USD5 一股。") != []

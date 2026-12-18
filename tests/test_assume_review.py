@@ -619,13 +619,13 @@ class TestDeclaredNumbers:
 
     def test_判断项行未声明数字成事实不致命(self):
         j = Judge()
-        d = self._with_reason("不确定性第1条，共7家", 0)
+        d = self._with_reason("1 级能效，共7家", 0)      # 2026-12-18：「第1条」序数已豁免，例子换非序数
         _, res, rounds = _run(_Filler(d), j)
         assert rounds[0].code == [] and res.rounds == 1
         assert "S1 未核数字：1、7" in j.prompts[0]
 
     def test_本行取值复述不列未核(self):
-        facts = AR.number_facts(self._with_reason("中性取 20%，第3条", 0))
+        facts = AR.number_facts(self._with_reason("中性取 20%，共 3 家", 0))   # 2026-12-18：序数已豁免
         assert facts[0] == "S1 未核数字：3", facts
 
 

@@ -408,8 +408,9 @@ def test_格力误判三例不再致命():
     d = "不确定性第1条成立。\n行业 1 级能效[[g@2025FY]]。\n共10家。"
     assert [v for v in _issues(d) if "数字核对" in v.subject] == []
     facts = Q.number_facts(d)
-    for f in ("S1 未核数字：1", "S2 未核数字：1", "S3 未核数字：10"):
+    for f in ("S2 未核数字：1", "S3 未核数字：10"):
         assert f in facts, (f, facts)
+    assert not any(f.startswith("S1 ") for f in facts), facts      # 2026-12-18：「第1条」序数已豁免，不再列
 
 
 def test_声明数字找不到_成为事实():
@@ -445,7 +446,7 @@ def test_number_facts_进审核者事实():
             seen.append(prompt)
             return super().__call__(prompt)
 
-    _run(_Writer("项: 第1条 [[g@2025FY]]"), J(), ledger=_ledger())
+    _run(_Writer("项: 共 1 家 [[g@2025FY]]"), J(), ledger=_ledger())   # 2026-12-18：序数已豁免，例子换非序数
     assert "S1 未核数字：1" in seen[0]
 
 

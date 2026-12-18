@@ -99,7 +99,7 @@ def test_引号内数字视为已声明():
     out = N.check("「同比下降8.4%」", [""])
     assert [i.text for i in out] == ["8.4"]
     assert N.declared("「同比下降8.4%」第2条") == ["8.4"]
-    assert N.undeclared("「同比下降8.4%」第2条") == ["2"]
+    assert N.undeclared("「同比下降8.4%」共 2 家") == ["2"]   # 2026-12-18：序数「第2条」已豁免，例子换非序数
 
 
 def test_算式照核且算式内标签被忽略():
@@ -129,7 +129,7 @@ def test_形近括号非数值不当标签():
 
 
 def test_numbers语义不变():
-    assert N.numbers("⟨8.4%⟩ 第1条") == ["8.4", "1"]
+    assert N.numbers("⟨8.4%⟩ 共 1 家") == ["8.4", "1"]   # 2026-12-18：序数已豁免，例子换非序数
 
 
 def test_strict_未声明数字也核():

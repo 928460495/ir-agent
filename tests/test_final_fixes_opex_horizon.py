@@ -90,7 +90,8 @@ def test_章节序号引用不算裸数字():
     assert audit_bare_numbers("这正是第 3、4 节讨论的问题") == []
     assert audit_bare_numbers("见第8节与第 10 节") == []
     assert audit_bare_numbers("增速 3、4 个百分点") != []              # 不是章节引用照判
-    assert audit_bare_numbers("第 3 年增速") != []
+    # 2026-12-18：「第 N 年」是序数、豁免；序数旁的真数字照报
+    assert audit_bare_numbers("第 2 年增长 25%") == ["25%"]
 
 
 def test_摘要给出终值WACC_供与终值ROIC比较():

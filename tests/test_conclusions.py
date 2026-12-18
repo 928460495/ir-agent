@@ -82,8 +82,8 @@ class TestNumberMarks:
         assert c.missing_numbers() == ["7628"]
 
     def test_中文数字回退(self):
-        a = [_opened("1", "已完成年内第五轮提价")]
-        assert number_marks("第5轮", a)[0].found_in == ("1",)
+        a = [_opened("1", "已完成年内五轮提价")]          # 2026-12-18：「第N轮」序数已豁免，例子去掉「第」
+        assert number_marks("5轮", a)[0].found_in == ("1",)
 
     def test_中文数字不误中更大的数(self):
         assert number_marks("5家", [_opened("1", "共五十家")])[0].found_in == ()
