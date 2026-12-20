@@ -207,6 +207,12 @@ def make_client(
     def record(prompt: str, raw: str, t0: float, err: Exception | None) -> None:
         if log is None:
             return
+        try:
+            _record(prompt, raw, t0, err)
+        except Exception as e:                      # noqa: BLE001 —— 记账失败不能打崩已付费的调用（终审 M1）
+            print(f"用量记录失败（{e.__class__.__name__}: {str(e)[:80]}）", file=sys.stderr)
+
+    def _record(prompt: str, raw: str, t0: float, err: Exception | None) -> None:
         from ir_agent import cost_log
         u = parse_usage(raw) if raw else {}
         cost_log.append(Path(log), {

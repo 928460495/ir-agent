@@ -543,12 +543,16 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
     def web(f: Factor) -> FactorData:
         """④ 联网。给了 `web_cache`（`factor_ckpt.WebCache`）就先查：指纹相同的直接复用、文章放回语料库；
         没命中才联网，跑完的结果存下（2026-12-20：每次 --brief 都重采全部因子）。代码阶梯在这之前照常重算。"""
-        if web_cache is not None and (hit := web_cache.get(f, corpus)) is not None:
-            return hit
+        prompt = ""
+        if web_cache is not None:
+            # 指纹含这次联网的提示词全文（终审 I2：改了提示词再跑不能照用旧结论）
+            prompt = conclusions.prompt_for(f.label, f.key, industry, as_of)
+            if (hit := web_cache.get(f, corpus, prompt)) is not None:
+                return hit
         n0 = len(corpus.docs) if corpus is not None else 0
         got = _from_web_or_missing(client, f, corpus, industry, as_of, base_end, judge)
         if web_cache is not None:
-            web_cache.put(f, got, list(corpus.docs[n0:]) if corpus is not None else [])
+            web_cache.put(f, got, list(corpus.docs[n0:]) if corpus is not None else [], prompt)
         return got
 
     def keep(fd: FactorData, core: str) -> None:

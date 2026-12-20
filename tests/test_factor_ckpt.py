@@ -86,13 +86,31 @@ def test_改了一个因子的定义只重采那一个(tmp_path, monkeypatch):
     assert any("1 个因子" in n and "重采" in n for n in wc.notes())
 
 
-@pytest.mark.parametrize("change", ["as_of", "pending"])
-def test_分析时点或待采集名单变了重采(tmp_path, monkeypatch, change):
+def test_分析时点变了重采(tmp_path, monkeypatch):
     web, a = _Web(), _f("a", "甲因子")
     _run(tmp_path, monkeypatch, web, [a])
-    kw = {"as_of": date(2026, 12, 17)} if change == "as_of" else {"pending": frozenset({"a"})}
-    _run(tmp_path, monkeypatch, web, [a], **kw)
+    _run(tmp_path, monkeypatch, web, [a], as_of=date(2026, 12, 17))
     assert web.calls == ["a", "a"]
+
+
+def test_待采集名单变了不重采(tmp_path, monkeypatch):
+    """终审 I1：名单只决定走不走联网，不影响联网结果；此前整份名单进了指纹，b 一变 a 也重采。"""
+    web, a, b = _Web(), _f("a", "甲因子"), _f("b", "乙因子")
+    _run(tmp_path, monkeypatch, web, [a, b])
+    _run(tmp_path, monkeypatch, web, [a, b], pending=frozenset({"b"}))
+    assert web.calls == ["a", "b"]
+
+
+def test_联网提示词变了重采(tmp_path, monkeypatch):
+    """终审 I2：改了提示词再跑 --brief，不能照用旧结论（「改 agent 不改单轮产物」）。"""
+    from ir_agent.sources import conclusions
+    web, a = _Web(), _f("a", "甲因子")
+    _run(tmp_path, monkeypatch, web, [a])
+    orig = conclusions.prompt_for
+    monkeypatch.setattr(conclusions, "prompt_for", lambda *x, **k: orig(*x, **k) + "\n新规则")
+    _, _, wc = _run(tmp_path, monkeypatch, web, [a])
+    assert web.calls == ["a", "a"]
+    assert any("提示词" in n for n in wc.notes())
 
 
 def test_refresh全部重采(tmp_path, monkeypatch):

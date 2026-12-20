@@ -167,3 +167,12 @@ def test_命令行各阶段把本次token分项交给产物清单(monkeypatch, t
         return o
     assert M._with_tokens(run, tmp_path) is o
     assert "输出 7" in o.cost_tokens and "999" not in o.cost_tokens
+
+
+def test_用量字段怪异也不让已付费调用崩(tmp_path, capsys):
+    """终审 M1（上调）：记账失败不能在付过费的调用之后打崩整个阶段。"""
+    log = tmp_path / "l.jsonl"
+    raw = json.dumps({"result": "好", "total_cost_usd": 0.1, "is_error": False,
+                      "usage": {"output_tokens": "很多"}})
+    assert _client([raw], log=log)("提示") == "好"
+    assert "用量记录" in capsys.readouterr().err
