@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from ir_agent.analyst import AnalystRefused, FactCatalog, write_body
 from ir_agent.audit import audit
 from ir_agent.clients.claude_cli import ClaudeCliError, make_client
+from ir_agent import cost_log
 from ir_agent.dashboard import build_dashboard
 from ir_agent.debate import Challenge, DebateRefused, run_debate
 from ir_agent.drivers import DecompositionInvalid
@@ -1633,6 +1634,14 @@ def _analyse_facts(code: str, r, as_of: date, snapshot_dir):
     return md, pr, skipped
 
 
+
+def _client_for(out, stage: str, **kw):
+    """本流水线建模型客户端的唯一入口：带上用量日志（`out/cost_log.jsonl`）与阶段名（2026-12-20）。
+    `out` 为 None（测试、无产物目录）时不记。"""
+    log = Path(out) / cost_log.FILE if out is not None else None
+    return make_client(log=log, stage=stage, **kw)
+
+
 def _analyse_qualitative(code: str, r, as_of: date, model,
                          md: dict, pr: dict, skipped: list[str], *,
                          out: Path | None = None, stops: list | None = None,
@@ -1666,7 +1675,7 @@ def _analyse_qualitative(code: str, r, as_of: date, model,
         if err:
             skipped.append(err)
 
-    qual_client = make_client(model=model)
+    qual_client = _client_for(out, "analyse", model=model)
     spot = next((f.period for f in (r.quotes.facts if r.quotes else [])
                  if f.key == "market_cap"), None)
     catalog = _qual_catalog(r, as_of)
@@ -3008,7 +3017,7 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
     # 直接失败更容易被忽略。`industry` 走确定性查表（`_industry_path`）：
     # 预研已挪到辩论① 之后，旧写法 `meth.industry` 在这里会恒为空。
     # 开放网络采集挪到各定性模块开工前（spec 2026-11-21-staged-collection）：这里只建联网客户端
-    research_client = make_client(model=model, tools=["WebSearch", "WebFetch"])
+    research_client = _client_for(out, "analyse-web", model=model, tools=["WebSearch", "WebFetch"])
     # 公告入库**不需要 client**：挑选是确定性的标题分类（`announce.
     # is_substantive`），因子定向挪到消费端由 `gaps._match_announce` 做。
     skipped += _load_announce(code, r, as_of, out, md)
@@ -3390,8 +3399,8 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     # 不到。辩论与撰写**不该**开：它们只能用已入库的材料，联网会让引文出处
     # 跑到语料库之外、核验不过。见
     # `test_第一阶段之二的预研与因子采集用的是开了联网工具的client`。
-    client = make_client(model=model)
-    research_client = make_client(model=model, tools=["WebSearch", "WebFetch"])
+    client = _client_for(out, "brief", model=model)
+    research_client = _client_for(out, "brief-web", model=model, tools=["WebSearch", "WebFetch"])
 
     md, pr = _restore_state(out)
     _analyse_facts(code, r, as_of, snapshot_dir)      # 重建派生事实，不调模型
@@ -3562,7 +3571,7 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
     # **单独一个客户端，开超时重试、给更长的超时。** 这一步是全链路输出最长
     # 的一次调用，瓶颈在输出而不在提示词长度。实测（生益科技 2026-10-06）：
     # 它 900s 超时，整轮 $11.09 作废。
-    assume_client = make_client(model=model, timeout=ASSUME_TIMEOUT,
+    assume_client = _client_for(out, "assume", model=model, timeout=ASSUME_TIMEOUT,
                                 retry_timeout=True)
 
     # **只读 drivers.md，不联网重新预研。** `_research_methodology` 在文件
@@ -4165,7 +4174,7 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
                                   extra_periods=_catalog_periods(r))
     cat.evidence = _build_evidence(r, code)
-    client = make_client(model=model)
+    client = _client_for(out, "value", model=model)
     # 前序材料包（spec 5.8）：撰写者与辩论三方、回写拿**同一份**（研报阶段：门①②③ 全部文件）。
     # 材料是增益，读不出来不能毙掉研报 —— 退回只给简报的旧行为并如实说明。
     try:

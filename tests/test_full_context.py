@@ -3210,7 +3210,7 @@ def test_判断项客户端的创建早于开销累加():
     from ir_agent import full
 
     src = inspect.getsource(full.run_assume)
-    assert src.index("assume_client = make_client") < \
+    assert src.index("assume_client = _client_for(") < \
         src.index("assume_client.total_cost_usd"), \
         "客户端的创建晚于它的开销被累加 —— 运行时必然 UnboundLocalError"
 

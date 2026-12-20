@@ -72,7 +72,7 @@ def _wire(monkeypatch, calls: _Calls):
     monkeypatch.setattr(analyst.FactCatalog, "from_ledger", lambda *a, **k: SimpleNamespace(evidence=None))
     monkeypatch.setattr(full, "_catalog_periods", lambda r: ())
     monkeypatch.setattr(full, "_build_evidence", lambda r, code: None)
-    monkeypatch.setattr(full, "make_client", lambda model=None: SimpleNamespace(total_cost_usd=0.0))
+    monkeypatch.setattr(full, "make_client", lambda model=None, **_: SimpleNamespace(total_cost_usd=0.0))
     monkeypatch.setattr(materials, "build_pack", lambda *a, **k: ("PACK", []))
     monkeypatch.setattr(full, "run_debate", run_debate)
     monkeypatch.setattr(full, "revise_in_loop", revise_in_loop)

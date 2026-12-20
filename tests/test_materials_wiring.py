@@ -34,7 +34,7 @@ def _wire(monkeypatch, pack="PACK", notes=("超长说明",)):
                         classmethod(lambda cls, *a, **k: SimpleNamespace(evidence=None)))
     monkeypatch.setattr(full, "_catalog_periods", lambda r: ())
     monkeypatch.setattr(full, "_build_evidence", lambda r, code: None)
-    monkeypatch.setattr(full, "make_client", lambda model=None: SimpleNamespace(total_cost_usd=0.0))
+    monkeypatch.setattr(full, "make_client", lambda model=None, **_: SimpleNamespace(total_cost_usd=0.0))
     monkeypatch.setattr(full, "_debate_and_revise", fake_debate)
     if pack is not None:
         monkeypatch.setattr(materials, "build_pack", fake_pack)

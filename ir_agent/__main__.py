@@ -95,6 +95,17 @@ def _check_args(a) -> str:
     return ""
 
 
+def _with_tokens(run, out_dir):
+    """跑一个阶段，把**本次**的 token 分项（`cost_log.stage_line`，按开跑时间过滤）交给产物清单。"""
+    from datetime import datetime
+    from pathlib import Path
+    from ir_agent import cost_log
+    since = datetime.now().isoformat(timespec="seconds")
+    o = run()
+    o.cost_tokens = cost_log.stage_line(Path(out_dir) / cost_log.FILE, since=since)
+    return o
+
+
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
     if (err := _check_args(a)):
@@ -147,8 +158,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.analyse:
         from ir_agent.full import report, run_analyse
         print(r.summary())
-        report(run_analyse(a.code, r, as_of, a.analyse, model=a.model,
-                            snapshot_dir=a.snapshots),
+        report(_with_tokens(lambda: run_analyse(a.code, r, as_of, a.analyse, model=a.model,
+                                                snapshot_dir=a.snapshots), a.analyse),
                out_dir=a.analyse, year=a.year)
         return 0
 
@@ -158,26 +169,26 @@ def main(argv: list[str] | None = None) -> int:
     if a.brief:
         from ir_agent.full import report, run_brief
         print(r.summary())
-        report(run_brief(a.code, r, as_of, a.brief, a.verified_by,
-                         model=a.model, snapshot_dir=a.snapshots,
-                         accept_manual=a.accept_manual,
-                         refresh_stance=a.refresh_stance),
+        report(_with_tokens(lambda: run_brief(a.code, r, as_of, a.brief, a.verified_by,
+                                              model=a.model, snapshot_dir=a.snapshots,
+                                              accept_manual=a.accept_manual,
+                                              refresh_stance=a.refresh_stance), a.brief),
                out_dir=a.brief, year=a.year)
         return 0
 
     if a.assume:
         from ir_agent.full import report, run_assume
         print(r.summary())
-        report(run_assume(a.code, r, as_of, a.assume, a.reviewed_by,
-                          model=a.model, snapshot_dir=a.snapshots),
+        report(_with_tokens(lambda: run_assume(a.code, r, as_of, a.assume, a.reviewed_by,
+                                               model=a.model, snapshot_dir=a.snapshots), a.assume),
                out_dir=a.assume, year=a.year)
         return 0
 
     if a.value:
         from ir_agent.full import report, run_valuation
         print(r.summary())
-        report(run_valuation(a.code, r, as_of, a.value, a.approved_by,
-                             model=a.model, snapshot_dir=a.snapshots),
+        report(_with_tokens(lambda: run_valuation(a.code, r, as_of, a.value, a.approved_by,
+                                                  model=a.model, snapshot_dir=a.snapshots), a.value),
                out_dir=a.value, year=a.year)
         return 0
 

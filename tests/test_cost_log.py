@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from types import SimpleNamespace
+
 from ir_agent import cost_log
 from ir_agent.clients import claude_cli as C
 
@@ -114,3 +116,54 @@ def test_汇总按阶段与角色_命中率(tmp_path):
     assert "缓存读 9000" in line and "输出 120" in line
     assert cost_log.stage_line(log, "value") == ""
     assert cost_log.stage_line(tmp_path / "没有.jsonl", "brief") == ""
+
+
+# ── Task 2：各阶段接上日志 ──
+def test_stage_line只算本次运行之后的记录(tmp_path):
+    log = tmp_path / "cost_log.jsonl"
+    cost_log.append(log, {"ts": "2026-12-20T10:00:00", "stage": "brief", "input_tokens": 5, "ok": True})
+    cost_log.append(log, {"ts": "2026-12-21T10:00:00", "stage": "brief-web", "output_tokens": 7, "ok": True})
+    assert "输出 7" in cost_log.stage_line(log, since="2026-12-21T00:00:00")
+    assert "输入 0" in cost_log.stage_line(log, since="2026-12-21T00:00:00")
+    assert cost_log.stage_line(log, since="2026-12-22T00:00:00") == ""
+
+
+def test_产物清单渲染token分项():
+    from datetime import date
+    from decimal import Decimal
+    from ir_agent.research import ResearchOutcome, Stage
+    o = ResearchOutcome(code="NVDA", period="2026FY", as_of=date(2026, 12, 16), stage=list(Stage)[0])
+    o.cost_usd, o.cost_tokens = Decimal("1.5"), "token：输入 1、缓存写 2、缓存读 3、输出 4；缓存命中 50.0%"
+    s = o.summary()
+    assert "模型开销：$1.50" in s and "token：输入 1" in s
+
+
+def test_各阶段客户端带日志路径与阶段名(monkeypatch, tmp_path):
+    from ir_agent import full
+    seen = []
+    monkeypatch.setattr(full, "make_client", lambda **kw: seen.append(kw) or (lambda p: ""))
+    full._client_for(tmp_path, "brief-web", model="m", tools=["WebSearch", "WebFetch"])
+    (kw,) = seen
+    assert kw["log"] == tmp_path / "cost_log.jsonl" and kw["stage"] == "brief-web"
+    assert kw["model"] == "m" and kw["tools"] == ["WebSearch", "WebFetch"]
+
+
+def test_full里不再直接建不带日志的客户端():
+    import inspect
+    from ir_agent import full
+    src = inspect.getsource(full)
+    assert src.count("make_client(") == 1          # 只剩 _client_for 里那一处
+
+
+def test_命令行各阶段把本次token分项交给产物清单(monkeypatch, tmp_path):
+    from ir_agent import __main__ as M
+    o = SimpleNamespace(cost_tokens="")
+    (tmp_path / "cost_log.jsonl").write_text(
+        '{"ts": "2000-01-01T00:00:00", "stage": "brief", "output_tokens": 999, "ok": true}\n', encoding="utf-8")
+
+    def run():
+        cost_log.append(tmp_path / "cost_log.jsonl",
+                        {"ts": "2999-01-01T00:00:00", "stage": "brief", "output_tokens": 7, "ok": True})
+        return o
+    assert M._with_tokens(run, tmp_path) is o
+    assert "输出 7" in o.cost_tokens and "999" not in o.cost_tokens

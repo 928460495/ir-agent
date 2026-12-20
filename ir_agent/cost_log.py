@@ -59,9 +59,11 @@ def _line(t: dict) -> str:
             f"缓存读 {t['cache_read_input_tokens']}、输出 {t['output_tokens']}；缓存命中 {_hit(t)}")
 
 
-def stage_line(path: Path, stage: str) -> str:
-    """某阶段的 token 分项一行；没有记录给空串。"""
-    rows = [r for r in _rows(path) if r.get("stage") == stage]
+def stage_line(path: Path, stage: str | None = None, since: str = "") -> str:
+    """token 分项一行；没有记录给空串。`stage` 给了只算该阶段；`since`（ISO 时间）只算这之后的记录 ——
+    同一目录反复重跑时日志一直追加，产物清单只该报本次运行。"""
+    rows = [r for r in _rows(path) if (stage is None or r.get("stage") == stage)
+            and str(r.get("ts") or "") >= since]
     return f"token：{_line(_sum(rows))}" if rows else ""
 
 

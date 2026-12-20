@@ -61,6 +61,8 @@ class ResearchOutcome:
     upheld: int = 0
     cost_usd: Decimal = Decimal(0)
     route_reason: str = ""
+    # 本次运行的 token 分项（`cost_log.stage_line`，2026-12-20）；空串不渲染
+    cost_tokens: str = ""
     # 这份结果出自哪一阶段（"analyse" / "value"）。下一步指引靠它决定教人
     # 重跑哪一阶段——**不能从目录里猜**：上一轮残留的 assumptions.md 会把
     # 第一阶段的失败伪装成第二阶段的失败（生益科技重跑实测）。
@@ -78,6 +80,8 @@ class ResearchOutcome:
             lines.append(f"  · 辩论：{self.upheld} 项挑战成立并已回写正文")
         if self.cost_usd:
             lines.append(f"  · 模型开销：${self.cost_usd:.2f}")
+        if self.cost_tokens:
+            lines.append(f"    {self.cost_tokens}")
         if self.route_reason:
             lines.append(f"  · 估值方法：{self.route_reason}")
         if self.stage is Stage.AWAITING_SOURCES:
