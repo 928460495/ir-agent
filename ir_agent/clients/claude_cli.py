@@ -20,6 +20,8 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime
+from pathlib import Path
 from typing import Callable
 
 # 撰写一篇九节研报的提示词已有两万余字（可引用事实清单 + 宏观/行业/
@@ -127,6 +129,23 @@ def parse_result(raw: str) -> tuple[str, float]:
     return text, float(d.get("total_cost_usd") or 0.0)
 
 
+_USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
+def parse_usage(raw: str) -> dict:
+    """从 CLI 的 JSON 里取用量四项与花费（成功、出错的响应都带）；解析不了给空字典。"""
+    try:
+        d = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
+    out = {k: int(u.get(k) or 0) for k in _USAGE}
+    out["cost_usd"] = float(d.get("total_cost_usd") or 0.0)
+    return out
+
+
 # 取数 key 不进模型子进程（审查 2026-12-14 3.14，纵深防御）。ANTHROPIC_API_KEY 保留 —— claude 自己可能要用
 _DATA_KEYS = ("FMP_API_KEY", "TIINGO_API_KEY", "FRED_API_KEY")
 
@@ -153,6 +172,8 @@ def make_client(
     backoff: float = 5.0,
     sleeper: Callable[[float], None] = time.sleep,
     retry_timeout: bool = False,
+    log: Path | None = None,
+    stage: str = "",
 ):
     """返回一个 `str -> str` 的 client，可直接交给 analyst.write_body。
 
@@ -173,15 +194,40 @@ def make_client(
     也不经过 argv（见上），双重保险不会撞上这个坑。
     """
     run = runner or _subprocess_runner
-    cmd = ["claude", "-p", "--output-format", "json", "--setting-sources", SETTING_SOURCES,
+    # `--tools` 管「有哪些工具」（定义进不进提示词），`--allowedTools` 管「免确认」——只给后者时
+    # 内置工具的定义照样发给模型（2026-12-20 token 评估核过 `claude --help`）。不联网就全部关掉。
+    # 两个都是变长参数：值作为紧跟其后的单个 argv 元素，后面接的是另一个 `--` 参数，提示词走 stdin。
+    names = ",".join(tools) if tools else ""
+    cmd = ["claude", "-p", "--output-format", "json", "--tools", names,
+           "--setting-sources", SETTING_SOURCES,
            "--model", model or DEFAULT_MODEL, "--effort", DEFAULT_EFFORT]
     if tools:
-        cmd += ["--allowedTools", ",".join(tools)]
+        cmd += ["--allowedTools", names]
+
+    def record(prompt: str, raw: str, t0: float, err: Exception | None) -> None:
+        if log is None:
+            return
+        from ir_agent import cost_log
+        u = parse_usage(raw) if raw else {}
+        cost_log.append(Path(log), {
+            "ts": datetime.now().isoformat(timespec="seconds"), "stage": stage,
+            "model": model or DEFAULT_MODEL, "tools": names or "none",
+            "prompt_chars": len(prompt), "head": prompt.split("\n", 1)[0][:60],
+            "seconds": round(time.monotonic() - t0, 1),
+            **{k: u.get(k, 0) for k in _USAGE}, "cost_usd": u.get("cost_usd", 0.0),
+            "ok": err is None, "error": err.__class__.__name__ if err else ""})
 
     def client(prompt: str) -> str:
         for attempt in range(retries + 1):
+            t0, raw = time.monotonic(), ""
             try:
-                text, cost = parse_result(run(list(cmd), prompt, timeout))
+                try:
+                    raw = run(list(cmd), prompt, timeout)
+                    text, cost = parse_result(raw)
+                except ClaudeCliError as e:
+                    record(prompt, raw, t0, e)    # 失败的那次也记（此前总花费里漏算它）
+                    raise
+                record(prompt, raw, t0, None)
             except ClaudeCliTimeout as e:
                 # 默认不重试: 45 分钟静默等待是真代价。输出受限的调用
                 # （判断项）显式开启，理由见 ClaudeCliTimeout 的 docstring。
@@ -222,5 +268,6 @@ def make_client(
     # 顺带记一个已知的低报: 失败那次的开销，CLI 只在它自己那份错误响应
     # 里报，而 parse_result 在那条路径上是 raise 而不是 return，所以
     # total_cost_usd 不含重试掉的那次。
+    # （传了 `log` 时，用量记录里有失败那次的一行，可以补算。）
     client.transient_retries = 0
     return client
