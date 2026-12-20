@@ -215,6 +215,10 @@ class FactorData:
     review: object = None
     escalation: dict = field(default_factory=dict)
     loop: object = None
+    # 因子联网检查点（`factor_ckpt`，2026-12-20）：`web_done` = 联网这一步正常跑完（可以存、可以复用）；
+    # 复用时没有 LoopResult 对象，审核记录以 `review_loop.dump` 的文本带回，写记录时用它。
+    web_done: bool = False
+    loop_dump: str = ""
 
 
 def identify(d: Decomposition, ledger: FactLedger, as_of: date) -> list[Factor]:
@@ -436,7 +440,7 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date,
             factor=f, status=MISSING,
             note=f"不能联网 —— {e} —— 取值为估计，无数据支撑")
     if not first.items and not first.dropped:        # 一行都没输出 = 没找到，不必审核
-        return FactorData(factor=f, status=MISSING, note="没搜到可用的结论 —— 取值为估计")
+        return FactorData(factor=f, status=MISSING, note="没搜到可用的结论 —— 取值为估计", web_done=True)
     try:
         loop = CR.run(client, judge, prompt=prompt, first_raw=raw, factor_label=f.label,
                       industry=industry, as_of=as_of, base_end=base_end, cache=cache)
@@ -469,7 +473,7 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date,
     if not got.items:
         why = "；".join(got.dropped) or "没搜到可用的结论"
         return FactorData(factor=f, status=MISSING,
-                          note=f"{why} —— 取值为估计{orphan_note}", **keep)
+                          note=f"{why} —— 取值为估计{orphan_note}", web_done=True, **keep)
     arts: list[Article] = []
     for c in got.items:
         c.base_end = base_end
@@ -503,7 +507,7 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date,
                  "被代理劫持，IP 层校验无从进行）——内网地址拦截本轮"
                  "依赖代理侧")
     return FactorData(factor=f, status=EXTERNAL, findings=got.items, note=note,
-                      host_check_degraded=degraded, **keep)
+                      host_check_degraded=degraded, web_done=True, **keep)
 
 
 def _from_web_or_missing(client, f: Factor, *args) -> FactorData:
@@ -521,7 +525,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
             corpus, industry: str, as_of: date,
             sections=None, annual_url: str = "",
             pending: frozenset[str] = frozenset(),
-            base_end: date | None = None, judge=None) -> dict[str, FactorData]:
+            base_end: date | None = None, judge=None, web_cache=None) -> dict[str, FactorData]:
     """逐因子采集。已在账本的跳过；缺的依次尝试②年报、③研报、④外部网络。
 
     ②或③命中就不再往下走——先近后远，同时省一次联网调用。`sections`/
@@ -536,6 +540,17 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
     """
     out: dict[str, FactorData] = {}
 
+    def web(f: Factor) -> FactorData:
+        """④ 联网。给了 `web_cache`（`factor_ckpt.WebCache`）就先查：指纹相同的直接复用、文章放回语料库；
+        没命中才联网，跑完的结果存下（2026-12-20：每次 --brief 都重采全部因子）。代码阶梯在这之前照常重算。"""
+        if web_cache is not None and (hit := web_cache.get(f, corpus)) is not None:
+            return hit
+        n0 = len(corpus.docs) if corpus is not None else 0
+        got = _from_web_or_missing(client, f, corpus, industry, as_of, base_end, judge)
+        if web_cache is not None:
+            web_cache.put(f, got, list(corpus.docs[n0:]) if corpus is not None else [])
+        return got
+
     def keep(fd: FactorData, core: str) -> None:
         """②②.5③ 命中的处理。**审核判「待采集」、又只靠模型检索词命中的，照样联网**（用户 2026-11-26）：
         那样的命中常是巧合 —— NVDA「存储涨幅」命中的是采购承诺那句，与价格无关；历史 55 个待采集因子
@@ -544,14 +559,14 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
         if f.key not in pending or not _via_note(core, f):
             out[f.key] = fd
             return
-        got = _from_web_or_missing(client, f, corpus, industry, as_of, base_end, judge)
+        got = web(f)
         if got.status != EXTERNAL:
             fd.note += f"（审核判「待采集」，已联网：{got.note}）"
             fd.clue_doubt = True
             # 联网那一轮的审核记录与争议跟着走：说明里拼进了孤儿争议的「待人工裁决」标记，
             # 争议记录却要靠 `disputes` 写出（格力 000651 2026-12-08：标记指向不存在的文件）
-            fd.disputes, fd.review, fd.escalation, fd.loop = (
-                got.disputes, got.review, got.escalation, got.loop)
+            fd.disputes, fd.review, fd.escalation, fd.loop, fd.loop_dump = (
+                got.disputes, got.review, got.escalation, got.loop, got.loop_dump)
             out[f.key] = fd
             return
         got.clue_status, got.clue_note, got.clue_doubt = fd.status, fd.note, True
@@ -616,7 +631,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
                 source_excerpt=excerpt), core)
             continue
 
-        out[f.key] = _from_web_or_missing(client, f, corpus, industry, as_of, base_end, judge)
+        out[f.key] = web(f)
     return out
 
 
@@ -630,6 +645,23 @@ def _article_json(a: Article) -> dict:
             "degraded": a.degraded, "text": a.text}
 
 
+def fd_json(fd: FactorData) -> dict:
+    """单个因子的 `factors.json` 形态（`to_json` 与因子联网检查点共用）。"""
+    return {"status": fd.status, "note": fd.note,
+            "source_url": fd.source_url,
+            "source_retrieved": (fd.source_retrieved.isoformat()
+                                 if fd.source_retrieved else None),
+            "source_excerpt": fd.source_excerpt,
+            "host_check_degraded": fd.host_check_degraded,
+            "clue_status": fd.clue_status, "clue_note": fd.clue_note,
+            "clue_doubt": fd.clue_doubt,
+            "conclusions": [{"claim": c.claim, "dropped": list(c.dropped),
+                             "base_end": c.base_end.isoformat() if c.base_end else None,
+                             "articles": [_article_json(a) for a in c.articles]}
+                            for c in fd.findings
+                            if isinstance(c, Conclusion)]}
+
+
 def to_json(data: dict[str, FactorData]) -> dict:
     """因子采集结果落盘（`factors.json`），schema 2。键是 `Factor.key`。
 
@@ -641,21 +673,46 @@ def to_json(data: dict[str, FactorData]) -> dict:
     时按（人可能改过的）结论文字重算，存了就会在人改完之后停在改之前。另补存
     `source_excerpt`：此前不存，第三次调用里模型逐字引用年报摘录会匹配不到。
     """
-    def _fd(fd: FactorData) -> dict:
-        return {"status": fd.status, "note": fd.note,
-                "source_url": fd.source_url,
-                "source_retrieved": (fd.source_retrieved.isoformat()
-                                     if fd.source_retrieved else None),
-                "source_excerpt": fd.source_excerpt,
-                "host_check_degraded": fd.host_check_degraded,
-                "clue_status": fd.clue_status, "clue_note": fd.clue_note,
-                "clue_doubt": fd.clue_doubt,
-                "conclusions": [{"claim": c.claim, "dropped": list(c.dropped),
-                                 "base_end": c.base_end.isoformat() if c.base_end else None,
-                                 "articles": [_article_json(a) for a in c.articles]}
-                                for c in fd.findings
-                                if isinstance(c, Conclusion)]}
-    return {"schema": SCHEMA, "factors": {k: _fd(fd) for k, fd in data.items()}}
+    return {"schema": SCHEMA, "factors": {k: fd_json(fd) for k, fd in data.items()}}
+
+
+def fd_from_json(f, x: dict) -> FactorData:
+    """单个因子从 `factors.json` 形态读回（`from_json` 与因子联网检查点共用）。字段不对时抛
+    KeyError / TypeError / ValueError，由调用方接住。"""
+    concl = []
+    for y in x.get("conclusions") or []:
+        arts = [Article(no=str(z["no"]), url=z["url"],
+                        publisher=z.get("publisher", ""),
+                        published=date.fromisoformat(z["published"]),
+                        final_url=z.get("final_url", ""),
+                        tier=Tier(z.get("tier", Tier.MEDIA.value)),
+                        opened=bool(z.get("opened")), text=z.get("text", ""),
+                        why_not=z.get("why_not", ""),
+                        degraded=bool(z.get("degraded")))
+                for z in y.get("articles") or []]
+        be = y.get("base_end")
+        c = Conclusion(factor_key=f.key, claim=y["claim"], articles=arts,
+                       dropped=list(y.get("dropped") or []),
+                       base_end=date.fromisoformat(be) if be else None)
+        c.marks = number_marks(c.claim, c.articles)
+        concl.append(c)
+    status, note = x.get("status", MISSING), x.get("note", "")
+    clue_status = x.get("clue_status", "") or ""
+    if status == EXTERNAL and not concl:
+        if clue_status:              # #7：退回检索词命中的原文线索，source_* 原样保留
+            status = clue_status
+            note = (x.get("clue_note", "") or "") + "（门② 删除了全部联网结论，退回原文线索）"
+        else:
+            status, note = MISSING, "门② 删除了全部联网结论 —— 取值为估计"
+    sr = x.get("source_retrieved")
+    return FactorData(
+        factor=f, status=status, note=note, findings=concl,
+        source_url=x.get("source_url", ""),
+        source_retrieved=date.fromisoformat(sr) if sr else None,
+        source_excerpt=x.get("source_excerpt", ""),
+        host_check_degraded=bool(x.get("host_check_degraded")),
+        clue_status=clue_status, clue_note=x.get("clue_note", "") or "",
+        clue_doubt=bool(x.get("clue_doubt")))
 
 
 def from_json(raw: dict, decomps: list[Decomposition]
@@ -679,40 +736,7 @@ def from_json(raw: dict, decomps: list[Decomposition]
             notes.append(f"因子采集结果里有「{key}」，但当前分解式没有这个因子"
                          "（drivers.md 在两次调用之间被改过？）—— 已丢弃")
             continue
-        concl = []
-        for y in x.get("conclusions") or []:
-            arts = [Article(no=str(z["no"]), url=z["url"],
-                            publisher=z.get("publisher", ""),
-                            published=date.fromisoformat(z["published"]),
-                            final_url=z.get("final_url", ""),
-                            tier=Tier(z.get("tier", Tier.MEDIA.value)),
-                            opened=bool(z.get("opened")), text=z.get("text", ""),
-                            why_not=z.get("why_not", ""),
-                            degraded=bool(z.get("degraded")))
-                    for z in y.get("articles") or []]
-            be = y.get("base_end")
-            c = Conclusion(factor_key=key, claim=y["claim"], articles=arts,
-                           dropped=list(y.get("dropped") or []),
-                           base_end=date.fromisoformat(be) if be else None)
-            c.marks = number_marks(c.claim, c.articles)
-            concl.append(c)
-        status, note = x.get("status", MISSING), x.get("note", "")
-        clue_status = x.get("clue_status", "") or ""
-        if status == EXTERNAL and not concl:
-            if clue_status:              # #7：退回检索词命中的原文线索，source_* 原样保留
-                status = clue_status
-                note = (x.get("clue_note", "") or "") + "（门② 删除了全部联网结论，退回原文线索）"
-            else:
-                status, note = MISSING, "门② 删除了全部联网结论 —— 取值为估计"
-        sr = x.get("source_retrieved")
-        out[key] = FactorData(
-            factor=f, status=status, note=note, findings=concl,
-            source_url=x.get("source_url", ""),
-            source_retrieved=date.fromisoformat(sr) if sr else None,
-            source_excerpt=x.get("source_excerpt", ""),
-            host_check_degraded=bool(x.get("host_check_degraded")),
-            clue_status=clue_status, clue_note=x.get("clue_note", "") or "",
-            clue_doubt=bool(x.get("clue_doubt")))
+        out[key] = fd_from_json(f, x)
     for key, f in factors.items():
         if key not in out:
             notes.append(f"因子「{f.label}」没有采集结果 —— 按「未采集」处理")

@@ -2014,7 +2014,7 @@ def _pending_factors(out: Path, meth) -> frozenset[str]:
 
 def _collect_factors(r, as_of: date, client, md: dict, decomps,
                      industry: str, skipped: list[str],
-                     pending: frozenset[str] = frozenset(), judge=None) -> dict:
+                     pending: frozenset[str] = frozenset(), judge=None, web_cache=None) -> dict:
     """按分解式定向采集因子数据。整段从 `run_analysis` 原样搬出。
 
     **`_refresh_external_md` 必须留在 `finally` 里，不能紧跟在 try 块成功
@@ -2037,7 +2037,7 @@ def _collect_factors(r, as_of: date, client, md: dict, decomps,
             client, decomps, r.ledger, r.corpus or Corpus(as_of=as_of),
             industry, as_of, sections=getattr(r, "sections", None),
             annual_url=getattr(r, "annual_url", ""), pending=pending,
-            base_end=_base_end(r, as_of), judge=judge)
+            base_end=_base_end(r, as_of), judge=judge, web_cache=web_cache)
         md["因子数据"] = gaps.summary(factor_data)
     except Exception as e:                                  # noqa: BLE001
         skipped.append(f"因子数据采集（{e.__class__.__name__}: {e}）")
@@ -2061,8 +2061,11 @@ def _write_factor_records(out: Path, factor_data: dict) -> list[Path]:
     from ir_agent import review_loop
     from ir_agent.sources import conclusions_review as CR
 
-    loops = {k: json.loads(review_loop.dump(fd.loop)) for k, fd in factor_data.items()
-             if getattr(fd, "loop", None) is not None}
+    # 复用检查点的因子没有 LoopResult 对象，审核记录以 dump 文本带回（factor_ckpt）
+    loops = {k: (json.loads(review_loop.dump(fd.loop)) if getattr(fd, "loop", None) is not None
+                 else json.loads(fd.loop_dump))
+             for k, fd in factor_data.items()
+             if getattr(fd, "loop", None) is not None or getattr(fd, "loop_dump", "")}
     written: list[Path] = []
     if loops:
         p = out / "factor_conclusions_loop.json"
@@ -3362,7 +3365,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
               verified_by: str, *, model: str | None = None,
               snapshot_dir: str | Path = "snapshots",
               accept_manual: bool = False,
-              refresh_stance: bool = False) -> ResearchOutcome:
+              refresh_stance: bool = False, refresh_factors: bool = False) -> ResearchOutcome:
     """第一阶段之二：辩论① → 方法论预研 → 因子采集 → 辩论② → 撰写简报。
 
     **五个模型环节逐个立刻落盘。** 实测里这五个各自都失败过；没有中间落盘点
@@ -3455,10 +3458,18 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     (out / "争议记录_因子联网结论.md").unlink(missing_ok=True)
     factor_data: dict = {}
     if meth is not None:
+        from ir_agent.factor_ckpt import WebCache
+        pending = _pending_factors(out, meth)
+        # 因子联网检查点（2026-12-20）：输入没变的因子复用上次的联网结果
+        wc = WebCache(out, context=dict(as_of=as_of, base_end=_base_end(r, as_of), industry=meth.industry,
+                                        us=False, model=model or "", pending=pending),
+                      refresh=refresh_factors)
         factor_data = _collect_factors(r, as_of, research_client, md,
                                        meth.model, meth.industry,
-                                       skipped, _pending_factors(out, meth),
-                                       judge=client)             # 审核者用不联网的 client
+                                       skipped, pending,
+                                       judge=client,             # 审核者用不联网的 client
+                                       web_cache=wc)
+        skipped += wc.notes()
         _write_factor_records(out, factor_data)
         # 落盘给第三次调用。空字典也写 —— 让「采过、一个都没采到」与「没落盘」
         # 在第三次调用里可区分。

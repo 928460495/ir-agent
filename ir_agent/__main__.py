@@ -58,6 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--accept-manual", action="store_true",
                    help="读回人工补写的 stance_*.json，跳过该环节的模型调用"
                         "（只对 --brief 有意义）")
+    p.add_argument("--refresh-factors", action="store_true",
+                   help="只配 --brief：忽略因子联网检查点，全部因子重新联网采集")
     p.add_argument("--refresh-stance", action="store_true",
                    help="重抽多空辩论，覆盖已有的 stance_a/b.json"
                         "（默认沿用已有产物，与 drivers.md 同一规矩）")
@@ -90,6 +92,8 @@ def _check_args(a) -> str:
     if a.assume and a.accept_manual:
         return ("--accept-manual 只对 --brief 有意义 —— 两轮多空辩论都在那一次"
                 "调用里，--assume 没有可读回的 stance_*.json。")
+    if a.refresh_factors and not a.brief:
+        return "--refresh-factors 只对 --brief 有意义。"
     if a.refresh_stance and not a.brief:
         return "--refresh-stance 只对 --brief 有意义。"
     return ""
@@ -172,7 +176,8 @@ def main(argv: list[str] | None = None) -> int:
         report(_with_tokens(lambda: run_brief(a.code, r, as_of, a.brief, a.verified_by,
                                               model=a.model, snapshot_dir=a.snapshots,
                                               accept_manual=a.accept_manual,
-                                              refresh_stance=a.refresh_stance), a.brief),
+                                              refresh_stance=a.refresh_stance,
+                                              refresh_factors=a.refresh_factors), a.brief),
                out_dir=a.brief, year=a.year)
         return 0
 
