@@ -3465,6 +3465,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         # 因子联网检查点（2026-12-20）：输入没变的因子复用上次的联网结果
         wc = WebCache(out, context=dict(as_of=as_of, base_end=_base_end(r, as_of), industry=meth.industry,
                                         us=False, model=models.resolve(model, "collect"),
+                                        judge_model=models.resolve(model, "default"),   # 审核者的结论也在检查点里
                                         pending=pending),
                       refresh=refresh_factors)
         factor_data = _collect_factors(r, as_of, research_client, md,

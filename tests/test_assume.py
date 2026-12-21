@@ -2706,22 +2706,54 @@ def test_填写者提示词说明三档栏不加标签():
     assert "三档取值栏只写数值，不加 `⟨⟩`" in txt
 
 
-# ── 理由正文里的占位符不删（2026-12-21 NVDA-1221：读者看到「份额变化为 、营收增速高于行业」）──
-def test_理由保留占位符_依据部分照旧取走():
-    from ir_agent.assume import _note
-    n = _note("理由：样本口径份额变化为 [[company.share_delta@2026FY]]、营收增速高于行业。依据：[[revenue@2026FY]]")
+# ── 依据与理由不丢（2026-12-21 NVDA-1221：读者看到「份额变化为 、营收增速高于行业」；终审 I1：
+#    依据只取全栏第一个占位符，常取到理由里的，真正的依据在清单里整个消失）──
+def _nb(raw):
+    from ir_agent.assume import _basis, _note
+    bases, prob = _basis(raw)
+    return bases, _note(raw, bases), prob
+
+
+def test_依据先从依据段取_理由占位符保留():
+    b, n, _ = _nb("理由：份额变化为 [[company.share_delta@2026FY]]、营收增速高于行业。依据：[[revenue@2026FY]]")
+    assert b[0].ref == "[[revenue@2026FY]]"
     assert "份额变化为 [[company.share_delta@2026FY]]、营收增速" in n and "revenue@2026FY" not in n
 
 
-@pytest.mark.parametrize("raw, want", [
-    ("需求回升 [[revenue@2026FY]]", "需求回升"),                    # 没写「依据」的旧格式照旧
-    ("[[revenue@2026FY]]", ""),
-    ("依据：[[a@2026FY]]；理由：受 [[b@2026FY]] 拖累", None),        # 依据写在前面：理由里的仍留
+def test_依据段是引文时取引文_不拿理由里的占位符顶替():
+    b, n, _ = _nb("理由：份额变化为 [[company.share_delta@2026FY]]。依据：「ASIC 出货增长 44.6%」")
+    assert b[0].quote == "ASIC 出货增长 44.6%" and "[[company.share_delta@2026FY]]" in n
+
+
+def test_依据段多个占位符_没被采用的留在理由里():
+    b, n, _ = _nb("依据：[[rd_expense@2026FY]]，[[revenue@2026FY]]，「另一句原话」")
+    assert b[0].ref == "[[rd_expense@2026FY]]" and "rd_expense" not in n
+    assert "[[revenue@2026FY]]" in n and "「另一句原话」" in n
+
+
+def test_依据段什么都没有时退回全栏():
+    b, _, prob = _nb("理由：由 [[revenue@2026FY]] 推出。依据：见上文分析")
+    assert b[0].ref == "[[revenue@2026FY]]" and not prob
+
+
+@pytest.mark.parametrize("raw, ref, want", [
+    ("需求回升 [[revenue@2026FY]]", "[[revenue@2026FY]]", "需求回升"),          # 旧格式照旧
+    ("[[revenue@2026FY]]", "[[revenue@2026FY]]", ""),
+    ("依据：[[a@2026FY]]；理由：受 [[b@2026FY]] 拖累", "[[a@2026FY]]", None),   # 依据写在前面
 ])
-def test_理由占位符_旧格式与倒序(raw, want):
-    from ir_agent.assume import _note
-    n = _note(raw)
-    if want is None:
-        assert "a@2026FY" not in n and "[[b@2026FY]]" in n
-    else:
-        assert n == want
+def test_旧格式与倒序(raw, ref, want):
+    b, n, _ = _nb(raw)
+    assert b[0].ref == ref
+    assert n == want if want is not None else ("a@2026FY" not in n and "[[b@2026FY]]" in n)
+
+
+def test_因子依据_无数据写在依据段_不被理由里的占位符抢走():
+    """「依据：无数据（估计）」是明说没有依据；理由里提到一个账本数不等于它是依据。"""
+    from ir_agent.assume import _factor_basis
+    assert _factor_basis("理由：基期 [[revenue@2026FY]] 较高。依据：无数据（估计）", None, None) == ([], "")
+    prior = _factor_basis("依据：[[x@2026FY]]", None, None)[0]
+    assert _factor_basis("理由：较 [[revenue@2026FY]] 回落。依据：同上", None, None, prior=prior) == (prior, "")
+
+
+def test_理由里的竖线不拆坏清单表格():
+    assert "|" not in _nb("理由：甲「a | b」乙。依据：[[x@2026FY]]")[1]

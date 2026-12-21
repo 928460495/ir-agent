@@ -498,3 +498,13 @@ def test_回放审核者亲改_只剩一个标题():
     assert not r.rejected
     assert [x for x in r.text.splitlines() if "风险提示" in x] == ["## 风险提示"]
     assert "这个区间不是目标价。" in r.text
+
+
+def test_行首句改成标题_同一行后面的句子另起一行():
+    """终审 I2：标题不补「。」后，后面的句子粘进标题，句号对应与争议标记一起丢。"""
+    m = "【待人工裁决：争议记录_X.md#第1条】"
+    r = _hp(f"甲段。乙句。{m}丙。\n丁。", "改 S1: ## 风险提示", {1})
+    assert r.text == f"## 风险提示\n乙句。{m}丙。\n丁。"
+    assert r.old_to_new[2] == [2] and r.old_to_new[3] == [3]
+    assert _hp("甲。乙。", "改 S1: 假设: 增速 | 第1年 | 5%", {1}).text == "假设: 增速 | 第1年 | 5%\n乙。"
+    assert _hp("甲。", "改 S1: ## 标题", {1}).text == "## 标题"

@@ -590,3 +590,16 @@ def test_名次行业代码与零比较不算裸数字(text):
 def test_真数据照报_噪音豁免不放宽(text, hit):
     from ir_agent.citation import audit_bare_numbers
     assert any(hit in x for x in audit_bare_numbers(text)), text
+
+
+@pytest.mark.parametrize("text, hit", [("毛利率排名 95 分位。", "95"), ("排名第 95 分位。", "95"), ("位列 95 百分位。", "95"),
+                                       ("排名 12 亿美元。", "12"), ("排名提升 3 个百分点。", "3"), ("SIC 3674 亿元。", "3674"),
+                                       ("NAICS 334 亿。", "334"), ("NAICS 3344 %。", "3344")])
+def test_名次与行业代码后面带单位的照核(text, hit):
+    from ir_agent.citation import audit_bare_numbers
+    assert any(hit in x for x in audit_bare_numbers(text)), text
+
+
+def test_行业代码写成代码为也不算数据():
+    from ir_agent.citation import audit_bare_numbers
+    assert audit_bare_numbers("SIC 代码为 3674。") == [] and audit_bare_numbers("SIC：3674 样本。") == []

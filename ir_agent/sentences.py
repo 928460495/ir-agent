@@ -315,9 +315,13 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             chunks.append((k, s.text + s.sep))
         elif p.op == "改":
             touched.add(k)
-            new = fix(p.text, k == 1 or "\n" in sents[k - 2].sep)
+            at_start = k == 1 or "\n" in sents[k - 2].sep
+            new = fix(p.text, at_start)
             lost = [m for m in _MARK.findall(s.text) if m not in new]
-            chunks.append((k, new + "".join(lost) + s.sep))
+            sep = s.sep
+            if at_start and k < n and "\n" not in sep and _row_kind(new.lstrip("\n")):
+                sep = "\n"        # 改成了行（标题、表格、格式行），同一行后面还有句子：另起一行，免得粘进去（终审 I2）
+            chunks.append((k, new + "".join(lost) + sep))
         else:
             touched.add(k)
             # 删去行末/段末句：保留它后面的换行，免得上一句与下一行并成一行

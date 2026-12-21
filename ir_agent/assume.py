@@ -1015,7 +1015,7 @@ def _parse_scalar(text: str, years: int) -> AssumptionSet:
         if prob:
             out.read_notes.append(f"{where}：{prob}")
         _put(out, Row(driver=DRIVERS[cn], year=year, bear=vals[0], base=vals[1],
-                      bull=vals[2], bases=bases, note=_note(parts[5]),
+                      bull=vals[2], bases=bases, note=_note(parts[5], bases),
                       raw=tuple(parts[2:5])),
              (DRIVERS[cn], year), f"{cn} ")
     return out
@@ -1082,7 +1082,7 @@ def _parse_factors(text: str, years: int,
         _put(out, Row(
             driver=target_of.get(f.key, "factor"), year=year,
             bear=vals[0], base=vals[1], bull=vals[2],
-            bases=bases, note=_note(parts[5]), factor_key=f.key,
+            bases=bases, note=_note(parts[5], bases), factor_key=f.key,
             basis_flag=_conclusion_flags(bases, factor_data.get(f.key)),
             raw=tuple(parts[2:5])), (f.key, year), f"因子「{f.label}」")
     for m in _BASE_LINE.finditer(text):
@@ -1109,7 +1109,7 @@ def _parse_factors(text: str, years: int,
         if prob:
             out.read_notes.append(f"{where}：{prob}")
         out.base_values[f.short] = BaseValue(
-            value=value, bases=bases, note=_note(" | ".join(parts[2:])), source="AI")
+            value=value, bases=bases, note=_note(" | ".join(parts[2:]), bases), source="AI")
     return out
 
 
@@ -1374,28 +1374,50 @@ def synthesize_raw(a: AssumptionSet, case: Case, base_margin: Decimal,
 _NOTE_PART = re.compile(r"((?:理由|依据)\s*[:：])")
 
 
-def _note(raw: str) -> str:
-    """第 6 字段里的散文部分 —— 去掉引文与占位符后剩下的理由。
+def _basis_part(raw: str) -> str:
+    """「依据：」之后的部分（遇到下一个「理由：」为止）；没写「依据」给空串。"""
+    out, on = [], False
+    for x in _NOTE_PART.split(raw):
+        if _NOTE_PART.fullmatch(x):
+            on = x.startswith("依据")
+        elif on:
+            out.append(x)
+    return "；".join(s for s in out if s.strip())
 
-    写了「依据：」时只去掉依据部分的占位符（它们已读进 `bases`）；理由正文里的留着 —— 此前一并删掉，
-    读者看到「份额变化为 、营收增速高于行业」（NVDA-1221）。没写「依据」的旧格式照旧全去。"""
-    if re.search(r"依据\s*[:：]", raw):
-        parts, keep = [], True
+
+def _note(raw: str, bases: list[Basis]) -> str:
+    """第 6 字段里的散文部分：**只取走真正读进 `bases` 的那几个占位符与引文，其余一律留着**。
+
+    写了「依据：」时只从依据部分取，理由正文一字不动 —— 此前占位符与引文不分青红皂白全删，读者看到
+    「份额变化为 、营收增速高于行业」，没被采用的依据也从清单里整个消失（NVDA-1221 14 行里 13 行；
+    人工批准只看这份清单）。没写「依据」的旧格式从全栏取。"""
+    used = {b.ref for b in bases if b.kind is BasisKind.FACT} | {b.quote.strip() for b in bases if b.quote}
+
+    def drop(s: str) -> str:
+        s = _REF.sub(lambda m: "" if m.group(0) in used else m.group(0), s)
+        return _QUOTE.sub(lambda m: "" if m.group(1).strip() in used else m.group(0), s)
+    if _basis_part(raw):
+        parts, on = [], False
         for x in _NOTE_PART.split(raw):
             if _NOTE_PART.fullmatch(x):
-                keep = x.startswith("理由")
-            parts.append(x if keep else _REF.sub("", x))
+                on = x.startswith("依据")
+            parts.append(drop(x) if on else x)
         t = "".join(parts)
     else:
-        t = _REF.sub("", raw)
-    t = _QUOTE.sub("", t)
-    return re.sub(r"\s+", " ", t).strip(" ，,。;；|")
+        t = drop(raw)
+    # 清单是 Markdown 表格：留下来的引文里可能有竖线，换成全角斜线免得拆坏列
+    return re.sub(r"\s+", " ", t).strip(" ，,。;；|").replace("|", "／")
 
 
 def _basis(raw: str) -> tuple[list[Basis], str]:
     """两标量模式的依据：账本占位符或正文原话。返回 (依据, 问题)；问题非空时
-    依据为空 —— 只报事实，由审核者判断（子项目三）。"""
+    依据为空 —— 只报事实，由审核者判断（子项目三）。
+
+    写了「依据：」就先在那一段里找，找不到才看全栏 —— 理由里顺带提到的账本数不是依据（终审 2026-12-21 I1）。"""
     raw = raw.strip()
+    seg = _basis_part(raw)
+    if _REF.search(seg) or _QUOTE.search(seg):
+        raw = seg
     ref = _REF.search(raw)
     if ref:
         try:
@@ -1589,8 +1611,14 @@ def _factor_basis(raw: str, fd: FactorData | None,
          判断——一行里如果同时给了真实引文（`[[...]]` 或「…」）和
          "同上"字样，前两条出口会先命中并 return，不会走到这里，
          因此以真实引文为准。
+
+    写了「依据：」就先在那一段里找这几条出口，一条都没有才看全栏（终审 2026-12-21 I1）：此前取全栏第一个
+    占位符，常取到理由里顺带提到的账本数，真正写的引文、「无数据（估计）」「同上」反而被盖掉。
     """
     raw = raw.strip()
+    seg = _basis_part(raw)
+    if _REF.search(seg) or _QUOTE.search(seg) or _looks_like_estimate(seg) or _looks_like_ditto(seg):
+        raw = seg
     ref = _REF.search(raw)
     if ref:
         try:

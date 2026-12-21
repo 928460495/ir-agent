@@ -91,7 +91,7 @@ def parse(text: str, market: str, years: int = JUDGED_YEARS):
             notes.append(f"{where}：{prob}")
         row = Row(driver=("steady:" if is_steady else "opex:") + name, year=year,
                   bear=vals[0], base=vals[1], bull=vals[2], bases=bases,
-                  note=_note(parts[5]), raw=tuple(parts[2:5]))
+                  note=_note(parts[5], bases), raw=tuple(parts[2:5]))
         key = (name, year)
         if (key in opex) or (is_steady and name in steady):
             notes.append(f"{where}出现了不止一行，按最后一行读")

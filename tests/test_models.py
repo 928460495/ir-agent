@@ -113,6 +113,7 @@ def test_换模型后两个检查点都不复用(monkeypatch, tmp_path):
 def test_因子检查点的上下文用采集角色的模型():
     import inspect
     src = inspect.getsource(full.run_brief)
+    assert 'judge_model=models.resolve(model, "default")' in src        # 检查点里也存着审核者的结论（终审）
     assert 'model=models.resolve(model, "collect")' in src and 'model or ""' not in inspect.getsource(full)
 
 
