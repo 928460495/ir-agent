@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -142,6 +143,10 @@ def parse_usage(raw: str) -> dict:
         return {}
     u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
     out = {k: int(u.get(k) or 0) for k in _USAGE}
+    # 缓存写入分两档计价（5 分钟 1.25 倍、1 小时 2 倍），CLI 给了细分就记（2026-12-21）
+    cc = u.get("cache_creation") if isinstance(u.get("cache_creation"), dict) else {}
+    out["cache_write_5m"] = int(cc.get("ephemeral_5m_input_tokens") or 0)
+    out["cache_write_1h"] = int(cc.get("ephemeral_1h_input_tokens") or 0)
     out["cost_usd"] = float(d.get("total_cost_usd") or 0.0)
     return out
 
@@ -150,8 +155,23 @@ def parse_usage(raw: str) -> dict:
 _DATA_KEYS = ("FMP_API_KEY", "TIINGO_API_KEY", "FRED_API_KEY")
 
 
-def _subprocess_runner(cmd: list[str], prompt: str, timeout: int) -> str:
+# 提示词缓存（2026-12-21 NVDA-1221 用量记录）。订阅登录下 `claude -p` 默认 1 小时缓存，写入按普通输入的
+# 2 倍计价；不联网的调用都是一次性新会话，29 次写入 161 万 token 从没读回，白付约 23%。联网调用在一次
+# 会话里多轮搜索，缓存有用，但单次最长不到两分钟，5 分钟档（1.25 倍）就够。
+_CACHE_FAMILY = ("DISABLE_PROMPT_CACHING", "FORCE_PROMPT_CACHING", "ENABLE_PROMPT_CACHING",
+                 "CLAUDE_CODE_PROMPT_CACHE_TTL")
+
+
+def _cache_env(web: bool | None, env: dict) -> dict:
+    """子进程要加的缓存变量。用户自己设了任一同族变量就一个都不加 —— 以用户的为准。"""
+    if web is None or any(k.startswith(_CACHE_FAMILY) for k in env):
+        return {}
+    return {"FORCE_PROMPT_CACHING_5M": "1"} if web else {"DISABLE_PROMPT_CACHING": "1"}
+
+
+def _subprocess_runner(cmd: list[str], prompt: str, timeout: int, web: bool | None = None) -> str:
     env = {k: v for k, v in os.environ.items() if k not in _DATA_KEYS}
+    env.update(_cache_env(web, env))
     try:
         p = subprocess.run(cmd, input=prompt, capture_output=True,
                            text=True, timeout=timeout, env=env)
@@ -193,7 +213,7 @@ def make_client(
     作为 `--allowedTools` 后唯一的一个 argv 元素——同时本来 prompt
     也不经过 argv（见上），双重保险不会撞上这个坑。
     """
-    run = runner or _subprocess_runner
+    run = runner or functools.partial(_subprocess_runner, web=bool(tools))
     # `--tools` 管「有哪些工具」（定义进不进提示词），`--allowedTools` 管「免确认」——只给后者时
     # 内置工具的定义照样发给模型（2026-12-20 token 评估核过 `claude --help`）。不联网就全部关掉。
     # 两个都是变长参数：值作为紧跟其后的单个 argv 元素，后面接的是另一个 `--` 参数，提示词走 stdin。
@@ -220,7 +240,7 @@ def make_client(
             "model": model or DEFAULT_MODEL, "tools": names or "none",
             "prompt_chars": len(prompt), "head": prompt.split("\n", 1)[0][:60],
             "seconds": round(time.monotonic() - t0, 1),
-            **{k: u.get(k, 0) for k in _USAGE}, "cost_usd": u.get("cost_usd", 0.0),
+            **{k: u.get(k, 0) for k in (*_USAGE, "cache_write_5m", "cache_write_1h")}, "cost_usd": u.get("cost_usd", 0.0),
             "ok": err is None, "error": err.__class__.__name__ if err else ""})
 
     def client(prompt: str) -> str:

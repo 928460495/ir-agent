@@ -408,3 +408,43 @@ def test_子进程环境缺取数key不报错(monkeypatch):
         returncode, stdout, stderr = 0, "{}", ""
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: P())
     claude_cli._subprocess_runner(["claude"], "hi", 5)
+
+
+# ── 缓存设置（2026-12-21 NVDA-1221：订阅登录默认 1 小时缓存，写入 2 倍价；不联网调用写了从不读回）──
+_CACHE_VARS = ("DISABLE_PROMPT_CACHING", "FORCE_PROMPT_CACHING_5M", "ENABLE_PROMPT_CACHING_1H",
+               "DISABLE_PROMPT_CACHING_SONNET", "CLAUDE_CODE_PROMPT_CACHE_TTL")
+
+
+def _env_of(monkeypatch, tools=None, preset=None):
+    from types import SimpleNamespace
+
+    from ir_agent.clients import claude_cli
+    for k in _CACHE_VARS:
+        monkeypatch.delenv(k, raising=False)
+    for k, v in (preset or {}).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("FMP_API_KEY", "secret")
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw)
+        return SimpleNamespace(stdout='{"result": "好", "total_cost_usd": 0.1}', stderr="")
+    monkeypatch.setattr(claude_cli.subprocess, "run", run)
+    assert claude_cli.make_client(tools=tools)("提示") == "好"
+    assert "FMP_API_KEY" not in seen["env"]
+    return {k: seen["env"][k] for k in _CACHE_VARS if k in seen["env"]}
+
+
+def test_不联网调用关掉缓存(monkeypatch):
+    assert _env_of(monkeypatch) == {"DISABLE_PROMPT_CACHING": "1"}
+
+
+def test_联网调用用五分钟缓存_不关(monkeypatch):
+    assert _env_of(monkeypatch, tools=["WebSearch"]) == {"FORCE_PROMPT_CACHING_5M": "1"}
+
+
+@pytest.mark.parametrize("preset", [{"DISABLE_PROMPT_CACHING": "0"}, {"CLAUDE_CODE_PROMPT_CACHE_TTL": "1h"},
+                                    {"DISABLE_PROMPT_CACHING_SONNET": "1"}, {"ENABLE_PROMPT_CACHING_1H": "1"}])
+@pytest.mark.parametrize("tools", [None, ["WebSearch"]])
+def test_用户自己设了缓存变量就不插手(monkeypatch, preset, tools):
+    assert _env_of(monkeypatch, tools=tools, preset=preset) == preset

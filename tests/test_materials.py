@@ -369,3 +369,68 @@ def test_旧目录旧写法材料包_渲染不变(tmp_path):
     new, _ = materials.build_pack(d, _ledger(), AS_OF, stage="report", corpus=_id_corpus(),
                                   sections_pages={"核心竞争力分析": 11})
     assert new == old
+
+
+# ── 来源清单精简（2026-12-21）：只删机器编号、本地路径、网址；审核意见与可靠程度备注一字不动 ──
+_SOURCES = """# 资料来源清单（门①：请逐条核验）
+
+## ⚠ 时点提示
+
+报价早于分析时点。
+
+## ⚠ 以下来源不具备完整可溯源性
+
+- `em_macro`：未保留原始接口响应（本轮涉及 3 条引用）
+
+## 账本事实（2 项）
+
+| 名称 | 出处 | 本地文件 | 日期 | 备注 |
+| --- | --- | --- | --- | --- |
+| 45 条事实（如 seg@2024FY） | sec_x_b52a7e9f2e6b | snapshots/sec_x_b52a7e9f2e6b.json | 2026-02-25 |  |
+| 1 条事实（如 pb@2026-12-18） | calc_pb | — | 2026-12-18 |  |
+
+## 外部文档（2 项）
+
+| 名称 | 出处 | 本地文件 | 日期 | 备注 |
+| --- | --- | --- | --- | --- |
+| Global Sales | https://www.dqindia.com/x | — | 2026-12-11 | SIA(转载页为 DQ India)｜宏观定性 |
+| A | B 标题带竖线 | https://ex.com/y | — | 2026-12-01 | 路透 |
+
+## 同业样本（1 项）
+
+| 名称 | 出处 | 本地文件 | 日期 | 备注 |
+| --- | --- | --- | --- | --- |
+| 189 家 | SEC SIC → Fama-French 49 行业 | — |  |  |
+
+## 定性分析审核
+
+- 宏观定性：第 1 轮审核通过
+  - **[补充] 第 1 条**：提醒
+    - 建议：口径未覆盖经云厂商的采购，见 https://ex.com/z ，暂不作主链。
+| 审核里自带的表 | 照留 |
+"""
+
+
+def test_来源清单精简_只删编号路径网址():
+    t = materials._compact_sources(_SOURCES)
+    assert "snapshots/" not in t and "条事实（如" not in t and "dqindia" not in t
+    assert "账本事实（2 项）" in t
+    assert "Global Sales" in t and "2026-12-11" in t and "转载页为 DQ India" in t
+    assert "SEC SIC → Fama-French 49 行业" in t                    # 出处不是网址的留着
+    assert "| A | B 标题带竖线 | https://ex.com/y | — | 2026-12-01 | 路透 |" in t   # 栏数对不上的原样
+    for keep in ("报价早于分析时点。", "`em_macro`：未保留原始接口响应（本轮涉及 3 条引用）"):
+        assert keep in t
+    assert t.endswith(_SOURCES[_SOURCES.index("## 定性分析审核"):])   # 审核全节逐字保留
+
+
+def test_来源清单精简_认不出的结构原样返回():
+    assert materials._compact_sources("随便一段\n| 甲 | 乙 |") == "随便一段\n| 甲 | 乙 |"
+    assert materials._compact_sources("") == ""
+
+
+def test_材料包用精简清单_文件不变(tmp_path):
+    d = _run_dir(tmp_path)
+    _w(d, "sources.md", _SOURCES)
+    t, _ = materials.build_pack(d, _ledger(), date(2026, 12, 1), stage="brief")
+    assert "Global Sales" in t and "snapshots/" not in t
+    assert (d / "sources.md").read_text(encoding="utf-8") == _SOURCES

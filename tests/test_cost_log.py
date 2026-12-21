@@ -176,3 +176,15 @@ def test_用量字段怪异也不让已付费调用崩(tmp_path, capsys):
                       "usage": {"output_tokens": "很多"}})
     assert _client([raw], log=log)("提示") == "好"
     assert "用量记录" in capsys.readouterr().err
+
+
+def test_缓存写入按五分钟与一小时分记(tmp_path):
+    log = tmp_path / "l.jsonl"
+    raw = json.dumps({"result": "好", "total_cost_usd": 0.1, "usage": {
+        "cache_creation_input_tokens": 30,
+        "cache_creation": {"ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 20}}})
+    c = _client([raw, _resp()], log=log)
+    c("甲"); c("乙")
+    a, b = _rows(log)
+    assert (a["cache_write_5m"], a["cache_write_1h"]) == (10, 20)
+    assert (b["cache_write_5m"], b["cache_write_1h"]) == (0, 0)

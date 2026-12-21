@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -315,7 +316,7 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
         items.append(_Item(r_f, "review.md", None if t is None else
                            (_flags_only(t) if flags.review_flags else t.rstrip())))
     t = _read(out / "sources.md")
-    items.append(_Item(_row("sources.md"), "sources.md", None if t is None else t.rstrip()))
+    items.append(_Item(_row("sources.md"), "sources.md", None if t is None else _compact_sources(t).rstrip()))
     return [i for i in items if stage in i.row.stages]
 
 
@@ -342,6 +343,44 @@ def _render(items: list[_Item], notes: list[str], ledger, as_of: date, ids=None)
         return strip_number_tags(text)
     from ir_agent.provenance import render_ids_prose
     return render_ids_prose(text, *ids)
+
+
+_SRC_HEAD = "| 名称 | 出处 | 本地文件 | 日期 | 备注 |"
+
+
+def _compact_sources(text: str) -> str:
+    """发给模型的来源清单：去掉账本事实逐行编号、网址与本地路径（2026-12-21，用户批准的安全版）。
+
+    `sources.md` 是材料包里最大的一份（NVDA-1221 占 22%，每次调用都重发），大半是快照哈希与路径。
+    **「定性分析审核」全节与备注一字不动**：31 条意见里 22 条在材料包别处没有，简报正是靠它改正了宏观
+    定稿里「公共采购几乎没有贡献」；备注里有「转载」「二手」这类可靠程度信息。只认清单自己的五栏表，
+    栏数对不上的行、认不出的结构原样保留。门① 给人看的文件不经过这里。"""
+    out: list[str] = []
+    ledger = table = False
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            ledger, table = line.startswith("## 账本事实（"), False
+            out.append(line)
+            if ledger:
+                out += ["", "（由代码取数，逐条出处在门① 清单里，不在此列出）", ""]
+            continue
+        if ledger:
+            continue
+        if line.strip() == _SRC_HEAD:
+            table = True
+            out.append("| 名称 | 出处 | 日期 | 备注 |")
+            continue
+        if table and not line.startswith("|"):
+            table = False
+        if table:
+            cells = line.split("|")
+            if len(cells) == 7:                       # 首尾各一个空串 + 五栏
+                _, name, origin, _local, day, note, _ = cells
+                if re.fullmatch(r"\s*https?://\S+\s*", origin):
+                    origin = " — "
+                line = "|".join(["", name, origin, day, note, ""])
+        out.append(line)
+    return "\n".join(out)
 
 
 def build_pack(out, ledger, as_of: date, *, stage: str,

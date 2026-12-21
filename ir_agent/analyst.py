@@ -18,6 +18,7 @@ V0 建立的占位符契约在这里第一次发挥它真正的作用。模型**
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -742,6 +743,9 @@ def write_body(
             return body, attempt
         if attempt == max_attempts and soft_ok and all(is_soft(v) for v in last):
             return body, attempt
+        # 驳回原因进日志（NVDA-1221：简报写了两稿，事后查不到第一稿错在哪）
+        print(f"{'简报' if brief else '研报'}被驳回（第 {attempt}/{max_attempts} 次），共 {len(last)} 条："
+              + "；".join(str(v)[:200] for v in last[:3]), file=sys.stderr)
         prompt = (
             f"{prompt}\n\n---\n"
             f"**上一稿被驳回（第 {attempt} 次），原因如下：**\n"

@@ -145,6 +145,24 @@ class TestWriteBodyEnforcesTheContract:
         with pytest.raises(AnalystRefused, match="1000"):
             write_body(catalog, c, max_attempts=2)
 
+    def test_驳回原因打进日志(self, catalog, capsys):
+        """NVDA-1221：简报写了两稿，日志里查不到第一稿为什么被驳回。"""
+        write_body(catalog, self._client("净利润 [[net_profit@2025FY]]，营业收入 1688 亿元。", self.GOOD))
+        err = capsys.readouterr().err
+        assert "被驳回（第 1/3 次）" in err and "1688" in err
+
+    def test_驳回原因最多打三条并写明总数(self, catalog, capsys, monkeypatch):
+        from ir_agent import analyst
+        seq = iter([[f"问题{i}" for i in range(5)], []])
+        monkeypatch.setattr(analyst, "_violations", lambda b, c: next(seq))
+        write_body(catalog, self._client(self.GOOD))
+        err = capsys.readouterr().err
+        assert "共 5 条" in err and "问题2" in err and "问题3" not in err
+
+    def test_一稿通过不打印(self, catalog, capsys):
+        write_body(catalog, self._client(self.GOOD))
+        assert "被驳回" not in capsys.readouterr().err
+
     def test_percent_signs_in_prose_are_not_bare_numbers(self, catalog):
         ok = "毛利率 [[em_x#gross_margin@2025FY]]，处于同业前列。\n"
         body, attempts = write_body(catalog, self._client(ok))
