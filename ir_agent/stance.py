@@ -815,6 +815,8 @@ def run_stance(client, *, round_: str, subjects: list[str], context: str,
            + f"\n**本系统的定性分析结论**（供参考；**它们不是证据**，"
              f"请引上面的原文或事实）\n{context}\n")
 
+    from ir_agent import shared
+    client = shared.wrap(client, [ctx])       # 三方拿的是同一段证据：放进材料会话，各自分叉（默认关闭）
     print(f"多空辩论{round_}：多方采证…", file=sys.stderr)
     bull_raw = client(_debater_rules(_BULL, annual_tag) + ctx)
     print(f"多空辩论{round_}：空方采证…", file=sys.stderr)

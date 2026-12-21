@@ -4181,7 +4181,7 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
 def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
                        relval_summary="", ck_notes: list[str] | None = None):
     """在简报之上补出完整研报 —— 第 8 节要拿估值结果与前面各节对账。"""
-    from ir_agent import materials, review_prompts, revision
+    from ir_agent import materials, review_prompts, revision, shared
     from ir_agent.analyst import FactCatalog, write_body
 
     if out is not None:      # 上一次运行留下的回写产物与这次无关；撰写本身失败也不能留给产物清单
@@ -4203,16 +4203,19 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     valuation = (dcf_res.summary() + ("\n\n" + relval_summary if relval_summary else "")
                  + ("\n\n" + caveat if caveat else ""))
     context = pack or _with_dispute_note(f"**已完成的分析简报**\n\n{brief}")
+    facts = getattr(cat, "render_for_prompt", lambda: "")()
+    # 撰写者、辩论三方、改稿各轮都带同一份材料包与事实目录：放进一个材料会话（默认关闭，2026-12-21）
+    talk = shared.wrap(client, [pack, facts])
     # 阶段④ 检查点（2026-12-18，NVDA-1216 回写撞额度）：指纹覆盖撰写与辩论的全部输入
     steps, save_step = _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes,
-                                      catalog=getattr(cat, "render_for_prompt", lambda: "")(),
+                                      catalog=facts,
                                       as_of=str(getattr(r, "as_of", "")))
     try:
         if "draft" in steps:
             full = steps["draft"]
         else:
             print("撰写完整研报（含估值一节）…", file=sys.stderr)
-            full, _ = write_body(cat, client, code=code, period=r.period,
+            full, _ = write_body(cat, talk, code=code, period=r.period,
                                  valuation_summary=valuation,
                                  # 争议说明在材料包里（规则之后），退回简报时才在这里补
                                  context=context)
@@ -4226,7 +4229,7 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         # 它们都在模型内部查一致性。质疑者是唯一被要求「找出站不住的地方」
         # 的角色，荒谬的量级恰恰是最容易被看出来的那种站不住。
         full, _upheld, debate_md, dnote = _debate_and_revise(
-            cat, full, client, r.period, materials=dmat,
+            cat, full, talk, r.period, materials=dmat,
             material_notes=None if "debate" in steps else dnotes, out=out,
             resume=steps, save_step=save_step)
         return full, client.total_cost_usd, "", debate_md, dnote

@@ -203,3 +203,123 @@ def test_命令行开关随模型选择传到客户端(monkeypatch, tmp_path):
     assert models.resolve(models.parse("opus", None, share=True), "default") == "opus"
     a = M.build_parser().parse_args(["NVDA", "--year", "2026", "--write", "--share-materials"])
     assert "--share-materials" in M._check_args(a)
+
+
+# ── 接入：审核循环 ──
+def _loop(client, judge=None, code=lambda d, v: [], **kw):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    from ir_agent import review_loop as RL
+    st = RL.Stage(name="测试", prompt=f"撰写规则\n{M1}\n只有撰写者看的一行\n\n**目录**\n{M2}\n请写稿。",
+                  read=lambda raw: SimpleNamespace(read_notes=[]), facts=lambda v: [], checklist=lambda v: [("论点", "甲")],
+                  code_issues=code, rules="审核规则。", kinds=("论点",), materials=f"审核说明\n{M1}", catalog=M2)
+    return RL.run(client, judge or client, st, **kw)
+
+
+def _roles(*script):
+    """按提示词认角色作答：含「审核规则」的是审核者，其余是撰写者。"""
+    from judge_stub import Judge
+    j, w = Judge(*script, sentences={"论点": (1,)}), iter(["甲稿。乙句。"] + ["改 S1: 甲改稿。"] * 5)
+    return lambda p: j(p) if "必须逐条作答的条目" in p else next(w)
+
+
+def test_审核循环_撰写审核补丁都从同一材料会话分叉():
+    cli = CLI(_roles({"论点": "致命"}, {})); c = mk(cli)
+    res = _loop(c)
+    assert len(res.rounds) == 2 and "甲改稿" in res.draft
+    assert [x.parent for x in cli.calls] == [None] + ["sid-0"] * 4
+    assert "只有撰写者看的一行" not in cli.calls[0].prompt              # 审核者看不到的不进材料会话
+    assert "只有撰写者看的一行" in cli.calls[1].prompt and all(M1 not in x.prompt for x in cli.calls[1:])
+
+
+def test_审核循环_各角色收到的内容与不共享时逐字相同():
+    a, b = CLI(_roles({"论点": "致命"}, {})), CLI(_roles({"论点": "致命"}, {}))
+    _loop(C.make_client(runner=a)); _loop(mk(b))
+    from ir_agent import review_loop as RL                            # noqa: F401
+    opening = b.calls[0].prompt
+    blocks = [x.split("\n\n==== 材料 ")[0] for x in opening.split(" ====\n")[1:]]
+    assert [_restore(x.prompt, blocks) for x in b.calls[1:]] == [x.prompt for x in a.calls]
+
+
+def test_审核循环_撰写者联网时只有审核者共享():
+    from judge_stub import Judge
+    web, cli = iter(["甲稿。乙句。", "改 S1: 甲改稿。"]), CLI(Judge({"论点": "致命"}, {}, sentences={"论点": (1,)}))
+    seen = []
+    _loop(lambda p: seen.append(p) or next(web), judge=mk(cli))
+    assert len(seen) == 2 and all(M1 in p for p in seen)
+    assert [x.parent for x in cli.calls] == [None, "sid-0", "sid-0"]
+
+
+def test_审核循环_升级时看不到全部材料的角色整份发送():
+    """亲改不带材料、第二审核者不带目录：给它们多看内容就不是「内容不变」了。"""
+    cli = CLI(_roles({"论点": "致命"})); c = mk(cli)
+    try:
+        _loop(c)
+    except Exception:                                                  # noqa: BLE001 —— 只看怎么发的
+        pass
+    full = [x for x in cli.calls[1:] if x.parent is None]
+    assert full and all(M1 not in x.prompt or M2 not in x.prompt for x in full)
+    assert not [x for x in cli.calls[1:] if x.parent not in (None, "sid-0")]
+
+
+def test_审核循环_已经包好的不再另开():
+    cli = CLI(_roles({})); c = mk(cli)
+    _loop(shared.wrap(c, [M1, M2]))
+    assert sum(x.parent is None for x in cli.calls) == 1
+
+
+def test_审核循环_关闭时不比对不改提示词(monkeypatch):
+    monkeypatch.setattr(shared, "common", lambda *a: pytest.fail("没开共享不该比对"))
+    cli = CLI(_roles({}))
+    _loop(C.make_client(runner=cli))
+    assert all(M1 in x.prompt and x.parent is None for x in cli.calls) and len(cli.calls) == 2
+
+
+# ── 接入：多空辩论①②、阶段④ ──
+def test_多空辩论三方共用一个材料会话():
+    from ir_agent import stance
+    cat = SimpleNamespace(render_for_prompt=lambda: M2, evidence=None)
+    cli = CLI(lambda p: "证据: 多方 | 需求 | 出货回升 | [[revenue@2026FY]]\n证据: 空方 | 需求 | 出货放缓 | [[revenue@2026FY]]")
+    try:
+        stance.run_stance(mk(cli), round_="A", subjects=["需求"], context=M1, catalog=cat, corpus=None, ledger=None,
+                          body="", as_of=None)
+    except Exception:                                                  # noqa: BLE001 —— 裁决答不出不影响本测试
+        pass
+    assert len(cli.calls) >= 3 and [x.parent for x in cli.calls[:3]] == [None, "sid-0", "sid-0"]
+    assert all(x.parent == "sid-0" for x in cli.calls[1:]) and all(M1 not in x.prompt for x in cli.calls[1:])
+
+
+def _value(monkeypatch, tmp_path, cli):
+    import test_stage4_ckpt as K
+    from ir_agent import analyst, full, materials
+    calls = K._Calls(); K._wire(monkeypatch, calls)
+    seen = {}
+    monkeypatch.setattr(full, "make_client", lambda **kw: mk(cli))
+    monkeypatch.setattr(materials, "build_pack", lambda *a, **k: (M1, []))
+    monkeypatch.setattr(analyst.FactCatalog, "from_ledger",
+                        lambda *a, **k: SimpleNamespace(evidence=None, render_for_prompt=lambda: M2))
+    for mod, name in ((analyst, "write_body"), (full, "run_debate"), (full, "revise_in_loop")):
+        real = getattr(mod, name)
+
+        def spy(*a, _real=real, _name=name, **k):
+            c = next(x for x in [*a, *k.values()] if shared.is_shared(x) or getattr(x, "share", False))
+            c(f"{_name}\n{M1}\n{M2}")
+            return _real(*a, **k)
+        monkeypatch.setattr(mod, name, spy)
+    r = SimpleNamespace(ledger=K.FactLedger(), period="2026FY", as_of=K.AS_OF)
+    return seen, lambda: full._write_full_report("NVDA", r, "简报", models.parse(None, None, share=True),
+                                                 SimpleNamespace(summary=lambda: "DCF"), out=tmp_path)
+
+
+def test_阶段四撰写辩论改稿共用一个材料会话_花费计在同一处(monkeypatch, tmp_path):
+    cli = CLI(); _, go = _value(monkeypatch, tmp_path, cli)
+    res = go()
+    assert [x.parent for x in cli.calls] == [None, "sid-0", "sid-0", "sid-0"]
+    assert res[1] == pytest.approx(0.4)
+
+
+def test_阶段四回写已完成的续跑不开会话(monkeypatch, tmp_path):
+    cli = CLI(); _, go = _value(monkeypatch, tmp_path, cli)
+    go(); n = len(cli.calls); go()
+    assert len(cli.calls) == n

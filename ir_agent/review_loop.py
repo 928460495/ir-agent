@@ -31,6 +31,7 @@ from ir_agent import assume_review as AR
 from ir_agent import methodology_review as MR
 from ir_agent import review_prompts as RP
 from ir_agent import sentences as S
+from ir_agent import shared
 from ir_agent.methodology_review import ReviewIncomplete, ReviewResult, Verdict
 
 JUDGE_TRIES = MR.JUDGE_TRIES
@@ -204,10 +205,22 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
     raise err
 
 
+def _share(stage: Stage, *clients) -> list:
+    """材料复用缓存（`shared`，2026-12-21）：撰写提示词与审核者看到的材料、目录里**逐字相同**的段落放进
+    一个材料会话，各角色从它分叉。只有撰写者看得到的内容不进去。调用方已经包好的（阶段④）、没开共享的
+    原样返回，不做比对。"""
+    if not any(getattr(c, "share", False) and not shared.is_shared(c) for c in clients):
+        return list(clients)
+    # 材料与目录在审核提示词里不相邻：中间隔一行撰写提示词里不会有的字，免得比出跨两者的段
+    blocks = shared.common(stage.prompt, f"{stage.materials}\n\0\n{stage.catalog}")
+    return [c if shared.is_shared(c) else shared.wrap(c, blocks) for c in clients]
+
+
 def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=None,
         ledger=None, as_of=None, start_draft: str | None = None,
         start_fatal: list | None = None) -> LoopResult:
     judge2 = judge2 if judge2 is not None else judge
+    writer, judge, judge2 = _share(stage, writer, judge, judge2)
     rounds: list[LoopRound] = []
     draft = ""
     prev_verdicts: list = []     # 上一轮全部结论（审核者 + 代码）
