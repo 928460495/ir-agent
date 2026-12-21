@@ -4,9 +4,13 @@
 调用的输入 78% 是重复的。直接开缓存读不回来（整段提示词是一块），要让材料自成一段：先开一个**只放材料**
 的会话，之后每次从它分叉提问，材料按缓存价读回。
 
+**只共享调用方登记过的资料段**（事实、证据、公告正文、简报……）。任务指令与输出格式必须留在各角色自己的
+提示词里：曾改成自动比对「两边逐字相同的段」，判断项审核者的材料里含整份填写提示词，结果把「硬性要求」
+和行格式也搬进了「先只回答好」那一轮（终审 2026-12-21 I1）。
+
 三条不变：
-- **内容一字不少**：材料块逐字出现且只出现一次才剪，原位换成占位；占位换回原文等于原提示词。剪不干净
-  就整份发送。
+- **内容一字不少**：材料块逐字出现且只出现一次才剪，原位换成占位；去掉开头那句 `GO`、占位换回原文，
+  就等于原提示词。剪不干净就整份发送。
 - **角色互相看不到**：每次都从材料会话分叉，不接任何人（包括自己上一轮）的对话 —— 审核者每轮重新看。
 - **出错不影响结果**：会话开不成、失效就退回整份发送；额度用尽、登录过期、超时照旧原样抛出。
 """
@@ -17,7 +21,8 @@ import sys
 from ir_agent.clients.claude_cli import SessionGone
 
 MIN_TOTAL = 20_000      # 材料合计不足这么多字不值得开会话（开一次要按 1.25 倍写入）
-MIN_BLOCK = 400         # 自动比对时忽略的零碎段
+# 分叉提示词的开头：开会话那一轮说的是「先只回答好」，这里要明说现在做事
+GO = "（材料已给全，见上文。现在执行下面的任务。）\n\n"
 
 
 def marker(i: int) -> str:
@@ -45,29 +50,6 @@ def cut(prompt: str, blocks: list[str]) -> str | None:
     return "".join(out) + prompt[pos:]
 
 
-def common(a: str, b: str) -> list[str]:
-    """`a` 里与 `b` 逐字相同的极大整行连续段（不短于 `MIN_BLOCK` 字），按在 `a` 里的顺序。"""
-    lines, out, i = a.split("\n"), [], 0
-
-    def hit(n: int) -> bool:
-        return i + n <= len(lines) and "\n".join(lines[i:i + n]) in b
-    while i < len(lines):
-        if not lines[i].strip() or not hit(1):
-            i += 1
-            continue
-        lo, hi = 1, 2
-        while hit(hi):                       # 倍增找上界，再二分
-            lo, hi = hi, hi * 2
-        while hi - lo > 1:
-            m = (lo + hi) // 2
-            lo, hi = (m, hi) if hit(m) else (lo, m)
-        s = "\n".join(lines[i:i + lo]).strip("\n")
-        if len(s) >= MIN_BLOCK:
-            out.append(s)
-        i += lo
-    return out
-
-
 def is_shared(client) -> bool:
     return isinstance(client, Shared)
 
@@ -83,10 +65,10 @@ def wrap(client, blocks: list[str]):
 
 class Shared:
     def __init__(self, inner, blocks: list[str]):
-        self.inner, self.blocks = inner, list(blocks)
+        self.inner, self.blocks, self.warned = inner, list(blocks), False
 
     def __getattr__(self, name):             # total_cost_usd、calls 等一律看原客户端
-        if name in ("inner", "blocks"):
+        if name in ("inner", "blocks", "warned"):
             raise AttributeError(name)
         return getattr(self.inner, name)
 
@@ -97,12 +79,15 @@ class Shared:
     def __call__(self, prompt: str) -> str:
         bases, key = self.inner.bases, tuple(self.blocks)
         tail = cut(prompt, self.blocks)
+        if tail is None and not self.warned:
+            self.warned = True               # 升级环节本来就有角色看不到全部材料；别的环节出现就是登记错了
+            print("这次整份发送：提示词里没有逐字含全部材料", file=sys.stderr)
         if tail is None or bases.get(key) is False:
             return self.inner(prompt)
         try:
             if key not in bases:             # 用到才开；同一客户端、同一组材料只开一次
                 bases[key] = self.inner.open_base(self._opening())
-            return self.inner.fork(tail, bases[key])
+            return self.inner.fork(GO + tail, bases[key])
         except SessionGone as e:
             bases[key] = False
             print(f"材料会话不可用，本组改为整份发送：{str(e)[:120]}", file=sys.stderr)

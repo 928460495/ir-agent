@@ -324,7 +324,7 @@ def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
         checklist, kinds: tuple, rules: str, catalog: str = "", hay: str = "",
         ledger=None, as_of=None, max_rounds: int = MAX_ROUNDS, corpus=None,
         annual: str = "", judge2=None, start_draft: str | None = None,
-        sections: dict[str, str] | None = None, annual_tag: str = "年报"):
+        sections: dict[str, str] | None = None, annual_tag: str = "年报", shared: tuple = ()):
     """构造 `Stage`、走统一审核循环。返回 (view, ReviewResult, rounds, disputes)。
 
     `read(raw) -> view`（`view.read_notes` 是读数事实）；`facts(view) -> list[str]`；
@@ -332,6 +332,8 @@ def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
     只出补丁；三轮仍有致命 → 升级并返回争议（不抛）；审核者答不全 → `ReviewStop`
     （`last` 为最后一稿）。模型接口错误原样抛出。`sections` / `annual_tag` 交出处核对
     （`code_issues_for`、`provenance_facts`），`〔年报·章节〕` / `〔10-K·章节〕` 靠它查得到。
+
+    `shared`：撰写提示词与 `materials` 里都逐字出现的资料段，供复用缓存（账本目录自动加上）。
 
     返回的 `view` 另带：`.review`、`.rounds`（每轮一份拷贝，最后一轮的 `raw` 是定稿全文，
     `full._qual_module` 用它落盘）、`.disputes`、`.loop`（完整 `LoopResult`）。"""
@@ -359,7 +361,8 @@ def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
         code_issues=lambda draft, view: code_issues_for(
             draft, corpus=corpus, annual=annual, ledger=ledger, as_of=as_of,
             sections=sections, annual_tag=annual_tag),
-        rules=rules, kinds=kinds, materials=materials, catalog=catalog, hay=hay)
+        rules=rules, kinds=kinds, materials=materials, catalog=catalog, hay=hay,
+        shared=(*shared, catalog))
     loop = RL.run(writer, judge, stage, max_rounds=max_rounds, judge2=judge2,
                   ledger=ledger, as_of=as_of, start_draft=start_draft)
     view, res = loop.view, loop.review

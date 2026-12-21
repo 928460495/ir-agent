@@ -513,7 +513,7 @@ def assess(client, corpus, ledger: FactLedger, as_of: date,
     prompt = PROMPT.format(evidence=evidence, basis_rules=Q.writer_rules(annual_tag),
                            review_note=Q.REVIEW_NOTE, sensitivity="")
     view, res, rounds, disputes = Q.run(
-        client, judge, name="宏观定性", prompt=prompt, materials=evidence,
+        client, judge, name="宏观定性", prompt=prompt, materials=evidence, shared=(evidence,),
         read=lambda raw: parse(raw, corpus),
         facts=lambda v: facts(v, ledger, as_of, corpus),
         checklist=checklist, kinds=KINDS, rules=RULES, catalog=catalog,

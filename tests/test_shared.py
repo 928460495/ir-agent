@@ -44,7 +44,6 @@ def _env(monkeypatch):
         if "PROMPT_CACH" in k:
             monkeypatch.delenv(k)
     monkeypatch.setattr(shared, "MIN_TOTAL", 1000)
-    monkeypatch.setattr(shared, "MIN_BLOCK", 100)
 
 
 def mk(cli, **kw):
@@ -53,6 +52,7 @@ def mk(cli, **kw):
 
 # ── 剪与还原 ──
 def _restore(tail, blocks):
+    tail = tail.removeprefix(shared.GO)
     for i, b in enumerate(blocks, 1):
         tail = tail.replace(shared.marker(i), b)
     return tail
@@ -70,13 +70,6 @@ def test_剪掉材料_占位换回原文等于原提示词():
     (f"{M1}\n稿子", [M1, M1[:500]]), (f"{M1}\n{shared.marker(1)}", [M1]), (f"{M1}\n稿子", [])])
 def test_剪不干净就不剪(p, blocks):
     assert shared.cut(p, blocks) is None
-
-
-def test_公共段是逐字相同的整行连续段():
-    a = f"撰写规则\n{M1}\n只有撰写者有\n{M2}\n尾"
-    b = f"审核规则\n{M1}\n只有审核者有\n{M2}"
-    assert shared.common(a, b) == [M1, M2]
-    assert shared.common("甲\n乙", "丙\n丁") == []
 
 
 # ── 分叉 ──
@@ -206,14 +199,14 @@ def test_命令行开关随模型选择传到客户端(monkeypatch, tmp_path):
 
 
 # ── 接入：审核循环 ──
-def _loop(client, judge=None, code=lambda d, v: [], **kw):
+def _loop(client, judge=None, code=lambda d, v: [], reg=True, **kw):
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).parent))
     from ir_agent import review_loop as RL
     st = RL.Stage(name="测试", prompt=f"撰写规则\n{M1}\n只有撰写者看的一行\n\n**目录**\n{M2}\n请写稿。",
                   read=lambda raw: SimpleNamespace(read_notes=[]), facts=lambda v: [], checklist=lambda v: [("论点", "甲")],
-                  code_issues=code, rules="审核规则。", kinds=("论点",), materials=f"审核说明\n{M1}", catalog=M2)
+                  code_issues=code, rules="审核规则。", kinds=("论点",), materials=f"审核说明\n{M1}", catalog=M2, shared=(M1, M2) if reg else ())
     return RL.run(client, judge or client, st, **kw)
 
 
@@ -269,11 +262,113 @@ def test_审核循环_已经包好的不再另开():
     assert sum(x.parent is None for x in cli.calls) == 1
 
 
-def test_审核循环_关闭时不比对不改提示词(monkeypatch):
-    monkeypatch.setattr(shared, "common", lambda *a: pytest.fail("没开共享不该比对"))
+def test_审核循环_没登记资料的一律不共享():
+    """终审 I1：自动比对会把任务指令也算进去；只共享登记过的资料。"""
     cli = CLI(_roles({}))
-    _loop(C.make_client(runner=cli))
+    _loop(mk(cli), reg=False)
     assert all(M1 in x.prompt and x.parent is None for x in cli.calls) and len(cli.calls) == 2
+
+
+def test_分叉的提示词先说材料已给全_现在做事():
+    cli = CLI(); shared.wrap(mk(cli), [M1])(f"{M1}\n请写稿")
+    assert cli.calls[1].prompt.startswith(shared.GO) and "现在执行" in shared.GO
+
+
+# ── 登记的只有资料，任务指令与输出格式留在各角色自己的提示词里（终审 I1）──
+class _Got(Exception):
+    pass
+
+
+def _stage_of(monkeypatch, call):
+    from ir_agent import review_loop as RL
+    box = {}
+
+    def run(w, j, st, **kw):
+        box["st"] = st
+        raise _Got
+    monkeypatch.setattr(RL, "run", run)
+    with pytest.raises(_Got):
+        call()
+    st = box["st"]
+    judge = f"{st.rules}\n{st.materials}\n\n{st.catalog}"
+    bl = [b for b in st.shared if b]                                   # 空段由 wrap 滤掉
+    return st, shared.cut(st.prompt, bl), shared.cut(judge, bl)
+
+
+def test_判断项_填写者仍看得到任务与格式(monkeypatch):
+    from datetime import date
+    from ir_agent import assume_review as AR
+    from ir_agent.ledger import FactLedger
+    st, w, j = _stage_of(monkeypatch, lambda: AR.fill_and_review(
+        None, None, judg={}, labels=["2026E", "2027E"], context=M2, ledger=FactLedger(), body=M1, as_of=date(2026, 1, 1)))
+    assert st.shared == (M1, M2) and w is not None and j is not None
+    assert "落到 DCF 模型的判断项上" in w and "**硬性要求**" in w and "假设:" in w
+    assert M1 not in w and M2 not in w and M1 not in j
+
+
+def test_战略_撰写者仍看得到公告回应要求(monkeypatch):
+    from datetime import date
+    from ir_agent import strategy as ST
+    from ir_agent.ledger import FactLedger
+    from ir_agent.sources.external import Corpus, Document, Tier
+    c = Corpus(as_of=date(2026, 1, 1))
+    docs = [Document(doc_id="a", url="u", title="8-K 重大协议", publisher="X", tier=Tier.COMPANY, published=date(2025, 12, 1),
+                     retrieved=date(2026, 1, 1), text="公告原文若干。" * 200)]
+    monkeypatch.setattr(ST, "material_events", lambda corpus, n=0: docs)
+    monkeypatch.setattr(ST, "for_prompt", lambda *a, **k: M1)
+    monkeypatch.setattr(ST, "annual_text", lambda s: "")
+    st, w, j = _stage_of(monkeypatch, lambda: ST.assess(None, FactLedger(), "2025FY", date(2026, 1, 1), None, judge=None,
+                                                       catalog=M2, corpus=c))
+    assert "公告: <标题>" in w and "每一条都要有一行" in w and "公告原文若干" not in w
+    assert M1 not in w and M2 not in w and M1 not in j and "公告原文若干" not in j
+
+
+@pytest.mark.parametrize("mod, fn", [("macro_view", "assess"), ("value_chain", "analyse")])
+def test_宏观与产业链_任务留在提示词里(monkeypatch, mod, fn):
+    import importlib
+    from datetime import date
+    from ir_agent.ledger import FactLedger
+    m = importlib.import_module(f"ir_agent.{mod}")
+    monkeypatch.setattr(m, "for_prompt", lambda *a, **k: M1)
+    args = (None, None, FactLedger(), date(2026, 1, 1)) if mod == "macro_view" else (None, None, FactLedger(), "2025FY", date(2026, 1, 1))
+    st, w, j = _stage_of(monkeypatch, lambda: getattr(m, fn)(*args, judge=None, catalog=M2))
+    assert w and j and M1 not in w and M2 not in w and M1 not in j
+    assert len(w) > 500                                                # 任务与格式说明都还在
+
+
+def test_方法论_只共享资料段(monkeypatch):
+    from ir_agent import methodology_review as MR
+    p = f"请分解营收\n【可用事实】\n{M1}\n【定性结论】\n{M2}\n输出格式：公式: 营收 = …"
+    st, w, j = _stage_of(monkeypatch, lambda: MR.propose_and_review(
+        None, None, industry="半导体", code="NVDA", prompt=p, materials=p, themes=[], shared=(M1, "", M2)))
+    assert "公式: 营收" in w and "请分解营收" in j and M1 not in j
+
+
+# ── 终审 M2–M5 ──
+@pytest.mark.parametrize("raw", ['{"result": "", "session_id": "s1", "total_cost_usd": 0.1}', "一段不是 JSON 的报错"])
+def test_开会话回答空或不是JSON_不让整个阶段停下(raw):
+    cli = CLI(); n = [0]
+
+    def run(cmd, p, t):
+        n[0] += 1
+        return raw if n[0] == 1 else cli(cmd, p, t)
+    assert shared.wrap(C.make_client(runner=run, share=True), [M1])(f"甲\n{M1}") == "答"
+
+
+def test_会话失效以JSON报出来也认得():
+    cli = CLI(); cli.fail[1] = "Error: No conversation found with session ID: sid-0"
+    assert shared.wrap(mk(cli), [M1])(f"甲\n{M1}") == "答" and cli.calls[-1].parent is None
+
+
+def test_累计花费的浮点误差不重复记母会话():
+    assert C._own_cost(0.3, C.Base("s", 0.1 + 0.2)) == pytest.approx(0, abs=1e-9)
+    assert C._own_cost(0.05, C.Base("s", 0.3)) == 0.05
+
+
+def test_剪不出来时提示一次(capsys):
+    cli = CLI(); s = shared.wrap(mk(cli), [M1])
+    s("没有材料"); s("还是没有")
+    assert capsys.readouterr().err.count("没有逐字含全部材料") == 1
 
 
 # ── 接入：多空辩论①②、阶段④ ──
@@ -288,6 +383,7 @@ def test_多空辩论三方共用一个材料会话():
         pass
     assert len(cli.calls) >= 3 and [x.parent for x in cli.calls[:3]] == [None, "sid-0", "sid-0"]
     assert all(x.parent == "sid-0" for x in cli.calls[1:]) and all(M1 not in x.prompt for x in cli.calls[1:])
+    assert all("**本轮要覆盖的主题**\n需求" in x.prompt for x in cli.calls[1:]) and "本轮要覆盖" not in cli.calls[0].prompt
 
 
 def _value(monkeypatch, tmp_path, cli):

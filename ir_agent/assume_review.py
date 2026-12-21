@@ -664,7 +664,8 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         code_issues=lambda draft, a: code_issues(draft, hay=hay, catalog=catalog,
                                                  history=history, facts=a.facts, view=a,
                                                  extra=tuple(extra), ledger=ledger, as_of=as_of),
-        rules=RULES, kinds=KINDS, materials=materials, catalog=catalog, hay=hay)
+        rules=RULES, kinds=KINDS, materials=materials, catalog=catalog, hay=hay,
+        shared=(body, context))             # 简报与各层口径；任务、格式、硬性要求留在提示词里
     try:
         loop = RL.run(filler, judge, stage, max_rounds=max_rounds, judge2=judge2,
                       ledger=ledger, as_of=as_of)

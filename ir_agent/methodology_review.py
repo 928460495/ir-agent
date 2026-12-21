@@ -708,7 +708,7 @@ def propose_and_review(proposer, judge, *, industry: str, code: str,
                        prompt: str, materials: str, themes=(),
                        ledger=None, as_of=None, sections=None, corpus=None,
                        max_rounds: int = MAX_ROUNDS, disclosure: bool = False,
-                       judge2=None):
+                       judge2=None, shared: tuple = ()):
     """提出 → 读数 → 代码核对 → 审核（统一审核循环，spec 5.6a）。
     返回 `(Methodology, ReviewResult, rounds, disputes)`。
 
@@ -749,7 +749,8 @@ def propose_and_review(proposer, judge, *, industry: str, code: str,
         name="方法论", prompt=prompt, read=_read, facts=_facts,
         checklist=lambda m: checklist(m.model, list(themes), disclosure=disclosure),
         code_issues=lambda draft, m: code_issues(draft, hay, ledger=ledger, as_of=as_of),
-        rules=RULES, kinds=KINDS, materials=f"**提出者看到的资料**\n{materials}", hay=hay)
+        rules=RULES, kinds=KINDS, materials=f"**提出者看到的资料**\n{materials}", hay=hay,
+        shared=tuple(shared))
     loop = RL.run(proposer, judge, stage, max_rounds=max_rounds, judge2=judge2,
                   ledger=ledger, as_of=as_of)
     m, res = loop.view, loop.review

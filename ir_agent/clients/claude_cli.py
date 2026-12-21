@@ -54,6 +54,10 @@ class SessionGone(ClaudeCliError):
     """材料会话开不成或找不到了 —— 只有这一类可以退回整份发送（`shared`）；额度用尽、登录过期不是。"""
 
 
+class NoAnswer(ClaudeCliError):
+    """返回空正文，或不是 JSON。开材料会话时遇到它就改为整份发送，不让整个阶段停下。"""
+
+
 @dataclass(frozen=True)
 class Base:
     """只放材料的会话。`cost` 是开它花的钱：从它分叉的调用，CLI 报的花费是**累计值**，要减掉这一份。"""
@@ -126,10 +130,12 @@ def parse_result(raw: str) -> tuple[str, float]:
     except json.JSONDecodeError as e:
         if "No conversation found" in raw:
             raise SessionGone(raw.strip()[:200]) from e
-        raise ClaudeCliError(f"claude 未返回 JSON，原始输出：{raw[:300]}") from e
+        raise NoAnswer(f"claude 未返回 JSON，原始输出：{raw[:300]}") from e
 
     text = str(d.get("result") or "")
     if d.get("is_error"):
+        if "No conversation found" in text:
+            raise SessionGone(text[:200])
         if "authenticate" in text.lower() or "oauth" in text.lower():
             raise NotAuthenticated(
                 f"Claude Code 登录已过期：{text}\n"
@@ -140,7 +146,7 @@ def parse_result(raw: str) -> tuple[str, float]:
         raise ClaudeCliError(f"claude 返回错误：{text[:300]}")
 
     if not text.strip():
-        raise ClaudeCliError("claude 返回空结果。")
+        raise NoAnswer("claude 返回空结果。")
     return text, float(d.get("total_cost_usd") or 0.0)
 
 
@@ -155,7 +161,9 @@ def _session_id(raw: str) -> str:
 def _own_cost(cost: float, base: Base | None) -> float:
     """分叉的调用减去母会话那一份（CLI 报的是累计值，2026-12-21 实测）。报得比母会话还少，说明 CLI
     改成只报本次了，照原值记。"""
-    return cost - base.cost if base is not None and cost >= base.cost else cost
+    if base is None or cost < base.cost - 1e-6:      # 1e-6：浮点误差不能让母会话再记一遍
+        return cost
+    return max(0.0, cost - base.cost)
 
 
 _USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
@@ -274,7 +282,7 @@ def make_client(
         from ir_agent import cost_log
         u = parse_usage(raw) if raw else {}
         # 分叉的提示词常以材料占位开头：角色名取第一行不是占位的
-        lines = [x for x in prompt.split("\n") if x.strip() and not x.startswith("（材料 ")] if mode == "fork" else []
+        lines = [x for x in prompt.split("\n") if x.strip() and not x.startswith("（材料")] if mode == "fork" else []
         extra = {} if mode == "full" else {
             "base": base.sid if base else _session_id(raw), "cost_raw": u.get("cost_usd", 0.0)}
         cost_log.append(Path(log), {
@@ -333,7 +341,10 @@ def make_client(
 
     if share:                                  # 材料会话（`shared`）：只给不联网、没关缓存的客户端
         def open_base(text: str) -> Base:
-            _, raw, cost = go(text, [], run_cached, "open")
+            try:
+                _, raw, cost = go(text, [], run_cached, "open")
+            except NoAnswer as e:
+                raise SessionGone(f"开材料会话失败：{e}") from e
             if not (sid := _session_id(raw)):
                 raise SessionGone("CLI 没有返回会话编号")
             return Base(sid, cost)

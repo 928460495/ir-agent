@@ -378,7 +378,7 @@ def analyse(client, corpus, ledger: FactLedger, period: str, as_of: date,
     prompt = PROMPT.format(evidence=evidence, basis_rules=Q.writer_rules(annual_tag),
                            review_note=Q.REVIEW_NOTE)
     view, res, rounds, disputes = Q.run(
-        client, judge, name="产业链", prompt=prompt, materials=evidence,
+        client, judge, name="产业链", prompt=prompt, materials=evidence, shared=(evidence,),
         read=lambda raw: parse(raw, corpus),
         facts=lambda v: facts(v, ledger, body, as_of, corpus, period),
         checklist=checklist, kinds=KINDS, rules=RULES, catalog=catalog,

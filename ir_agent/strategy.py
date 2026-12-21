@@ -220,6 +220,9 @@ def material_events(corpus, limit: int | None = EVENT_MAX) -> list:
     return out if limit is None else out[:limit]
 
 
+EVENT_BODIES = "\n公告正文：\n"      # 这一行之前是要求与格式，之后是各篇原文
+
+
 def events_block(corpus) -> str:
     """提示词里的「重大公告」一段：要求、清单与各篇正文。没有公告给空串。"""
     docs = material_events(corpus)
@@ -232,7 +235,7 @@ def events_block(corpus) -> str:
     lines += [f"- {d.title}" for d in docs]
     if more > 0:
         lines.append(f"（另有更早的 {more} 条未列，不要求回应）")
-    lines.append("\n公告正文：")
+    lines.append(EVENT_BODIES.rstrip("\n"))
     for d in docs:
         body = d.text.strip()
         lines.append(f"  ——《{d.title}》\n  " + body[:EVENT_CHARS].replace("\n", "\n  ")
@@ -569,6 +572,8 @@ def assess(client, ledger: FactLedger, period: str, as_of: date,
     materials = evidence + ("\n\n" + block if block else "")      # 审核者看得到同一批公告正文
     view, res, rounds, disputes = Q.run(
         client, judge, name="战略分析", prompt=prompt, materials=materials,
+        # 公告只共享正文；「每一条都要有一行」与格式留在提示词里
+        shared=(evidence, block.partition(EVENT_BODIES)[2]),
         read=lambda raw: parse(raw, corpus),
         facts=lambda v: facts(v, ledger, annual, as_of, corpus),
         checklist=checklist, kinds=KINDS, rules=RULES, catalog=catalog,

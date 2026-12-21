@@ -2301,13 +2301,15 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
     # 按申万行业附交易所行业披露指引段，审核清单随之加 [覆盖·披露]（spec 2026-12-05 6.2）
     from ir_agent import disclosure_guides
     guides = disclosure_guides.render_block(industry, code)
+    digest = _facts_digest(r)
+    corpus_note = _with_dispute_note((md or {}).get("外部资料", ""))
+    qualitative = "\n\n".join(f"【{k}】\n{v}" for k, v in (md or {}).items()
+                              if k in ("宏观定性", "战略", "产业链") and v)
     prompt = methodology.build_prompt(
         industry, code,
-        facts=_facts_digest(r),
-        corpus_note=_with_dispute_note((md or {}).get("外部资料", "")),
-        qualitative="\n\n".join(
-            f"【{k}】\n{v}" for k, v in (md or {}).items()
-            if k in ("宏观定性", "战略", "产业链") and v),
+        facts=digest,
+        corpus_note=corpus_note,
+        qualitative=qualitative,
         stance_note=stance_note,
         available_keys=_ledger_keys(r),
         year_frame=year_frame,
@@ -2326,7 +2328,7 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         # 者相同的资料」就是提出者的提示词本身。
         m, review, rounds, disputes = MR.propose_and_review(
             client, judge, industry=industry, code=code, prompt=prompt,
-            materials=prompt, themes=themes, ledger=getattr(r, "ledger", None),
+            materials=prompt, shared=(digest, corpus_note, qualitative, stance_note), themes=themes, ledger=getattr(r, "ledger", None),
             as_of=getattr(r, "as_of", None), sections=getattr(r, "sections", None),
             corpus=getattr(r, "corpus", None), disclosure=bool(guides))
     except MR.ReviewStop as e:
