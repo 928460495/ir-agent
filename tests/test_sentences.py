@@ -285,7 +285,7 @@ def test_有序列表序号与条目同句():
     from ir_agent import sentences as S
     t = "风险如下。\n\n1. **营收增速（方向下调）。** 竞争加剧。\n12. 毛利率回落。\n- 3. 费用率上行。\n"
     texts = [s.text for s in S.split(t)]
-    assert texts[1] == "1. **营收增速（方向下调）。"
+    assert texts[1] == "1. **营收增速（方向下调）。**"
     assert "12. 毛利率回落。" in texts and "- 3. 费用率上行。" in texts
     assert "".join(s.text + s.sep for s in S.split(t)) == t
 
@@ -435,3 +435,66 @@ def test_守卫数竖线不算引号里的_F():
 
 def test_落单引号不吞竖线_G():
     assert _LP.row_head("假设: 「营收 | 第1年 | 1 | 2 | 3 | 依据「年报」") == "假设"
+
+
+# ── 标题行与粗体收尾（2026-12-21 NVDA-1221：重复的「## 风险提示。」审核者亲改也改不掉 ——
+#    标题被当成普通句，每次改写都补上「。」；「**综合区间。**」在「。」处切开，改写后粗体残缺）──
+def _hp(text, raw, named):
+    ps, bad = S.parse_patches(raw)
+    assert not bad
+    return S.apply(text, ps, named=set(named), allow_append=False)
+
+
+def test_改标题不补句号():
+    r = _hp("甲。\n\n## 风险提示。\n\n乙。", "改 S2: ## 风险提示", {2})
+    assert r.text == "甲。\n\n## 风险提示\n\n乙。" and not r.rejected
+
+
+def test_标题里的句号不断句():
+    assert [s.text for s in S.split("## 一。二\n甲。")] == ["## 一。二", "甲。"]
+
+
+@pytest.mark.parametrize("new", ["这个区间不是目标价。", "### 风险提示", "#风险提示"])
+def test_标题只能改成同级标题(new):
+    r = _hp("甲。\n## 风险提示\n乙。", f"改 S2: {new}", {2})
+    assert r.text == "甲。\n## 风险提示\n乙。"
+    assert "标题" in r.rejected[0] and "删 S2" in r.rejected[0]
+
+
+def test_标题可以删_可以增():
+    assert _hp("甲。\n## 旧\n乙。", "删 S2", {2}).text == "甲。\n乙。"
+    assert "## 新\n乙。" in _hp("甲。\n乙。", "增 S1后: ## 新", {1}).text
+
+
+def test_粗体收尾归上一句():
+    t = "**综合区间。** 下端取甲。上端取乙。"
+    assert [s.text for s in S.split(t)] == ["**综合区间。**", "下端取甲。", "上端取乙。"]
+    assert [s.text for s in S.split("**对账。**\n甲。")] == ["**对账。**", "甲。"]
+    assert [s.text for s in S.split("甲。**重点**在乙。")] == ["甲。", "**重点**在乙。"]   # 后一个粗体的开头不吞
+
+
+def test_改粗体小标题与其后的句子_粗体完整():
+    t = "**综合区间。** 下端取甲。"
+    assert _hp(t, "改 S2: 下端取乙。", {2}).text == "**综合区间。** 下端取乙。"
+    assert _hp(t, "改 S1: **估值区间。**", {1}).text == "**估值区间。** 下端取甲。"
+    assert _hp("甲。", "改 S1: **重点**", {1}).text == "**重点**。"
+
+
+@pytest.mark.parametrize("t", ["## 一\n\n甲。**乙。** 丙\n| a | b。 |\n## 二。\n", "**「甲。」** 乙。", "# 一\n## 二\n**三。**",
+                               "##\n甲", "#标签 甲。乙", "**未闭合。 甲。", "  ## 缩进\n甲。"])
+def test_含标题粗体的全文往返不变(t):
+    assert "".join(s.text + s.sep for s in S.split(t)) == t
+    assert S.apply(t, [], named=set(), allow_append=False).text == t
+
+
+def test_带待裁决标记的标题改写后标记仍在():
+    r = _hp("甲。\n## 风险提示。【待人工裁决：争议记录_研报正文.md#第1条】\n乙。", "改 S2: ## 风险提示", {2})
+    assert "## 风险提示【待人工裁决：争议记录_研报正文.md#第1条】" in r.text
+
+
+def test_回放审核者亲改_只剩一个标题():
+    t = "这是区间。\n\n## 风险提示。\n\n## 风险提示。\n\n以下风险。"
+    r = _hp(t, "改 S2: ## 风险提示\n删 S3\n增 S1后: 这个区间不是目标价。", {1, 2, 3})
+    assert not r.rejected
+    assert [x for x in r.text.splitlines() if "风险提示" in x] == ["## 风险提示"]
+    assert "这个区间不是目标价。" in r.text

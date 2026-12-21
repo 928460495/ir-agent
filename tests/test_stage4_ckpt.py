@@ -195,3 +195,13 @@ def test_检查点写盘失败不崩(monkeypatch, tmp_path):
     monkeypatch.setattr(CK, "save", boom)
     res, notes = _run(tmp_path)
     assert res[0] == "修订稿。" and any("写盘失败" in n for n in notes)
+
+
+def test_断句版本变了不复用(monkeypatch, tmp_path):
+    """辩论检查点里存着句号；断句规则一变，旧句号会指到别的句子上。"""
+    from ir_agent import sentences
+    calls = _Calls(); _wire(monkeypatch, calls)
+    _run(tmp_path)
+    monkeypatch.setattr(sentences, "SPLIT_VERSION", sentences.SPLIT_VERSION + 1)
+    _run(tmp_path)
+    assert calls.write == 2

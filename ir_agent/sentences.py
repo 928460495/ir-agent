@@ -38,10 +38,20 @@ def _prev_word(buf: str) -> str:
     return m.group(1).lstrip("([{\"'“「") if m else ""
 
 
+# 断句规则的版本：改了 `split` 的断法就加一。存着句号的检查点（stage4_ckpt）把它算进指纹 ——
+# 否则旧句号会指到别的句子上。2 = 2026-12-21 标题行整行一句、粗体收尾归上一句。
+SPLIT_VERSION = 2
+
+_HEADING = re.compile(r"\s{0,3}(#{1,6})(?:\s|$)")
+
+
 def _row_kind(line: str) -> str:
-    """一行的类型：「格式」（行首「关键词：」且含 `|`，判定在 lineparse）、「表格」（行首 `|`），否则空串。
-    这两类行整行是一句（审查 2026-12-14 3.6 甲方案）：行内的「。」不断句 —— 此前格式行在理由栏的
+    """一行的类型：「格式」（行首「关键词：」且含 `|`，判定在 lineparse）、「表格」（行首 `|`）、「标题」
+    （Markdown `#`，2026-12-21：此前标题按普通句补「。」，「## 风险提示。」审核者亲改也改不掉），否则空串。
+    这几类行整行是一句（审查 2026-12-14 3.6 甲方案）：行内的「。」不断句 —— 此前格式行在理由栏的
     句号处被切开，依据与占位符落到下一句，核对拿到半行（ce29af5 IndexError、推迟项 M3）。"""
+    if _HEADING.match(line):
+        return "标题"
     if lineparse.row_head(line):
         return "格式"
     return "表格" if line.lstrip().startswith("|") else ""
@@ -119,6 +129,8 @@ def split(text: str) -> list[Sent]:
                         j += 1
                     elif (mk := _MARK.match(text, j)):
                         j = mk.end()      # 待人工裁决标记留在它所标注的句子上
+                    elif text.startswith("**", j) and text.count("**", start, j) % 2:
+                        j += 2            # 粗体小标题「**综合区间。**」的收尾归本句（2026-12-21）
                     else:
                         break
                 start = emit(j)
@@ -204,7 +216,7 @@ class Applied:
 def _has_end(t: str) -> bool:
     """文本（忽略末尾收口引号括号）是否以句末标点结尾。"""
     t = _MARK.sub("", t).rstrip()
-    while t and t[-1] in "」”)）":
+    while t and t[-1] in "」”)）*":
         t = t[:-1]
     return bool(t) and t[-1] in "。！？.!?"
 
@@ -239,6 +251,11 @@ def _row_guard(k: int, old: str, new: str, at_line_start: bool = True) -> str:
         if _row_kind(new.lstrip("\n")) == "表格" and new.count("|") >= old.count("|"):
             return ""
         return f"S{k} 是表格行，要整行重写，竖线分栏都保留{other}"
+    if at_line_start and (h := _HEADING.match(old.lstrip("\n"))):
+        g = _HEADING.match(new.lstrip("\n"))
+        if g and g.group(1) == h.group(1) and "\n" not in new.strip():
+            return ""
+        return f"S{k} 是标题行，只能改成同级标题（{h.group(1)} 开头）{other}"
     head = _row_head(old)
     if head is None:
         return ""

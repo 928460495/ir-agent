@@ -4270,7 +4270,8 @@ def _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes, 
     js = Path(out) / ASSUMPTIONS_JSON
     assumptions = js.read_text(encoding="utf-8") if js.exists() else ""
     # 指纹含撰写者看到的事实目录（账本数值）：重抓快照、修了解析代码，账本值变了就不复用旧稿（终审）
-    fp = CK.fingerprint(code, as_of, assumptions, brief or "", valuation, context, dmat, catalog,
+    from ir_agent import sentences
+    fp = CK.fingerprint(f"split{sentences.SPLIT_VERSION}", code, as_of, assumptions, brief or "", valuation, context, dmat, catalog,
                         model or "")
     steps, status = CK.load(Path(out), fp)
     notes = ck_notes if ck_notes is not None else []
