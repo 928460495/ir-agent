@@ -1,0 +1,126 @@
+"""按角色选模型（2026-12-21）：联网采集 / 判断项 / 其余。默认都是 sonnet —— 开关先落地，
+试跑达标再改默认表。换了模型的检查点不得复用。"""
+from __future__ import annotations
+
+import sys
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from ir_agent import cost_log, full, models  # noqa: E402
+
+BASE = ["NVDA", "--year", "2026"]
+
+
+def test_默认表三个角色都是sonnet():
+    assert models.DEFAULTS == {"collect": "sonnet", "judgment": "sonnet", "default": "sonnet"}
+    assert {models.resolve(None, r) for r in models.DEFAULTS} == {"sonnet"}
+
+
+def test_优先级_角色覆盖大于总覆盖大于默认():
+    c = models.parse("opus", ["collect=haiku"])
+    assert models.resolve(c, "collect") == "haiku"
+    assert models.resolve(c, "judgment") == models.resolve(c, "default") == "opus"
+    c = models.parse(None, ["judgment=opus"])
+    assert models.resolve(c, "judgment") == "opus" and models.resolve(c, "collect") == "sonnet"
+    assert models.resolve("claude-x", "collect") == "claude-x"          # 直接调函数、传字符串的旧用法
+    assert models.parse(None, []) is None and models.parse("opus", None) == "opus"
+
+
+@pytest.mark.parametrize("bad", ["collect", "collect=", "=haiku", "审核=haiku"])
+def test_写错当场报错(bad):
+    with pytest.raises(ValueError, match="collect"):
+        models.parse(None, [bad])
+
+
+def test_未知角色不静默落到默认():
+    with pytest.raises(KeyError):
+        models.resolve(None, "colect")
+
+
+def test_命令行_写错在取数之前报错_需配合运行阶段():
+    from ir_agent import __main__ as M
+    a = M.build_parser().parse_args([*BASE, "--analyse", "out/x", "--model-for", "collect=haiku", "--model-for", "judgment=opus"])
+    assert M._check_args(a) == "" and a.model_for == ["collect=haiku", "judgment=opus"]
+    a = M.build_parser().parse_args([*BASE, "--analyse", "out/x", "--model-for", "collet=haiku"])
+    assert "--model-for" in M._check_args(a)
+    a = M.build_parser().parse_args([*BASE, "--write", "--model-for", "collect=haiku"])
+    assert "--model-for" in M._check_args(a)
+
+
+def test_client_for按角色解析模型(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(full, "make_client", lambda **kw: seen.append(kw["model"]) or (lambda p: ""))
+    c = models.parse(None, ["collect=haiku"])
+    full._client_for(tmp_path, "x", role="collect", model=c)
+    full._client_for(tmp_path, "x", model=c)
+    assert seen == ["haiku", "sonnet"]
+
+
+def test_各阶段客户端的角色():
+    """按语法树查每个 `_client_for` 调用自己的 role：采集归 collect，判断项归 judgment，预研是分析、归默认。"""
+    import ast
+    import inspect
+    got = {}
+    for n in ast.walk(ast.parse(inspect.getsource(full))):
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_client_for":
+            kw = {k.arg: k.value for k in n.keywords}
+            role = kw["role"].value if "role" in kw else "default"
+            got[n.args[1].value] = (role, "tools" in kw)
+    assert got == {"analyse": ("default", False), "analyse-web": ("collect", True), "brief": ("default", False),
+                   "brief-method": ("default", True), "brief-web": ("collect", True),
+                   "assume": ("judgment", False), "value": ("default", False)}
+
+
+def test_阶段二_预研用默认模型_因子采集用采集模型_花费都计入(tmp_path, monkeypatch):
+    import test_full_context as T
+    seq = T._offline(monkeypatch, full)
+    got = T._stub_brief(monkeypatch, full, seq)
+    made = {}
+
+    def mk(**kw):
+        c = lambda p: ""                                    # noqa: E731
+        c.model, c.tools, c.total_cost_usd = kw["model"], kw.get("tools") or [], 1.0
+        made[kw["stage"]] = c
+        return c
+    monkeypatch.setattr(full, "make_client", mk)
+    o = full.run_brief("600183", T._PhaseR(), date(2026, 10, 12), tmp_path, "xhl",
+                       model=models.parse(None, ["collect=haiku"]))
+    assert got["预研.client"].model == "sonnet" and got["预研.client"].tools
+    assert got["因子采集.client"].model == "haiku"
+    assert set(made) == {"brief", "brief-method", "brief-web"} and o.cost_usd == 3
+
+
+def test_换模型后两个检查点都不复用(monkeypatch, tmp_path):
+    import test_stage4_ckpt as K
+    calls = K._Calls(); K._wire(monkeypatch, calls)
+    r = SimpleNamespace(ledger=K.FactLedger(), period="2026FY", as_of=K.AS_OF)
+
+    def go(model):
+        return full._write_full_report("NVDA", r, "简报", model, SimpleNamespace(summary=lambda: "DCF"), out=tmp_path)
+    go(None); go("sonnet")
+    assert calls.write == 1                                 # 默认就是 sonnet：同一个模型
+    go(models.parse(None, ["collect=haiku"]))
+    assert calls.write == 1                                 # 与撰写无关的角色换了不影响
+    go("opus")
+    assert calls.write == 2
+
+
+def test_因子检查点的上下文用采集角色的模型():
+    import inspect
+    src = inspect.getsource(full.run_brief)
+    assert 'model=models.resolve(model, "collect")' in src and 'model or ""' not in inspect.getsource(full)
+
+
+def test_用量按模型分列(tmp_path):
+    log = tmp_path / "cost_log.jsonl"
+    for m, c in (("sonnet", 1.0), ("haiku", 0.1), ("haiku", 0.2)):
+        cost_log.append(log, {"ts": "2026-12-21T10:00:00", "stage": "brief", "model": m, "head": "甲",
+                              "output_tokens": 1, "cost_usd": c, "ok": True})
+    line = cost_log.stage_line(log)
+    assert "模型：sonnet 1 次 $1.00、haiku 2 次 $0.30" in line
+    assert "模型：sonnet 1 次 $1.00、haiku 2 次 $0.30" in cost_log.summarize(log)

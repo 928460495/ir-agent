@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from ir_agent.analyst import AnalystRefused, FactCatalog, write_body
 from ir_agent.audit import audit
 from ir_agent.clients.claude_cli import ClaudeCliError, make_client
-from ir_agent import cost_log
+from ir_agent import cost_log, models
 from ir_agent.dashboard import build_dashboard
 from ir_agent.debate import Challenge, DebateRefused, run_debate
 from ir_agent.drivers import DecompositionInvalid
@@ -1635,11 +1635,11 @@ def _analyse_facts(code: str, r, as_of: date, snapshot_dir):
 
 
 
-def _client_for(out, stage: str, **kw):
-    """本流水线建模型客户端的唯一入口：带上用量日志（`out/cost_log.jsonl`）与阶段名（2026-12-20）。
-    `out` 为 None（测试、无产物目录）时不记。"""
+def _client_for(out, stage: str, *, role: str = "default", model=None, **kw):
+    """本流水线建模型客户端的唯一入口：带上用量日志（`out/cost_log.jsonl`）与阶段名（2026-12-20），
+    并按角色定模型（`models.resolve`，2026-12-21）。`out` 为 None（测试、无产物目录）时不记。"""
     log = Path(out) / cost_log.FILE if out is not None else None
-    return make_client(log=log, stage=stage, **kw)
+    return make_client(log=log, stage=stage, model=models.resolve(model, role), **kw)
 
 
 def _analyse_qualitative(code: str, r, as_of: date, model,
@@ -3020,7 +3020,7 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
     # 直接失败更容易被忽略。`industry` 走确定性查表（`_industry_path`）：
     # 预研已挪到辩论① 之后，旧写法 `meth.industry` 在这里会恒为空。
     # 开放网络采集挪到各定性模块开工前（spec 2026-11-21-staged-collection）：这里只建联网客户端
-    research_client = _client_for(out, "analyse-web", model=model, tools=["WebSearch", "WebFetch"])
+    research_client = _client_for(out, "analyse-web", role="collect", model=model, tools=["WebSearch", "WebFetch"])
     # 公告入库**不需要 client**：挑选是确定性的标题分类（`announce.
     # is_substantive`），因子定向挪到消费端由 `gaps._match_announce` 做。
     skipped += _load_announce(code, r, as_of, out, md)
@@ -3403,7 +3403,9 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     # 跑到语料库之外、核验不过。见
     # `test_第一阶段之二的预研与因子采集用的是开了联网工具的client`。
     client = _client_for(out, "brief", model=model)
-    research_client = _client_for(out, "brief-web", model=model, tools=["WebSearch", "WebFetch"])
+    research_client = _client_for(out, "brief-web", role="collect", model=model, tools=["WebSearch", "WebFetch"])
+    # 预研也联网，但它是分析（这家公司该怎么分解），不跟采集一起换便宜模型
+    method_client = _client_for(out, "brief-method", model=model, tools=["WebSearch", "WebFetch"])
 
     md, pr = _restore_state(out)
     _analyse_facts(code, r, as_of, snapshot_dir)      # 重建派生事实，不调模型
@@ -3416,8 +3418,8 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     ctx = _with_dispute_note("\n\n".join(f"【{k}】\n{v}" for k, v in md.items() if v))
 
     def _cost() -> Decimal:
-        return Decimal(str(client.total_cost_usd
-                           + research_client.total_cost_usd))
+        return Decimal(str(client.total_cost_usd + research_client.total_cost_usd
+                           + method_client.total_cost_usd))
 
     # ── 多空辩论①：定方向 ───────────────────────────────────────
     sa = _stance_round(client, out, STANCE_A, "A", list(STANCE_THEMES), ctx,
@@ -3438,7 +3440,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     year_cal = _year_cal(code, r, as_of)
     frame = _year_frame(code, r, as_of, cal=year_cal)
     try:
-        meth, merr = _research_methodology(code, r, out, research_client,
+        meth, merr = _research_methodology(code, r, out, method_client,
                                            judge=client, md=md,
                                            stance_note=sa.summary(), year_frame=frame)
     except MethodologyStop as e:
@@ -3462,7 +3464,8 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         pending = _pending_factors(out, meth)
         # 因子联网检查点（2026-12-20）：输入没变的因子复用上次的联网结果
         wc = WebCache(out, context=dict(as_of=as_of, base_end=_base_end(r, as_of), industry=meth.industry,
-                                        us=False, model=model or "", pending=pending),
+                                        us=False, model=models.resolve(model, "collect"),
+                                        pending=pending),
                       refresh=refresh_factors)
         factor_data = _collect_factors(r, as_of, research_client, md,
                                        meth.model, meth.industry,
@@ -3582,7 +3585,7 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
     # **单独一个客户端，开超时重试、给更长的超时。** 这一步是全链路输出最长
     # 的一次调用，瓶颈在输出而不在提示词长度。实测（生益科技 2026-10-06）：
     # 它 900s 超时，整轮 $11.09 作废。
-    assume_client = _client_for(out, "assume", model=model, timeout=ASSUME_TIMEOUT,
+    assume_client = _client_for(out, "assume", role="judgment", model=model, timeout=ASSUME_TIMEOUT,
                                 retry_timeout=True)
 
     # **只读 drivers.md，不联网重新预研。** `_research_methodology` 在文件
@@ -4272,7 +4275,7 @@ def _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes, 
     # 指纹含撰写者看到的事实目录（账本数值）：重抓快照、修了解析代码，账本值变了就不复用旧稿（终审）
     from ir_agent import sentences
     fp = CK.fingerprint(f"split{sentences.SPLIT_VERSION}", code, as_of, assumptions, brief or "", valuation, context, dmat, catalog,
-                        model or "")
+                        models.resolve(model, "default"))
     steps, status = CK.load(Path(out), fp)
     notes = ck_notes if ck_notes is not None else []
     where = Path(out) / CK.CKPT

@@ -30,6 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--debate", action="store_true",
                    help="正文写完后进行多空辩论（需配合 --write）")
     p.add_argument("--model", default=None, help="指定模型，如 claude-opus-5")
+    p.add_argument("--model-for", metavar="角色=模型", action="append", default=None,
+                   help="只给某个角色换模型，可重复：collect（联网采集）、judgment（阶段③ 判断项）、default（其余）；"
+                        "优先于 --model")
     p.add_argument("--html", metavar="PATH", default=None,
                    help="生成可交互 HTML 看板")
     p.add_argument("--xlsx", metavar="PATH", default=None,
@@ -92,11 +95,24 @@ def _check_args(a) -> str:
     if a.assume and a.accept_manual:
         return ("--accept-manual 只对 --brief 有意义 —— 两轮多空辩论都在那一次"
                 "调用里，--assume 没有可读回的 stance_*.json。")
+    if a.model_for:
+        from ir_agent import models
+        if not (a.analyse or a.brief or a.assume or a.value):
+            return "--model-for 只对 --analyse / --brief / --assume / --value 有意义。"
+        try:
+            models.parse(a.model, a.model_for)
+        except ValueError as e:
+            return f"--model-for：{e}"
     if a.refresh_factors and not a.brief:
         return "--refresh-factors 只对 --brief 有意义。"
     if a.refresh_stance and not a.brief:
         return "--refresh-stance 只对 --brief 有意义。"
     return ""
+
+
+def _models(a):
+    from ir_agent import models
+    return models.parse(a.model, a.model_for)
 
 
 def _with_tokens(run, out_dir):
@@ -162,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.analyse:
         from ir_agent.full import report, run_analyse
         print(r.summary())
-        report(_with_tokens(lambda: run_analyse(a.code, r, as_of, a.analyse, model=a.model,
+        report(_with_tokens(lambda: run_analyse(a.code, r, as_of, a.analyse, model=_models(a),
                                                 snapshot_dir=a.snapshots), a.analyse),
                out_dir=a.analyse, year=a.year)
         return 0
@@ -174,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         from ir_agent.full import report, run_brief
         print(r.summary())
         report(_with_tokens(lambda: run_brief(a.code, r, as_of, a.brief, a.verified_by,
-                                              model=a.model, snapshot_dir=a.snapshots,
+                                              model=_models(a), snapshot_dir=a.snapshots,
                                               accept_manual=a.accept_manual,
                                               refresh_stance=a.refresh_stance,
                                               refresh_factors=a.refresh_factors), a.brief),
@@ -185,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         from ir_agent.full import report, run_assume
         print(r.summary())
         report(_with_tokens(lambda: run_assume(a.code, r, as_of, a.assume, a.reviewed_by,
-                                               model=a.model, snapshot_dir=a.snapshots), a.assume),
+                                               model=_models(a), snapshot_dir=a.snapshots), a.assume),
                out_dir=a.assume, year=a.year)
         return 0
 
@@ -193,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         from ir_agent.full import report, run_valuation
         print(r.summary())
         report(_with_tokens(lambda: run_valuation(a.code, r, as_of, a.value, a.approved_by,
-                                                  model=a.model, snapshot_dir=a.snapshots), a.value),
+                                                  model=_models(a), snapshot_dir=a.snapshots), a.value),
                out_dir=a.value, year=a.year)
         return 0
 

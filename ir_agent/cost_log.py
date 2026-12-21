@@ -59,19 +59,28 @@ def _line(t: dict) -> str:
             f"缓存读 {t['cache_read_input_tokens']}、输出 {t['output_tokens']}；缓存命中 {_hit(t)}")
 
 
+def _models(rows: list[dict]) -> str:
+    """按模型分列次数与花费（2026-12-21 起不同角色可用不同模型）。"""
+    by: dict = defaultdict(list)
+    for r in rows:
+        by[r.get("model") or "（未记）"].append(r)
+    return "模型：" + "、".join(f"{m} {len(rs)} 次 ${_sum(rs)['cost_usd']:.2f}" for m, rs in by.items())
+
+
 def stage_line(path: Path, stage: str | None = None, since: str = "") -> str:
     """token 分项一行；没有记录给空串。`stage` 给了只算该阶段；`since`（ISO 时间）只算这之后的记录 ——
     同一目录反复重跑时日志一直追加，产物清单只该报本次运行。"""
     rows = [r for r in _rows(path) if (stage is None or r.get("stage") == stage)
             and str(r.get("ts") or "") >= since]
-    return f"token：{_line(_sum(rows))}" if rows else ""
+    return f"token：{_line(_sum(rows))}；{_models(rows)}" if rows else ""
 
 
 def summarize(path: Path) -> str:
     rows = _rows(path)
     if not rows:
         return f"{path}：没有用量记录"
-    out = [f"# 用量汇总：{path}", "", f"合计 {len(rows)} 次，${_sum(rows)['cost_usd']:.2f}；{_line(_sum(rows))}", ""]
+    out = [f"# 用量汇总：{path}", "", f"合计 {len(rows)} 次，${_sum(rows)['cost_usd']:.2f}；{_line(_sum(rows))}",
+           _models(rows), ""]
     by_stage: dict = defaultdict(list)
     for r in rows:
         by_stage[r.get("stage") or "（未标）"].append(r)
