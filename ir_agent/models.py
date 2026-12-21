@@ -14,6 +14,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+# 材料复用缓存（`shared`，2026-12-21）默认开不开；对照试跑达标后再改成 True
+SHARE_DEFAULT = False
+
 DEFAULTS = {"collect": "sonnet", "judgment": "sonnet", "default": "sonnet"}
 
 
@@ -22,19 +25,26 @@ class Plan:
     """命令行给了 `--model-for` 时的选择；没给时沿用旧的 `str | None`。"""
     all_: str | None = None
     overrides: dict = field(default_factory=dict)
+    share: bool | None = None            # --share-materials；随模型选择一起传，免得各阶段函数再加一个参数
 
 
-def parse(model: str | None, items: list[str] | None):
+def parse(model: str | None, items: list[str] | None, share: bool | None = None):
     """`--model` 与若干 `--model-for 角色=模型` → 交给各阶段的 `model` 实参。写错抛 ValueError。"""
     if not items:
-        return model
+        return model if share is None else Plan(model, {}, share)
     out: dict[str, str] = {}
     for x in items:
         role, eq, name = (s.strip() for s in x.partition("="))
         if not eq or not name or role not in DEFAULTS:
             raise ValueError(f"「{x}」读不懂：要写成 角色=模型，角色只能是 {'、'.join(DEFAULTS)}（如 collect=haiku）")
         out[role] = name
-    return Plan(model, out)
+    return Plan(model, out, share)
+
+
+def shares(choice) -> bool:
+    """本次是否复用材料缓存：命令行说了算，没说按默认。"""
+    s = choice.share if isinstance(choice, Plan) else None
+    return SHARE_DEFAULT if s is None else s
 
 
 def resolve(choice, role: str) -> str:

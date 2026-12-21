@@ -33,6 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model-for", metavar="角色=模型", action="append", default=None,
                    help="只给某个角色换模型，可重复：collect（联网采集）、judgment（阶段③ 判断项）、default（其余）；"
                         "优先于 --model")
+    p.add_argument("--share-materials", action=argparse.BooleanOptionalAction, default=None,
+                   help="同组各角色的材料放进一个会话、按缓存价读回（内容不变，只是材料移到前面）")
     p.add_argument("--html", metavar="PATH", default=None,
                    help="生成可交互 HTML 看板")
     p.add_argument("--xlsx", metavar="PATH", default=None,
@@ -95,6 +97,8 @@ def _check_args(a) -> str:
     if a.assume and a.accept_manual:
         return ("--accept-manual 只对 --brief 有意义 —— 两轮多空辩论都在那一次"
                 "调用里，--assume 没有可读回的 stance_*.json。")
+    if a.share_materials is not None and not (a.analyse or a.brief or a.assume or a.value):
+        return "--share-materials 只对 --analyse / --brief / --assume / --value 有意义。"
     if a.model_for:
         from ir_agent import models
         if not (a.analyse or a.brief or a.assume or a.value):
@@ -112,7 +116,7 @@ def _check_args(a) -> str:
 
 def _models(a):
     from ir_agent import models
-    return models.parse(a.model, a.model_for)
+    return models.parse(a.model, a.model_for, a.share_materials)
 
 
 def _with_tokens(run, out_dir):

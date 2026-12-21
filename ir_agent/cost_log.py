@@ -72,7 +72,9 @@ def stage_line(path: Path, stage: str | None = None, since: str = "") -> str:
     同一目录反复重跑时日志一直追加，产物清单只该报本次运行。"""
     rows = [r for r in _rows(path) if (stage is None or r.get("stage") == stage)
             and str(r.get("ts") or "") >= since]
-    return f"token：{_line(_sum(rows))}；{_models(rows)}" if rows else ""
+    n = {m: sum(r.get("mode") == m for r in rows) for m in ("open", "fork")}
+    share = f"；材料会话 {n['open']} 个、分叉 {n['fork']} 次" if n["open"] or n["fork"] else ""
+    return f"token：{_line(_sum(rows))}；{_models(rows)}{share}" if rows else ""
 
 
 def summarize(path: Path) -> str:

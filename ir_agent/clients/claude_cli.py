@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -47,6 +48,17 @@ class ClaudeCliError(Exception):
 
 class NotAuthenticated(ClaudeCliError):
     """登录已过期 —— 解法明确，单列一类便于调用方给出准确提示。"""
+
+
+class SessionGone(ClaudeCliError):
+    """材料会话开不成或找不到了 —— 只有这一类可以退回整份发送（`shared`）；额度用尽、登录过期不是。"""
+
+
+@dataclass(frozen=True)
+class Base:
+    """只放材料的会话。`cost` 是开它花的钱：从它分叉的调用，CLI 报的花费是**累计值**，要减掉这一份。"""
+    sid: str
+    cost: float
 
 
 class ClaudeCliTimeout(ClaudeCliError):
@@ -112,6 +124,8 @@ def parse_result(raw: str) -> tuple[str, float]:
     try:
         d = json.loads(raw)
     except json.JSONDecodeError as e:
+        if "No conversation found" in raw:
+            raise SessionGone(raw.strip()[:200]) from e
         raise ClaudeCliError(f"claude 未返回 JSON，原始输出：{raw[:300]}") from e
 
     text = str(d.get("result") or "")
@@ -128,6 +142,20 @@ def parse_result(raw: str) -> tuple[str, float]:
     if not text.strip():
         raise ClaudeCliError("claude 返回空结果。")
     return text, float(d.get("total_cost_usd") or 0.0)
+
+
+def _session_id(raw: str) -> str:
+    try:
+        d = json.loads(raw)
+    except (TypeError, ValueError):
+        return ""
+    return str(d.get("session_id") or "") if isinstance(d, dict) else ""
+
+
+def _own_cost(cost: float, base: Base | None) -> float:
+    """分叉的调用减去母会话那一份（CLI 报的是累计值，2026-12-21 实测）。报得比母会话还少，说明 CLI
+    改成只报本次了，照原值记。"""
+    return cost - base.cost if base is not None and cost >= base.cost else cost
 
 
 _USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
@@ -162,8 +190,14 @@ _CACHE_FAMILY = ("DISABLE_PROMPT_CACHING", "FORCE_PROMPT_CACHING", "ENABLE_PROMP
                  "CLAUDE_CODE_PROMPT_CACHE_TTL")
 
 
+def _caching_off(env) -> bool:
+    """用户自己关了提示词缓存 —— 材料会话读不回来，开了只会多花钱。"""
+    return any(k.startswith("DISABLE_PROMPT_CACHING") and str(v).lower() not in ("", "0", "false")
+               for k, v in env.items())
+
+
 def _cache_env(web: bool | None, env: dict) -> dict:
-    """子进程要加的缓存变量。用户自己设了任一同族变量就一个都不加 —— 以用户的为准。"""
+    """子进程要加的缓存变量。`web`：这次调用用得上缓存（联网多轮、材料会话）→ 5 分钟档；否则关掉。用户自己设了任一同族变量就一个都不加 —— 以用户的为准。"""
     if web is None or any(k.startswith(_CACHE_FAMILY) for k in env):
         return {}
     return {"FORCE_PROMPT_CACHING_5M": "1"} if web else {"DISABLE_PROMPT_CACHING": "1"}
@@ -194,6 +228,7 @@ def make_client(
     retry_timeout: bool = False,
     log: Path | None = None,
     stage: str = "",
+    share: bool = False,
 ):
     """返回一个 `str -> str` 的 client，可直接交给 analyst.write_body。
 
@@ -224,36 +259,45 @@ def make_client(
     if tools:
         cmd += ["--allowedTools", names]
 
-    def record(prompt: str, raw: str, t0: float, err: Exception | None) -> None:
+    share = share and not tools and not _caching_off(os.environ)
+    run_cached = runner or functools.partial(_subprocess_runner, web=True)
+
+    def record(prompt: str, raw: str, t0: float, err: Exception | None, mode: str, base: Base | None) -> None:
         if log is None:
             return
         try:
-            _record(prompt, raw, t0, err)
+            _record(prompt, raw, t0, err, mode, base)
         except Exception as e:                      # noqa: BLE001 —— 记账失败不能打崩已付费的调用（终审 M1）
             print(f"用量记录失败（{e.__class__.__name__}: {str(e)[:80]}）", file=sys.stderr)
 
-    def _record(prompt: str, raw: str, t0: float, err: Exception | None) -> None:
+    def _record(prompt: str, raw: str, t0: float, err: Exception | None, mode: str, base: Base | None) -> None:
         from ir_agent import cost_log
         u = parse_usage(raw) if raw else {}
+        # 分叉的提示词常以材料占位开头：角色名取第一行不是占位的
+        lines = [x for x in prompt.split("\n") if x.strip() and not x.startswith("（材料 ")] if mode == "fork" else []
+        extra = {} if mode == "full" else {
+            "base": base.sid if base else _session_id(raw), "cost_raw": u.get("cost_usd", 0.0)}
         cost_log.append(Path(log), {
             "ts": datetime.now().isoformat(timespec="seconds"), "stage": stage,
             "model": model or DEFAULT_MODEL, "tools": names or "none",
-            "prompt_chars": len(prompt), "head": prompt.split("\n", 1)[0][:60],
+            "prompt_chars": len(prompt), "head": (lines[0] if lines else prompt.split("\n", 1)[0])[:60],
             "seconds": round(time.monotonic() - t0, 1),
-            **{k: u.get(k, 0) for k in (*_USAGE, "cache_write_5m", "cache_write_1h")}, "cost_usd": u.get("cost_usd", 0.0),
+            **{k: u.get(k, 0) for k in (*_USAGE, "cache_write_5m", "cache_write_1h")}, "cost_usd": _own_cost(u.get("cost_usd", 0.0), base),
+            "mode": mode, **extra,
             "ok": err is None, "error": err.__class__.__name__ if err else ""})
 
-    def client(prompt: str) -> str:
+    def go(prompt: str, args: list[str], call: Runner, mode: str, base: Base | None = None) -> tuple[str, str, float]:
+        """一次调用（含重试），返回 (正文, CLI 原始输出, 本次花费)。"""
         for attempt in range(retries + 1):
             t0, raw = time.monotonic(), ""
             try:
                 try:
-                    raw = run(list(cmd), prompt, timeout)
+                    raw = call(cmd + args, prompt, timeout)
                     text, cost = parse_result(raw)
                 except ClaudeCliError as e:
-                    record(prompt, raw, t0, e)    # 失败的那次也记（此前总花费里漏算它）
+                    record(prompt, raw, t0, e, mode, base)    # 失败的那次也记（此前总花费里漏算它）
                     raise
-                record(prompt, raw, t0, None)
+                record(prompt, raw, t0, None, mode, base)
             except ClaudeCliTimeout as e:
                 # 默认不重试: 45 分钟静默等待是真代价。输出受限的调用
                 # （判断项）显式开启，理由见 ClaudeCliTimeout 的 docstring。
@@ -278,11 +322,26 @@ def make_client(
                       file=sys.stderr)
                 sleeper(wait)
                 continue
+            cost = _own_cost(cost, base)
             client.total_cost_usd += cost
             client.calls += 1
-            return text
+            return text, raw, cost
         raise AssertionError("不可达：用尽重试的那次已经 raise 了")
 
+    def client(prompt: str) -> str:
+        return go(prompt, [], run, "full")[0]
+
+    if share:                                  # 材料会话（`shared`）：只给不联网、没关缓存的客户端
+        def open_base(text: str) -> Base:
+            _, raw, cost = go(text, [], run_cached, "open")
+            if not (sid := _session_id(raw)):
+                raise SessionGone("CLI 没有返回会话编号")
+            return Base(sid, cost)
+
+        def fork(prompt: str, base: Base) -> str:
+            return go(prompt, ["--resume", base.sid, "--fork-session"], run_cached, "fork", base)[0]
+        client.open_base, client.fork, client.bases = open_base, fork, {}
+    client.share = share
     client.total_cost_usd = 0.0
     client.calls = 0
     # 这一轮因传输故障重连了几次。**目前只有上面那行 stderr 和测试在读

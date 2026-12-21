@@ -1639,6 +1639,8 @@ def _client_for(out, stage: str, *, role: str = "default", model=None, **kw):
     """本流水线建模型客户端的唯一入口：带上用量日志（`out/cost_log.jsonl`）与阶段名（2026-12-20），
     并按角色定模型（`models.resolve`，2026-12-21）。`out` 为 None（测试、无产物目录）时不记。"""
     log = Path(out) / cost_log.FILE if out is not None else None
+    if models.shares(model):
+        kw["share"] = True
     return make_client(log=log, stage=stage, model=models.resolve(model, role), **kw)
 
 
