@@ -34,7 +34,7 @@ def fact_label(key: str) -> str:
         return ""
     if (lab := _base(key)):
         return lab
-    for suf, name in ((".percentile", " 同业分位"), (".peer_median", " 同业中位数"), (".yoy", "同比"), ("_ttm", "（TTM）")):
+    for suf, name in ((".percentile", " 同业分位"), (".peer_median", " 同业中位数（不含本司）"), (".yoy", "同比"), ("_ttm", "（TTM）")):
         if key.endswith(suf) and (lab := _base(key[:-len(suf)])):
             return lab + name
     return ""

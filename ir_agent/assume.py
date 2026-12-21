@@ -1371,9 +1371,23 @@ def synthesize_raw(a: AssumptionSet, case: Case, base_margin: Decimal,
     return p.growth, p.margin
 
 
+_NOTE_PART = re.compile(r"((?:理由|依据)\s*[:：])")
+
+
 def _note(raw: str) -> str:
-    """第 6 字段里的散文部分 —— 去掉引文与占位符后剩下的理由。"""
-    t = _REF.sub("", raw)
+    """第 6 字段里的散文部分 —— 去掉引文与占位符后剩下的理由。
+
+    写了「依据：」时只去掉依据部分的占位符（它们已读进 `bases`）；理由正文里的留着 —— 此前一并删掉，
+    读者看到「份额变化为 、营收增速高于行业」（NVDA-1221）。没写「依据」的旧格式照旧全去。"""
+    if re.search(r"依据\s*[:：]", raw):
+        parts, keep = [], True
+        for x in _NOTE_PART.split(raw):
+            if _NOTE_PART.fullmatch(x):
+                keep = x.startswith("理由")
+            parts.append(x if keep else _REF.sub("", x))
+        t = "".join(parts)
+    else:
+        t = _REF.sub("", raw)
     t = _QUOTE.sub("", t)
     return re.sub(r"\s+", " ", t).strip(" ，,。;；|")
 

@@ -156,7 +156,10 @@ class CompsTable:
         return percentile_of(tv, self._values(metric))
 
     def median(self, metric: str) -> Decimal | None:
-        v = sorted(self._values(metric))
+        """同业中位数，**不含本司**（2026-12-21 NVDA-1221：本司排在正中间时，应付、应收、现金转换周期
+        三项都成了「与同业中位持平」—— 拿自己跟自己比，还被当作议价均衡的依据）。同业都没有该指标时 None。
+        分位照旧含本司：它说的就是本司在样本里的位置，等于其余公司里有多少低于它。"""
+        v = sorted(r.metrics[metric] for r in self.rows if r.code != self.target and metric in r.metrics)
         if not v:
             return None
         mid = len(v) // 2
@@ -204,7 +207,7 @@ class CompsTable:
                 continue
             pos = f"{pct:.0f} 分位" if pct is not None else "样本不足"
             lines.append(f"    {label(k):12} 本司 {render(k, tv):>11}"
-                         f"  中位数 {render(k, med):>11}  {pos:>7}"
+                         f"  中位数（不含本司） {render(k, med):>11}  {pos:>7}"
                          f"  覆盖 {self.coverage(k)}/{len(self.rows)}")
         return lines
 
@@ -252,7 +255,7 @@ class CompsTable:
             mine = own(k)
             if mine:
                 bits.append(f"本司 {mine}")
-            for suffix, name in ((".peer_median", "同业中位数"),
+            for suffix, name in ((".peer_median", "同业中位数（不含本司）"),
                                  (".percentile", "分位")):
                 ref = f"[[{k}{suffix}@{p}]]"
                 if (self.median(k) is not None if suffix == ".peer_median"

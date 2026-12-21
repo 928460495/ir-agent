@@ -85,7 +85,7 @@ class TestBuildComps:
 
     def test_median_is_reported_for_each_metric(self):
         t = build_comps("600519", self.ROWS, period="2025FY", as_of=date(2026, 6, 1))
-        assert t.median("pb") == D("4.10")
+        assert t.median("pb") == D("3.215")          # 不含本司：2.33 与 4.10 的中位（2026-12-21）
 
     def test_metric_missing_from_some_peers_uses_only_those_that_have_it(self):
         rows = self.ROWS + [row("000596", "古井贡酒", pb=D("3.00"))]
@@ -233,7 +233,7 @@ class TestCompsFactsEnterTheLedger:
         led = FactLedger()
         comps_facts(self._table(), led)
         assert led.get("pb.peer_median", "2025FY",
-                       as_of=date(2026, 6, 1)).value == D("4.10")
+                       as_of=date(2026, 6, 1)).value == D("3.215")
 
     def test_peer_count_is_recorded_so_the_reader_knows_the_base(self):
         """「100 分位」在 3 家里和在 30 家里说服力完全不同。"""
@@ -377,3 +377,47 @@ def test_标签与量纲统一取自登记表():
     assert render("receivable_days", D("36.5")) == "36.5 天"
     assert render("roe", D("0.18")) == "18.00%"
     assert render("current_ratio", D("1.5")) == "1.50x"
+
+
+# ── 同业中位数不含本司（2026-12-21 NVDA-1221：应付、应收、现金转换周期三项都「与同业持平」，
+#    其实是本司正好排在中间、拿自己跟自己比）──
+def _days(*vals):
+    rows = [row("ME", "本司", payable_days=vals[0])]
+    rows += [row(f"P{i}", f"同业{i}", payable_days=v) for i, v in enumerate(vals[1:])]
+    return build_comps("ME", rows, period="2025FY", as_of=date(2026, 6, 1))
+
+
+def test_本司居中时中位数不是本司自己():
+    t = _days("57", "10", "20", "30", "80", "90", "99")
+    assert t.median("payable_days") == D("55")            # 其余 6 家
+    assert t.percentile("payable_days") == D("50")        # 分位不变：六家里三家更低
+
+
+def test_只有本司时不给中位数_各处不崩():
+    from ir_agent.comps import comps_facts
+    from ir_agent.ledger import FactLedger
+    # 同业在样本里，但都没有这个指标
+    t = build_comps("ME", [row("ME", "本司", payable_days="57"), row("P", "同业", pb="2"), row("Q", "同业二", pb="3")],
+                    period="2025FY", as_of=date(2026, 6, 1))
+    assert t.median("payable_days") is None
+    assert "中位数" not in t.for_prompt() and "57" in t.summary()
+    led = FactLedger()
+    assert not [f for f in comps_facts(t, led) if f.key.endswith("peer_median")]
+
+
+def test_中位数的名称写明不含本司():
+    from ir_agent.labels import fact_label
+    t = _days("57", "10", "20")
+    assert "同业中位数（不含本司）" in t.for_prompt() and "中位数（不含本司）" in t.summary()
+    for k in ("payable_days", "pb", "gross_margin"):
+        assert fact_label(f"{k}.peer_median").endswith("同业中位数（不含本司）")
+
+
+def test_EV_EBITDA名称带年报口径():
+    """2026-11-15 定同业表用年报 EBITDA；只在表下加注，撰写者看到的名字没有口径，写成了「滚动盈利」。"""
+    from ir_agent.labels import fact_label
+    for k in ("ev_ebitda", "ev_ebitda.percentile", "ev_ebitda.peer_median"):
+        assert "EV/EBITDA（年报 EBITDA）" in fact_label(k)
+    t = build_comps("A", [row("A", "甲", ev_ebitda=25), row("B", "乙", ev_ebitda=30), row("C", "丙", ev_ebitda=9)],
+                    period="2025FY", as_of=date(2026, 6, 1))
+    assert "EV/EBITDA（年报 EBITDA）" in t.for_prompt()

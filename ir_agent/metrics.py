@@ -170,7 +170,9 @@ REGISTRY: tuple[MetricSpec, ...] = (
                 "total_profit", "total_equity", "cash_and_equivalents"),
                NONFINANCIAL,
                "金融企业的「投入资本」与经营资产不可分离，ROIC 无意义"),
-    MetricSpec("ev_ebitda", "EV/EBITDA", Category.MARKET,
+    # 名字带口径（2026-12-21）：同业表定为年报 EBITDA（用户 2026-11-15），旁边的 PE 是 TTM ——
+    # 只在表下加注时，撰写者把它也写成了「滚动盈利」
+    MetricSpec("ev_ebitda", "EV/EBITDA（年报 EBITDA）", Category.MARKET,
                ("market_cap", "operating_profit", "interest_expense_fe",
                 "depreciation_amortization", "total_equity",
                 "equity_attr_parent", "cash_and_equivalents"),

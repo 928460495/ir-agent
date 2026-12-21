@@ -574,3 +574,19 @@ def test_指标紧贴数字与真零值照报(text):
 def test_基线语境的零照旧豁免(text):
     from ir_agent.citation import audit_bare_numbers
     assert audit_bare_numbers(text) == []
+
+
+# ── 待核清单噪音（2026-12-21 NVDA-1221 门②）：名次、行业代码、与 0 比较不是数据 ──
+@pytest.mark.parametrize("text", ["本司在样本行业中排名第 1。", "行业排名 1 名。", "SIC 3674 样本口径。", "NAICS 334413 行业。",
+                                  "批准上限远高于 0。", "增速接近 0。", "不会低于 0。"])
+def test_名次行业代码与零比较不算裸数字(text):
+    from ir_agent.citation import audit_bare_numbers
+    assert audit_bare_numbers(text) == [], text
+
+
+@pytest.mark.parametrize("text, hit", [("净利率处同业 100 分位。", "100"), ("排名第 1 的公司份额 30%。", "30"),
+                                       ("增速高于 0.5。", "0.5"), ("增速低于 0%。", "0"), ("排名靠前，营收 12 亿。", "12"),
+                                       ("SIC 分类下共 188 家。", "188"), ("高于 3 倍。", "3"), ("ROE15%。", "15")])
+def test_真数据照报_噪音豁免不放宽(text, hit):
+    from ir_agent.citation import audit_bare_numbers
+    assert any(hit in x for x in audit_bare_numbers(text)), text

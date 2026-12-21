@@ -17,7 +17,7 @@ def test_来源中文名最长前缀(sid, name):
 def test_事实中文名():
     assert fact_label("industry.cr5") == "行业 CR5"
     assert fact_label("payable_days.percentile").endswith("同业分位")
-    assert fact_label("payable_days.peer_median").endswith("同业中位数")
+    assert fact_label("payable_days.peer_median").endswith("同业中位数（不含本司）")
     assert fact_label("no.such.key") == "" and fact_label("") == ""
 
 

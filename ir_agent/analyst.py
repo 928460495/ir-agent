@@ -97,7 +97,7 @@ LABELS = {
         ("pb", "PB"), ("pe_ttm", "PE(TTM)"), ("roe", "ROE"),
         ("net_margin", "净利率"), ("gross_margin", "毛利率"),
         ("asset_turnover", "总资产周转率"), ("equity_multiplier", "权益乘数"))},
-    **{f"{m}.peer_median": f"{lab} 同业中位数" for m, lab in (
+    **{f"{m}.peer_median": f"{lab} 同业中位数（不含本司）" for m, lab in (
         ("pb", "PB"), ("pe_ttm", "PE(TTM)"), ("roe", "ROE"),
         ("net_margin", "净利率"), ("gross_margin", "毛利率"),
         ("asset_turnover", "总资产周转率"), ("equity_multiplier", "权益乘数"))},

@@ -2704,3 +2704,24 @@ def test_三档取值栏带标签也读得出_理由栏保留标签():
 def test_填写者提示词说明三档栏不加标签():
     txt = assume.build_prompt({"g_stats": (), "gm_stats": ()}, ["2026E"], "")
     assert "三档取值栏只写数值，不加 `⟨⟩`" in txt
+
+
+# ── 理由正文里的占位符不删（2026-12-21 NVDA-1221：读者看到「份额变化为 、营收增速高于行业」）──
+def test_理由保留占位符_依据部分照旧取走():
+    from ir_agent.assume import _note
+    n = _note("理由：样本口径份额变化为 [[company.share_delta@2026FY]]、营收增速高于行业。依据：[[revenue@2026FY]]")
+    assert "份额变化为 [[company.share_delta@2026FY]]、营收增速" in n and "revenue@2026FY" not in n
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("需求回升 [[revenue@2026FY]]", "需求回升"),                    # 没写「依据」的旧格式照旧
+    ("[[revenue@2026FY]]", ""),
+    ("依据：[[a@2026FY]]；理由：受 [[b@2026FY]] 拖累", None),        # 依据写在前面：理由里的仍留
+])
+def test_理由占位符_旧格式与倒序(raw, want):
+    from ir_agent.assume import _note
+    n = _note(raw)
+    if want is None:
+        assert "a@2026FY" not in n and "[[b@2026FY]]" in n
+    else:
+        assert n == want
