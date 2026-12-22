@@ -178,11 +178,14 @@ def consensus_prompt(c: R.Consensus | None) -> str:
     lines = [head,
              "  ⚠ 卖方预测仅作本报告结论的**对照**，"
              "不得作为本报告任何假设的依据。"]
+    if c.backup:                                # 第二来源始终用自己的键，见 `cn_consensus`
+        return "\n".join(lines + [f"  FY{y}　EPS {c.stat} [[consensus_check.eps@{y}FY]]（[[consensus_check.brokers@{y}FY]]）"
+                                  for y in sorted(c.eps)])
     for y in sorted(c.eps):
         lines.append(
             f"  FY{y}　EPS {c.stat} [[consensus.eps@{y}FY]]"
-            f"（覆盖 [[consensus.brokers@{y}FY]]"
-            + (f"，区间 [[consensus.eps_low@{y}FY]]~[[consensus.eps_high@{y}FY]]）" if c.eps[y].low is not None else "）"))
+            f"（覆盖 [[consensus.brokers@{y}FY]]，区间 "
+            f"[[consensus.eps_low@{y}FY]]~[[consensus.eps_high@{y}FY]]）")
     for y in sorted(c.drift):
         lines.append(f"  FY{y}　较早前的一致预期已修正 "
                      f"[[consensus.eps_revision@{y}FY]]"

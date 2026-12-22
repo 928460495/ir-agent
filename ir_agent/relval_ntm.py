@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from ir_agent.ledger import FactLedger, LookAheadError
 
 CN_FYE = "1231"
+BACKUP = "备用来源"                # 本司预期取自第二来源的标记（`relval.summary` 据此提醒）
 
 
 # 财年日期（与 us-ir-agent 的 `sources.us_periods` 同一算法，本仓只用到 12-31 财年末）
@@ -47,17 +48,23 @@ def ntm_eps(cons, fye_mmdd: str, as_of: date, source: str = "FMP") -> tuple[Deci
 
 
 def ntm_from_ledger(led: FactLedger, fye_mmdd: str, as_of: date) -> tuple[Decimal, str] | None:
-    """本司 NTM：取账本里已落的一致预期 `consensus.eps@<年>FY`（A 股研报中位数，研报缺位时是第二来源均值）。"""
+    """本司 NTM：账本里的研报中位数 `consensus.eps@<年>FY`；研报缺位时退到第二来源均值，说明里写明与同业口径不同。"""
     fy0 = fiscal_year(as_of, fye_mmdd)
-    eps = {}
-    for y in (fy0, fy0 + 1):
+
+    def take(key: str) -> dict | None:
         try:
-            f = led.get("consensus.eps", f"{y}FY", as_of=as_of)
-            eps[y] = SimpleNamespace(median=f.value)
+            return {y: led.get(key, f"{y}FY", as_of=as_of) for y in (fy0, fy0 + 1)}
         except (KeyError, LookAheadError):
             return None
-    if f.source_id.startswith("cn_consensus"):          # 研报缺位、用第二来源顶上的（同业仍是研报中位数）
-        from ir_agent.labels import source_label
-        return ntm_eps(SimpleNamespace(eps=eps, stat="均值"), fye_mmdd, as_of,
-                       source=f"备用来源：{source_label(f.source_id)}，同业用的是研报中位数")
-    return ntm_eps(SimpleNamespace(eps=eps, stat="中位"), fye_mmdd, as_of, source="东财研报")
+
+    def ntm(facts: dict, stat: str, source: str):
+        cons = SimpleNamespace(eps={y: SimpleNamespace(median=f.value) for y, f in facts.items()}, stat=stat)
+        return ntm_eps(cons, fye_mmdd, as_of, source=source)
+    if (own := take("consensus.eps")) is not None:
+        return ntm(own, "中位", "东财研报")
+    if any(k == "consensus.eps" for k, _ in led._facts):      # noqa: SLF001 —— 研报有数、只缺一年：不混两种口径
+        return None
+    if (second := take("consensus_check.eps")) is None:
+        return None
+    from ir_agent.labels import source_label
+    return ntm(second, "均值", f"{BACKUP}：{source_label(second[fy0].source_id)}，同业用的是研报中位数")

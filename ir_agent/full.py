@@ -120,8 +120,8 @@ def _load_external(code: str, r, as_of: date) -> tuple[str, str, str]:
     r.corpus, r.consensus = cp, cs
     if cs is not None and cs.has_data():
         from ir_agent.sources.reports import consensus_facts
-        for f in consensus_facts(cs, source_id=cs.source_id or "eastmoney_report") + (
-                cn_consensus.check_facts(cs.check) if cs.check is not None else []):
+        second = cs if cs.backup else cs.check
+        for f in ([] if cs.backup else consensus_facts(cs)) + (cn_consensus.check_facts(second) if second else []):
             r.ledger.put(f)
     md = _external_md(cp, cs)
     # **缺什么都要说出来，一致预期也不例外。** 原来只为「一篇研报都没

@@ -67,6 +67,9 @@ class Hist:
         if self.np_change is not None:
             lines.append(f"  同一窗口首尾，滚动十二个月归母净利润变化 [[hist.np_ttm.change_5y{at}]]")
         lines += [f"  {n}" for n in self.notes]
+        if "pb" in self.stats:
+            lines.append("  这里的 PB 用最近一期已披露的归母净资产，前文同业表的 PB 用报告期净资产，两者不等是正常的；"
+                         "引用自身历史分位时只能配这里的当前值，不能配前文的 PB")
         if self.alerts:
             lines.append("  ⚠ 这组数据有对不上或不新鲜之处（见产物清单），引用时要说明")
         lines.append("  不得仅凭 PE 的历史分位下「便宜」或「贵」的结论：利润大增会压低 PE，要与 PB、PS 和净利润变化一起看")
@@ -104,11 +107,14 @@ def compute(days: list[Day], equity: list[Fact], as_of: date, ledger_pe: Fact | 
     h.neg_days = sum(1 for d in days if d.pe is not None and d.pe <= 0)
     series = {"pe_ttm": pe, "pb": pb_series(days, equity),
               "ps_ttm": [(d.day, d.ps) for d in days if d.ps is not None and d.ps > 0]}
+    told: list[str] = []                        # 已写明原因的倍数
     if h.neg_days and Decimal(h.neg_days) / (h.neg_days + len(pe)) > MAX_NEG:
         series["pe_ttm"] = []
         h.notes.append("PE 分位不给：亏损的日子超过两成，看 PB、PS")
+        told.append("pe_ttm")
     elif last.pe is not None and last.pe <= 0:
         h.notes.append("PE 分位不给：最近十二个月亏损，看 PB、PS")
+        told.append("pe_ttm")
     for k, s in series.items():
         if not s or s[-1][0] != last.day or s[-1][0] - s[0][0] < MIN_SPAN or len(s) < MIN_OBS:
             continue
@@ -117,7 +123,11 @@ def compute(days: list[Day], equity: list[Fact], as_of: date, ledger_pe: Fact | 
     if not h.stats:
         h.why = "可用的逐日估值不足三年，不给分位"
         return h
-    if missing := [NAMES[k] for k in ("pb", "ps_ttm") if k not in h.stats]:
+    known = max((f for f in equity if f.as_of <= last.day), key=lambda f: (sort_key(f.period), f.as_of), default=None)
+    if "pb" not in h.stats and known is not None and known.value <= 0:
+        h.notes.append("PB 分位不给：最近一期归母净资产为负")
+        told.append("pb")
+    if missing := [NAMES[k] for k in NAMES if k not in h.stats and k not in told]:
         h.notes.append(f"{'、'.join(missing)} 分位不给：可用数据不足三年，或最近一天没有可用的数")
     if days[0].day - start > STALE_QUOTE:
         h.notes.append("逐日数据不足五年（上市较晚或曾长期停牌），分位按现有的全部交易日算")

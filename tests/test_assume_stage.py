@@ -331,7 +331,7 @@ def test_有争议后重跑_干净通过或接口出错_不留旧争议记录与
     assert not rec.exists(), "干净通过后不得留旧争议记录"
 
 
-def _value_with_debate(tmp_path, monkeypatch, *, debate_md: str, dnote: str, extra=None, seen=None) -> str:
+def _value_with_debate(tmp_path, monkeypatch, *, debate_md: str, dnote: str, extra=None, seen=None, hist=None) -> str:
     """跑 run_valuation 到写 report.md 为止：撰写与辩论由 `_write_full_report` 桩给出。返回 report.md。"""
     import shutil
     from types import SimpleNamespace
@@ -358,7 +358,7 @@ def _value_with_debate(tmp_path, monkeypatch, *, debate_md: str, dnote: str, ext
     monkeypatch.setattr(dcf, "run", lambda *a, **k: res)
     monkeypatch.setattr(dcf, "to_facts", lambda *a, **k: [])
     monkeypatch.setattr(full, "_relative_valuation", lambda *a, **k: (None, []))
-    monkeypatch.setattr(full, "_history_valuation", lambda *a, **k: (None, []))
+    monkeypatch.setattr(full, "_history_valuation", lambda *a, **k: (hist, ["自身历史估值提醒：x"] if hist else []))
     monkeypatch.setattr(full, "audit", lambda body, *a, **k: SimpleNamespace(with_sources=lambda: body))
     monkeypatch.setattr(full, "_write_full_report",
                         lambda *a, **k: (seen.update(k) if seen is not None else None) or (
@@ -400,3 +400,11 @@ def test_停下时底稿原文与提示语写明是哪一稿_1213(tmp_path):
     msg = full._stop_for_assume_review(tmp_path, {}, e, code="600584")
     assert (tmp_path / full.FAILED_RAW).read_text(encoding="utf-8") == "合成稿原文"
     assert f"（{AR.DRAFT_MERGED}）为底稿改好" in msg
+
+
+def test_自身历史分位进了撰写材料与清单(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    seen = {}
+    _value_with_debate(tmp_path, monkeypatch, debate_md="", dnote="", seen=seen,
+                       hist=SimpleNamespace(prompt=lambda: "SENTINEL_HIST"))
+    assert "SENTINEL_HIST" in seen["relval_summary"] and "自身历史估值提醒：x" in seen["skipped"]

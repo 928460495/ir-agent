@@ -71,7 +71,7 @@ def test_研报降级写进产物清单(monkeypatch):
     from ir_agent import full
 
     class _Cs:
-        as_of, source_id = date(2026, 9, 14), ""
+        as_of, backup = date(2026, 9, 14), False
         def has_data(self):
             return True
 
@@ -111,7 +111,7 @@ def test_同进程第二次只报本次新增的降级(monkeypatch):
     from ir_agent import full
 
     class _Cs:
-        as_of, source_id = date(2026, 9, 14), ""
+        as_of, backup = date(2026, 9, 14), False
         def has_data(self):
             return True
 
@@ -138,7 +138,7 @@ def test_同一主机第二次降级也要报(monkeypatch):
     from ir_agent import full
 
     class _Cs:
-        as_of, source_id = date(2026, 9, 14), ""
+        as_of, backup = date(2026, 9, 14), False
         def has_data(self):
             return True
 

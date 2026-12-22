@@ -115,6 +115,22 @@ def test_与账本市盈率对不上要提醒():
     assert "净利润" in H.compute(_days(), _equity(), AS_OF, other, prof(np * D("1.03"))).alerts[0]
 
 
+def test_少给一个倍数都要说原因():
+    cut = date(2024, 11, 1)                                                    # 前面缺市盈率，盈利日跨度不足三年
+    ds = [V.Day(d.day, d.cap, d.pe if d.day > cut else None, d.ps) for d in _days()]
+    h = H.compute(ds, _equity(), AS_OF)
+    assert "pe_ttm" not in h.stats and any("PE(TTM)" in n and "不足三年" in n for n in h.notes)
+    h = H.compute(_days(), _equity() + [_eq("2026Q1-Q3", date(2026, 11, 20), -5)], AS_OF)
+    assert "pb" not in h.stats and any("净资产为负" in n for n in h.notes)
+    h = H.compute(_days(pe=lambda i, n: D(-5) if i == n - 1 else D(20)), _equity(), AS_OF)
+    assert sum("PE" in n for n in h.notes) == 1                                # 已有专门说明的不重复
+
+
+def test_写明市净率分母与前文不同():
+    h = H.compute(_days(), _equity(), AS_OF)
+    assert "最近一期已披露的归母净资产" in h.prompt() and "前文" in h.prompt() and "只能配这里的当前值" in h.prompt()
+
+
 def test_五年净利润变化由市值与市盈率反推():
     h = H.compute(_days(pe=lambda i, n: D(20) if i < n / 2 else D(5)), _equity(), AS_OF)
     assert h.np_change == 3                                                    # 50 → 200

@@ -137,7 +137,7 @@ def _comps(res: RelvalResult, w: _W) -> None:
     if ntm:
         rows.append(("eps", f"NTM EPS（{ps}/股）", t.eps_ntm, Decimal(1)))
     for key, label, val, sc in rows:
-        cells[key] = f"B{w.row(label, _amt(val, sc), fmt=NUM)}"
+        cells[key] = f"B{w.row(label, _amt(val, sc), *([t.ntm_basis] if key == 'eps' and t.ntm_basis else []), fmt=NUM)}"
     w.gap()
 
     w.row("倍数", "倍数 P25", "倍数 中位数", "倍数 P75", f"每股 P25（{ps}）", f"每股 中位数（{ps}）",
@@ -334,7 +334,8 @@ def _history(hist, w: _W) -> None:
         w.row("归母净利润变化", float(hist.np_change), "滚动十二个月，窗口首尾相比（市值 ÷ PE 反推）", fmt=PCT)
     w.row("口径", f"截至 {hist.day.isoformat()}，窗口内 {hist.obs_days} 个交易日"
                   + (f"，其中亏损 {hist.neg_days} 天已从 PE 剔除" if hist.neg_days else "")
-                  + "；PB 用当日已披露的最近一期归母净资产，日后重述过会有偏差")
+                  + "；PB 用当日已披露的最近一期归母净资产，日后重述过会有偏差；"
+                    "研报前文同业表的 PB 用报告期净资产，两者不等是正常的")
     for n in hist.notes + hist.alerts:
         w.row("说明", n)
     w.gap()

@@ -318,8 +318,8 @@ def annual_periods(ledger: FactLedger, as_of: date,
     """
     seen: set[str] = set()
     for key, per in ledger._facts:                       # noqa: SLF001
-        if not per.endswith("FY"):
-            continue
+        if not per.endswith("FY") or key.startswith(("consensus.", "consensus_check.")):
+            continue                                     # 年初时上一年已走完、年报没出，预测不能把它顶成「最近完整年度」
         try:
             if period_end_date(per) > as_of:
                 continue

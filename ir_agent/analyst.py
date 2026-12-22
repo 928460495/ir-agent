@@ -98,8 +98,8 @@ LABELS = {
        for s, cn in (("now", "当前值（历史分位口径）"), ("median_5y", "近五年自身中位数"), ("pctl_5y", "近五年自身历史分位"))},
     "hist.obs_days": "自身历史分位所用交易日数", "hist.pe_ttm.neg_days": "因亏损从 PE 历史分位剔除的交易日数",
     "hist.np_ttm.change_5y": "归母净利润（TTM）近五年变化（窗口首尾）",
-    "consensus_check.eps": "每股收益一致预期（第二来源均值，只作核对，不与主口径混算）",
-    "consensus_check.brokers": "一致预期第二来源的机构数（不与主口径相加）",
+    "consensus_check.eps": "每股收益一致预期（第二来源均值，与研报中位数口径不同，不混算）",
+    "consensus_check.brokers": "一致预期第二来源的机构数（不与研报家数相加）",
     **{f"{m}.percentile": f"{lab} 同业分位" for m, lab in (
         ("pb", "PB"), ("pe_ttm", "PE(TTM)"), ("roe", "ROE"),
         ("net_margin", "净利率"), ("gross_margin", "毛利率"),

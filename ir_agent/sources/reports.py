@@ -435,9 +435,8 @@ def consensus_facts(c: Consensus, source_id: str = "eastmoney_report", money_uni
         # 单位用渲染器认得的「元」「家」—— 原先写死 currency / count，研报里原样
         # 出现「2.87 currency」「9 count」（所有公司都中）
         put("consensus.eps", e.median, money_unit, p)
-        if e.low is not None and e.high is not None:
-            put("consensus.eps_low", e.low, money_unit, p)
-            put("consensus.eps_high", e.high, money_unit, p)
+        put("consensus.eps_low", e.low, money_unit, p)
+        put("consensus.eps_high", e.high, money_unit, p)
         put("consensus.brokers", e.n, "家", p)
     for y, (prev, now) in c.drift.items():
         if prev.median:

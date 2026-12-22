@@ -1,7 +1,7 @@
 """A 股一致预期第二来源：核对研报中位数，研报缺位时顶上（spec 2026-12-22-batch3 §4）。不联网。"""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal as D
 from types import SimpleNamespace
 
@@ -100,8 +100,12 @@ def test_旧时点不用_但能读回当时的快照(monkeypatch, tmp_path):
     st, old = SnapshotStore(tmp_path), TODAY - timedelta(days=4)
     seen = _net(monkeypatch, _em())
     assert CC.fetch("600183", old, st) is None and seen == []
-    st.save("cn_consensus_em", _em()["result"]["data"], "u", datetime.combine(old, datetime.min.time()), {"symbol": "600183"})
-    assert CC.fetch("600183", old, st).eps[2026].median == D("3.44") and seen == []
+    assert CC.fetch("600183", old, st, today=old).eps[2026].median == D("3.44") and seen == ["em"]
+    assert CC.fetch("600183", old, st).eps[2026].median == D("3.44") and seen == ["em"]      # 签名后隔几天再跑，读回
+    # 别的时点的存档不能顶替：之后跑过的会带进时点之后的预测
+    _net(monkeypatch, _em(rows=[(2026, "E", 3.90)]))
+    assert CC.fetch("600183", old + timedelta(1), st, today=old + timedelta(1)).eps[2026].median == D("3.9")
+    assert CC.fetch("600183", old, st).eps[2026].median == D("3.44")
     assert CC.fetch("600519", old, st) is None
 
 
@@ -141,10 +145,8 @@ def test_研报缺位时顶上并说明(main, words):
     assert all(w in notes[0] for w in words) and "没有券商" not in notes[0]
     md = C.consensus_md(c)
     assert "备用来源" in md and "None" not in md and "离散" not in md
-    facts = {f.key: f for f in R.consensus_facts(c, source_id=c.source_id)}
-    assert "consensus.eps_low" not in facts and facts["consensus.eps"].source_id.startswith("cn_consensus")
     led = FactLedger()
-    for f in facts.values():
+    for f in CC.check_facts(c):
         led.put(f)
     assert_prompt_safe(C.consensus_prompt(c), led)
 
@@ -174,7 +176,7 @@ def test_核对值入账_提示词只有占位符_清单收得到():
     r = SimpleNamespace(ledger=led2, quotes=None, period="2025FY", as_of=TODAY)
     assert "2026FY" in full._catalog_periods(r)
     from ir_agent.labels import fact_label, source_label
-    assert "核对" in fact_label("consensus_check.eps") and "盈利预测" in source_label("cn_consensus_em_2026")
+    assert "第二来源" in fact_label("consensus_check.eps") and "盈利预测" in source_label("cn_consensus_em_2026")
 
 
 def _load(monkeypatch, tmp_path, main, other):
@@ -191,23 +193,66 @@ def test_接进外部资料一步(monkeypatch, tmp_path):
     line = research._format_skipped(why)
     assert "超过 10%" in line and "未生成" not in line and "部分缺失" not in line and "⚠" in line
     r, (md, pr, why) = _load(monkeypatch, tmp_path, _main("error", None), _other())
-    assert r.ledger.get("consensus.eps", "2026FY", as_of=TODAY).value == D("3.44") and "备用来源" in why
-    assert "缺外部校验" not in why
+    assert r.ledger.get("consensus_check.eps", "2026FY", as_of=TODAY).value == D("3.44") and "备用来源" in why
+    assert "缺外部校验" not in why and "consensus.eps" not in {k for k, _ in r.ledger._facts}
 
 
-def test_顶替后的预期PE说明写明来源与统计量():
+@pytest.mark.parametrize("first,later", [((_main, ()), (_main, ("error", None))), ((_main, ("error", None)), (_main, ()))])
+def test_各阶段主备来源不同时_占位符的含义不变(monkeypatch, tmp_path, first, later):
+    """提示词文字是第一阶段写下的，数值由后面阶段重建的账本给。两种数共用一个键，「中位 3.31」会变成「中位 3.44」。"""
+    from ir_agent.citation import REF_RE
+    r1, (_, pr, _) = _load(monkeypatch, tmp_path, first[0](*first[1]), _other())
+    r2, _ = _load(monkeypatch, tmp_path, later[0](*later[1]), _other())
+    refs = {(m.group(2), m.group(3)) for m in REF_RE.finditer(pr)}
+    both = [(k, p) for k, p in refs if (k, p) in r2.ledger._facts]             # 缺了会被中性化标注，不会换数
+    assert ("consensus_check.eps", "2026FY") in both
+    for k, p in both:
+        assert r1.ledger.get(k, p, as_of=TODAY).value == r2.ledger.get(k, p, as_of=TODAY).value, k
+
+
+def _ntm_led(kind):
+    as_of, led = date(2026, 12, 22), FactLedger()
+    c = R.Consensus(as_of=as_of, window_days=0, source_id="cn_consensus_em_1",
+                    eps={y: R.Estimate(y, 18, D(y - 2022), D(1), D(9)) for y in (2026, 2027)})
+    for f in (CC.check_facts(c) if kind == "backup" else R.consensus_facts(c) + CC.check_facts(c)):
+        led.put(f)
+    return led, as_of
+
+
+def test_预期PE_研报缺位时用第二来源并写明():
     from ir_agent.relval_ntm import ntm_from_ledger
-    as_of = date(2026, 12, 22)
-
-    def note(src):
-        led = FactLedger()
-        c = R.Consensus(as_of=as_of, window_days=0, eps={y: R.Estimate(y, 18, D(y - 2022), None, None) for y in (2026, 2027)})
-        for f in R.consensus_facts(c, source_id=src):
-            led.put(f)
-        return ntm_from_ledger(led, "1231", as_of)[1]
-    n = note("cn_consensus_em_1")
+    n = ntm_from_ledger(_ntm_led("backup")[0], "1231", date(2026, 12, 22))[1]
     assert "（均值，备用来源：东方财富盈利预测汇总" in n and "同业用的是研报中位数" in n
-    assert "中位，东财研报" in note("eastmoney_report")
+    assert "中位，东财研报" in ntm_from_ledger(_ntm_led("main")[0], "1231", date(2026, 12, 22))[1]
+
+
+def test_预期PE的口径差别读者看得到(tmp_path):
+    from openpyxl import Workbook, load_workbook
+    from ir_agent.relval_ntm import ntm_from_ledger
+    from ir_agent.relval_sheet import SHEET, write_sheet
+    from tests.test_relval_sheet import DCF_BARE, _res
+    res = _res()
+    band = next(b for b in res.comps.values() if b is not None)
+    res.comps["pe_ntm"] = band
+    p = tmp_path / "w.xlsx"
+    for kind, seen in (("backup", True), ("main", False)):
+        res.target.eps_ntm, res.target.ntm_basis = ntm_from_ledger(_ntm_led(kind)[0], "1231", date(2026, 12, 22))
+        Workbook().save(p)
+        write_sheet(str(p), res, DCF_BARE)
+        row = next(r for r in load_workbook(p)[SHEET].iter_rows(values_only=True) if str(r[0]).startswith("NTM EPS"))
+        assert row[2] == res.target.ntm_basis
+        assert ("本司的预期每股收益取自备用来源" in res.summary()) is seen
+
+
+def test_年初时预期不会把没出年报的年度当成最近完整年度():
+    from ir_agent.ledger import Fact, Method
+    from ir_agent.operators.ratios import annual_periods
+    led, day = FactLedger(), date(2027, 2, 15)
+    led.put(Fact("revenue", D(1), "元", "2025FY", date(2026, 4, 20), "em", Method.REPORTED))
+    c = R.Consensus(as_of=day, window_days=0, eps={2026: R.Estimate(2026, 5, D(3), D(1), D(5))}, source_id="cn_consensus_em_1")
+    for f in R.consensus_facts(c) + CC.check_facts(c):
+        led.put(f)
+    assert annual_periods(led, day) == ["2025FY"]
 
 
 def test_字段类型变了算出错_不拖垮外部资料也不存档(monkeypatch, tmp_path):

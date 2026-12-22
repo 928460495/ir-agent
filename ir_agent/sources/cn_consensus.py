@@ -4,7 +4,10 @@
 2.97 元（6 家），东财的盈利预测汇总是 3.44 元（18 家）。两者统计口径不同，**只并列，不混算，家数不相加**（多半是同一批券商）。
 
 东财汇总为主，取数出错才改问同花顺；东财明说没有就是没有。两家都只有当前值、没有历史版本，所以分析时点距今超过三天
-不取 —— 那是后来才形成的预期。取到即存档，之后的阶段按抓取日读回；出错不存。
+不取 —— 那是后来才形成的预期。取到即按分析时点存档，之后的阶段读回同一份；出错不存。
+
+入账一律用自己的键 `consensus_check.*`，**顶替时也不改名**：研报列表每个阶段重取，可能这次有、下次没有；两种数共用
+`consensus.eps`，第一阶段写下的「中位 [[…]]」到第三阶段就会渲染成均值，标签却没变（审查 2026-12-22）。
 """
 from __future__ import annotations
 
@@ -97,21 +100,16 @@ def _estimates(source: str, rows: list[dict]) -> dict[int, Estimate]:
 
 
 def _archived(store, code: str, as_of: date) -> tuple[str, list[dict], str] | None:
-    """抓取日距分析时点三天内的存档，取最近一份。看抓取日而不是今天：签名后隔几天再跑，占位符仍要能解析。"""
-    best = None
+    """这个分析时点的存档。只认时点完全相同的：别的时点跑出来的可能更晚，会把之后才形成的预测带进来。"""
     for src in (_EM, _THS):
-        for p in Path(store.root).glob(f"{src}_*.json"):
+        for p in sorted(Path(store.root).glob(f"{src}_*.json"), reverse=True):
             try:
                 d = json.loads(p.read_text(encoding="utf-8"))
-                got = datetime.fromisoformat(d["fetched_at"])
-            except (ValueError, KeyError, OSError):
+            except (ValueError, OSError):
                 continue
-            if (d.get("params") or {}).get("symbol") != code or not isinstance(d.get("payload"), list) \
-                    or abs((got.date() - as_of).days) > MAX_LAG_DAYS:
-                continue
-            if best is None or got > best[0]:
-                best = (got, src, d["payload"], d.get("source_id", ""))
-    return best[1:] if best else None
+            if d.get("params") == {"symbol": code, "as_of": as_of.isoformat()} and isinstance(d.get("payload"), list):
+                return src, d["payload"], d["source_id"]
+    return None
 
 
 def fetch(code: str, as_of: date, store, today: date | None = None) -> Consensus | None:
@@ -132,7 +130,7 @@ def fetch(code: str, as_of: date, store, today: date | None = None) -> Consensus
                 whys.append(f"{_NAME[src]}字段格式变了，解析不了")
                 continue
             url = _EM_URL if src == _EM else f"https://{_THS_HOST}/new/{code}/worth.html"
-            hit = src, rows, store.save(src, rows, url, datetime.now(), {"symbol": code})
+            hit = src, rows, store.save(src, rows, url, datetime.now(), {"symbol": code, "as_of": as_of.isoformat()})
             break
         else:
             return Consensus(as_of=as_of, window_days=0, stat="均值", status="error", why="；".join(whys))
@@ -177,7 +175,7 @@ def settle(main: Consensus | None, other: Consensus | None) -> tuple[Consensus |
 
 
 def check_facts(other: Consensus) -> list:
-    """核对值入账，正文才能用占位符引用。键与主口径分开，免得被当成同一个数。"""
+    """第二来源入账，不论它是核对还是顶替：键与主口径分开，同一个占位符在各阶段永远是同一种数。"""
     from ir_agent.ledger import Fact, Method
 
     return [Fact(key=f"consensus_check.{k}", value=Decimal(v), unit=u, period=f"{y}FY", as_of=other.as_of,
