@@ -451,6 +451,7 @@ def riskfree_input(as_of: dt.date | None = None, given: dict | None = None) -> d
     return rate_item("无风险利率", RF_CONST, "", "写死的常量", "constant", "；".join(why))
 
 
+PE_SANE = (5.0, 100.0)                           # 上证综指滚动市盈率的合理范围，超出视为数据坏了
 ERP_CONST, ERP_MIN, ERP_MAX = .06, .04, .07      # 取不到时的固定值；隐含值的上下限（用户 2026-12-22 定）
 
 
@@ -466,7 +467,7 @@ def _index_pe(as_of: dt.date | None = None) -> tuple[float, str]:
     d, pe = pd.Timestamp(b["日期"].iloc[0]).date(), float(b["滚动市盈率"].iloc[0])
     if (end - d).days > RF_MAX_AGE:
         raise DataError(f"最新一条是 {d}，太旧")
-    if not pe > 0:
+    if not PE_SANE[0] <= pe <= PE_SANE[1]:                  # 数据坏了时上下限会把它悄悄压成 4% 或 7%，看不出来
         raise DataError(f"{d} 的市盈率是 {pe}，不能用")
     return pe, d.isoformat()
 

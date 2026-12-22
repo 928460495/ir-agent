@@ -192,3 +192,13 @@ def test_给撰写者的估值摘要不带告警数字():
     r = dcf.DcfResult.__new__(dcf.DcfResult)
     al = RI.alerts([CONST])
     assert dcf.prompt_warnings(al + ["终值占比偏高"], al) == ["终值占比偏高"]
+
+
+def test_回看时只有国别溢价表是最新版_地区收入已按时点取():
+    from ir_agent.dcf import _asof_note
+    n, = _asof_note(date(2026, 1, 5), {"asof": "2026-01-05", "rate_inputs": [it("股权风险溢价", 0.04, source="Damodaran")]})
+    assert "国别风险溢价表" in n and "分地域收入" not in n
+
+
+def test_没取到地区溢价时不断言公司有海外收入():
+    assert "若有海外收入" in RI.alerts([GEO])[0] and "若公司有海外收入" in RI.prompt_line([GEO])

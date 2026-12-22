@@ -20,7 +20,7 @@ def alerts(items: list[dict]) -> list[str]:
             out.append(f"折现率用了常量：{x['name']} {x['value']:.2%}（{x['why']}），不是分析时点的市场值，估值不能直接采用")
         elif x["status"] == "degraded":
             out.append(f"折现率退回默认口径：{x['name']}没取到（{x['why']}），按纯美国 ERP {x['value']:.2%} 计，"
-                       "海外收入的国别风险未计入")
+                       "若有海外收入，其国别风险未计入")
         if x.get("warn"):
             out.append(f"折现率口径提醒：{x['warn']}")
     return out
@@ -53,7 +53,7 @@ def prompt_line(items: list[dict]) -> str:
         out.append(f"**注意：折现率的{'、'.join(bad)}没有取到市场值，用的是固定常量。** "
                    "估值一节必须写明这一点，并说明估值结果待核对、不能直接采用。")
     if any(x["status"] == "degraded" for x in items or []):
-        out.append("**地区风险溢价没有取到，折现率按纯美国股权风险溢价计。** 估值一节须写明海外收入的国别风险未计入。")
+        out.append("**地区风险溢价没有取到，折现率按纯美国股权风险溢价计。** 若公司有海外收入，估值一节须写明其国别风险未计入。")
     return "\n".join(out)
 
 

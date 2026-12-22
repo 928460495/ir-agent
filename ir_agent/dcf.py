@@ -288,10 +288,10 @@ def _asof_note(as_of: date, meta: dict | None = None) -> list[str]:
     否则撰写者会把一句已不成立的话写进研报风险一节。"""
     today = date.today()
     if as_of >= today or (meta or {}).get("asof") == as_of.isoformat():
-        # 美股回看较早的时点：这两项来源不提供历史版本，取的仍是最新一期
+        # 美股回看较早的时点：国别溢价表不提供历史版本，取的仍是最新一期（地区收入已按申报日取）
         old = (today - as_of).days > 31 and any(x["name"].startswith("股权风险溢价") and "Damodaran" in x["source"]
                                                for x in (meta or {}).get("rate_inputs") or [])
-        return ["国别风险溢价表与公司的分地域收入取的是最新一期，不是分析时点当时的版本"] if old else []
+        return ["国别风险溢价表取的是最新一期，不是分析时点当时的版本"] if old else []
     gap = (today - as_of).days
     return [f"本模型取的是**今日（{today}）**的行情与最新报表，"
             f"而本报告的分析时点是 {as_of}（相差 {gap} 天）。"
