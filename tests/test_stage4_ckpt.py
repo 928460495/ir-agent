@@ -91,7 +91,7 @@ def test_首跑存三步_续跑全部复用并写回附带文件(monkeypatch, tm
     (tmp_path / "assumptions.json").write_text("{}", encoding="utf-8")
     res, notes = _run(tmp_path)
     assert res[0] == "修订稿。" and (calls.write, calls.debate, calls.revise) == (1, 1, 1)
-    assert not notes
+    assert notes == ["终审（研报正文）：已关闭"]        # 首跑没有检查点说明
     res, notes = _run(tmp_path)
     assert (calls.write, calls.debate, calls.revise) == (1, 1, 1)
     assert res[0] == "修订稿。" and res[3] and "辩论回写：已落实" in res[4]
@@ -229,3 +229,135 @@ def test_patch模型不进检查点指纹(monkeypatch, tmp_path):
     full._write_full_report("NVDA", r, "简报", models.parse(None, ["patch=haiku"]),
                             SimpleNamespace(summary=lambda: "DCF"), out=tmp_path)
     assert (calls.write, calls.debate, calls.revise) == (1, 1, 1)
+
+
+# ══ 2026-12-22：研报终审接入检查点 ══
+FATAL = "[问题 1] 致命　句：S1\n原文：修订稿。\n依据：略\n理由与建议：不对"
+
+
+class _Final:
+    """终审、改稿的调用次数；`reply` 为终审回答，`final_fail` / `fix_fail` 为前几次失败。"""
+
+    def __init__(self, monkeypatch, reply=FATAL):
+        from ir_agent import revision
+        from ir_agent.clients.claude_cli import ClaudeCliError
+        self.n = self.fix = self.final_fail = self.fix_fail = 0
+        self.reply, self.models = reply, []
+
+        def client(model):
+            def go(p):
+                self.n += 1; self.models.append(model)
+                if self.final_fail:
+                    self.final_fail -= 1
+                    raise ClaudeCliError("额度用尽")
+                return self.reply
+            go.total_cost_usd = 1.0
+            return go
+        monkeypatch.setattr(full, "make_client", lambda model=None, stage="", **_: (
+            client(model) if stage == "value-final" else SimpleNamespace(total_cost_usd=0.0)))
+
+        def fix(cat, body, ch, c, *, out=None, module="", **k):
+            self.fix += 1
+            assert module == "研报终审" and k["max_rounds"] == 1
+            if self.fix_fail:
+                self.fix_fail -= 1
+                raise ClaudeCliError("额度用尽")
+            return "终审改后稿。", [], [], []
+        monkeypatch.setattr(revision, "revise_in_loop", fix)
+
+
+def _runf(tmp_path, *items):
+    from ir_agent import models
+    r = SimpleNamespace(ledger=FactLedger(), period="2026FY", as_of=AS_OF)
+    notes: list[str] = []
+    res = full._write_full_report("NVDA", r, "简报", models.parse(None, list(items)),
+                                  SimpleNamespace(summary=lambda: "DCF"), out=tmp_path, ck_notes=notes)
+    return res, notes
+
+
+@pytest.fixture
+def fin(monkeypatch):
+    calls = _Calls(); _wire(monkeypatch, calls)
+    f = _Final(monkeypatch); f.calls = calls
+    return f
+
+
+@pytest.mark.real_finals
+def test_终审改稿后存档_续跑全部复用(fin, tmp_path):
+    res, notes = _runf(tmp_path)
+    assert res[0] == "终审改后稿。" and res[1] == 1.0 and (fin.n, fin.fix) == (1, 1) and fin.models == ["opus"]
+    assert any(n.startswith("终审（研报正文，opus）：致命 1 条") for n in notes)
+    rec = (tmp_path / "终审记录_研报正文.md").read_text(encoding="utf-8")
+    res, _ = _runf(tmp_path)
+    assert res[0] == "终审改后稿。" and (fin.n, fin.fix) == (1, 1)
+    assert (tmp_path / "终审记录_研报正文.md").read_text(encoding="utf-8") == rec
+    assert (fin.calls.write, fin.calls.debate, fin.calls.revise) == (1, 1, 1)
+
+
+@pytest.mark.real_finals
+def test_终审答完就存_改稿撞额度后续跑不重付(fin, tmp_path):
+    fin.fix_fail = 1
+    res, notes = _runf(tmp_path)
+    assert res[0] == "修订稿。" and "没有改稿" in (tmp_path / "终审记录_研报正文.md").read_text(encoding="utf-8")
+    assert any("改稿没完成" in n for n in notes)
+    res, _ = _runf(tmp_path)
+    assert res[0] == "终审改后稿。" and (fin.n, fin.fix) == (1, 2)
+
+
+@pytest.mark.real_finals
+def test_终审撞额度_照常产出_续跑补做(fin, tmp_path):
+    fin.final_fail = 1
+    res, notes = _runf(tmp_path)
+    assert res[0] == "修订稿。" and any(n.startswith("⚠ 终审（研报正文，opus）未完成") for n in notes)
+    res, _ = _runf(tmp_path)
+    assert res[0] == "终审改后稿。" and fin.n == 2 and fin.calls.write == 1
+
+
+@pytest.mark.real_finals
+def test_续跑时关掉或更换终审_不作废初稿(fin, tmp_path):
+    _runf(tmp_path)
+    res, notes = _runf(tmp_path, "final_report=none")
+    assert res[0] == "修订稿。" and fin.n == 1 and "终审（研报正文）：已关闭" in notes
+    assert not (tmp_path / "终审记录_研报正文.md").exists()
+    assert not any("研报终审" in n for n in notes if n.startswith("阶段④ 检查点"))
+    fin.reply = "未见实质问题。"
+    res, _ = _runf(tmp_path, "final_report=sonnet")
+    assert res[0] == "修订稿。" and fin.n == 2 and fin.models[-1] == "sonnet"
+    fin.reply = FATAL + "，换了说法"
+    res, _ = _runf(tmp_path)                       # 换回 opus：重审，不能套用上次 opus 的旧改稿
+    assert res[0] == "终审改后稿。" and (fin.n, fin.fix) == (3, 2)
+    assert (fin.calls.write, fin.calls.debate, fin.calls.revise) == (1, 1, 1)
+
+
+@pytest.mark.real_finals
+def test_旧检查点没有终审步骤照常续跑(fin, tmp_path):
+    _runf(tmp_path, "final_report=none")
+    res, _ = _runf(tmp_path)
+    assert res[0] == "终审改后稿。" and fin.n == 1 and fin.calls.write == 1
+
+
+@pytest.mark.real_finals
+def test_回写降级时终审照跑但不存档(fin, tmp_path):
+    import json
+    fin.calls.revise_fail = 1
+    _runf(tmp_path)
+    assert fin.n == 1
+    assert "final" not in json.loads((tmp_path / CK.CKPT).read_text(encoding="utf-8"))["steps"]
+    _runf(tmp_path)
+    assert fin.n == 2 and fin.calls.revise == 2
+
+
+@pytest.mark.real_finals
+@pytest.mark.parametrize("mutate,want", [
+    (lambda s: s["final"].pop("raw"), (2, 2)),
+    (lambda s: s.__setitem__("final", []), (2, 2)),
+    (lambda s: s["final_revised"].pop("body"), (1, 2)),
+    (lambda s: s["final_revised"]["files"].__setitem__("../x", "y"), (1, 2)),
+])
+def test_终审步骤坏了只重做终审(fin, tmp_path, mutate, want):
+    _runf(tmp_path)
+    _corrupt(tmp_path, mutate)
+    res, notes = _runf(tmp_path)
+    assert (fin.n, fin.fix) == want and fin.calls.write == 1 and res[0] == "终审改后稿。"
+    assert any("不完整" in n for n in notes)
+

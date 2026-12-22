@@ -4136,6 +4136,9 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         # 没成稿就没有 report.md，也就没有这份记录要列
         if full and (dispute_md := out / "争议记录_研报正文.md").exists():
             arts["争议记录（研报正文）"] = str(dispute_md)
+        for name in ("终审记录_研报正文", "争议记录_研报终审"):
+            if full and (p := out / f"{name}.md").exists():
+                arts[name] = str(p)
         if full:
             r.audit = audit(full, r.ledger, r.store, as_of=r.as_of)
             # 附录追加在 `audit()` **之后**：它是代码写的、不是模型写的，
@@ -4252,12 +4255,15 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
 def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
                        relval_summary="", ck_notes: list[str] | None = None):
     """在简报之上补出完整研报 —— 第 8 节要拿估值结果与前面各节对账。"""
-    from ir_agent import materials, review_prompts, revision, shared
+    from ir_agent import final_review, materials, review_prompts, revision, shared
     from ir_agent.analyst import FactCatalog, write_body
 
     if out is not None:      # 上一次运行留下的回写产物与这次无关；撰写本身失败也不能留给产物清单
         (Path(out) / f"争议记录_{revision.MODULE}.md").unlink(missing_ok=True)
         (Path(out) / revision.LOOP_JSON).unlink(missing_ok=True)
+        for name in (f"争议记录_{final_review.REPORT_MODULE}.md", final_review.REPORT_LOOP_JSON,
+                     final_review.file_name(final_review.REPORT)):
+            (Path(out) / name).unlink(missing_ok=True)
 
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
                                   extra_periods=_catalog_periods(r))
@@ -4281,8 +4287,10 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     patch = (_client_for(out, "value-patch", role="patch", model=model)
              if models.resolve(model, "patch") != models.resolve(model, "default") else None)
 
+    final, final_model = _final_client(out, "value-final", "final_report", model)
+
     def cost() -> float:
-        return sum(c.total_cost_usd for c in (client, patch) if c is not None)
+        return sum(c.total_cost_usd for c in (client, patch, final) if c is not None)
     # 阶段④ 检查点（2026-12-18，NVDA-1216 回写撞额度）：指纹覆盖撰写与辩论的全部输入
     steps, save_step = _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes,
                                       catalog=facts,
@@ -4309,6 +4317,13 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
             cat, full, talk, r.period, materials=dmat,
             material_notes=None if "debate" in steps else dnotes, out=out,
             resume=steps, save_step=save_step, patch=patch)
+        # 终审（2026-12-22）：之后只剩人看。它自己的失败都在里面兜住，不影响已写好的正文
+        full, rec = final_review.report_step(
+            cat, full, final=final, model=final_model, judge=talk, patch=patch, materials=dmat, facts=facts,
+            handled=[c.get("passage", "") for c in (steps.get("debate") or {}).get("challenges", [])],
+            out=out, resume=steps, save_step=save_step)
+        if out is not None:
+            _write_final_record(rec, Path(out), {}, ck_notes)
         return full, cost(), "", debate_md, dnote
     except (AnalystRefused, ClaudeCliError) as e:
         dumped = _dump_refused(out, getattr(e, "raw", ""), WRITE_FAILED_REPORT) if out else ""
@@ -4345,6 +4360,13 @@ def _ck_valid_steps(steps: dict) -> tuple[dict, str]:
             and all(k in allowed and isinstance(v, str) for k, v in (rv.get("files") or {}).items())):
         return ok, "辩论回写"
     ok["revised"] = rv
+    from ir_agent import final_review
+    for key, name in (("final", "研报终审"), ("final_revised", "终审改稿")):
+        if key not in steps:
+            return ok, ""
+        if not final_review.valid_ck(key, steps[key]):
+            return ok, name
+        ok[key] = steps[key]
     return ok, ""
 
 
@@ -4369,8 +4391,10 @@ def _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes, 
         notes.append("阶段④ 检查点：文件读不出，已作废、从头撰写")
     steps, bad = _ck_valid_steps(steps) if status == "match" else ({}, "")
     if steps:                                 # 先校验、再说沿用了哪几步（坏掉的步骤不算沿用）
-        done = [n for k, n in (("draft", "研报初稿"), ("debate", "成稿辩论"), ("revised", "辩论回写"))
-                if k in steps]
+        done = [n for k, n in (("draft", "研报初稿"), ("debate", "成稿辩论"), ("revised", "辩论回写")) if k in steps]
+        # 终审换了模型或关掉时，存着的那次不会被沿用，不能说成沿用
+        if (steps.get("final") or {}).get("model") == models.resolve(model, "final_report"):
+            done += [n for k, n in (("final", "研报终审"), ("final_revised", "终审改稿")) if k in steps]
         notes.append(f"阶段④ 检查点：沿用上次运行的{'、'.join(done)}（不再调用模型）；"
                      f"要从头写请删 {where}")
         print(f"沿用检查点：{'、'.join(done)}", file=sys.stderr)

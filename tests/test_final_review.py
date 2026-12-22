@@ -193,3 +193,140 @@ def test_阶段三按角色建终审客户端_花费计入(monkeypatch, tmp_path
     monkeypatch.setattr(full, "make_client", lambda **kw: made.append((kw["stage"], kw["model"])) or SimpleNamespace(total_cost_usd=1.0))
     c, m = full._final_client(tmp_path, "assume-final", "final_judgment", models.parse(None, [choice] if choice else []))
     assert (made == [("assume-final", want)] and m == want) if want else (c is None and made == [] and m == "none")
+
+
+# ══ 研报终审 ══
+import test_revision as TR  # noqa: E402
+
+REAL = """[问题 1] 提醒　句：S104
+原文：这也意味着它对利润率回落极为敏感，没有杠杆缓冲之外的缓冲。
+依据：正文 S180「本司经营杠杆 [[company.dol@2026FY]] 低于行业中位，放大效应较弱」。
+理由与建议：这句的因果说反了。按杜邦拆解，权益乘数低时，ROE 随净利率同比例变动。
+
+[问题 5] 提醒　句：S213（关联 S132）
+原文：- 不取 DCF 乐观档与蒙特卡洛高端，因其依赖需求路径的单边假设。
+依据：
+- 正文 S189「这里的波动取自公司历史波动，不是门③ 批准的悲观／乐观三档」。
+- S211「蒙特卡洛取自公司历史波动，不含对周期高位利润率收敛的判断」。
+理由与建议：有两处问题。
+- 蒙特卡洛高端来自历史波动和右偏分布，不来自「需求路径的单边假设」，与 S189、S211 自相矛盾。
+建议把高端的排除理由改为「分布右偏，高分位受右尾驱动，不代表典型结果」。
+"""
+
+
+def _long():
+    s = [f"第 {i} 句。" for i in range(1, 220)]
+    s[103] = "这也意味着它对利润率回落极为敏感，没有杠杆缓冲之外的缓冲。"
+    s[212] = "- 不取 DCF 乐观档与蒙特卡洛高端，因其依赖需求路径的单边假设。"
+    return "\n".join(s)
+
+
+def test_解析真实回答():
+    a, b = FR.parse_report(REAL, _long())
+    assert (a.level, a.sentences, b.level, b.sentences) == ("提醒", (104,), "提醒", (213,))
+    assert a.passage.startswith("这也意味着") and "S180" in a.why and "因果说反了" in a.why
+    assert "右尾驱动" in b.why and "S211" in b.why and "[问题" not in a.why
+
+
+def test_未见实质问题是空列表_乱码与缺级别是None():
+    assert FR.parse_report("未见实质问题。", "甲。") == []
+    assert FR.parse_report("看起来不错", "甲。") is None and FR.parse_report("", "甲。") is None
+    assert FR.parse_report("[问题 1] 句：S1\n原文：甲。", "甲。") is None
+
+
+@pytest.mark.parametrize("head,passage,want", [
+    ("句：S9999", "丙很好", (3,)),          # 越界 → 按原文
+    ("", "丙很好", (3,)),                   # 没给 → 按原文
+    ("句：S1", "丙很好", (3,)),             # 句号与原文对不上 → 信原文，不改错句子
+    ("句：S2", "乙……后略", (2,)),           # 原文带省略对不上 → 信句号
+    ("句：S9999", "稿里没有这句", ()),
+])
+def test_句号越界或对不上按原文定位(head, passage, want):
+    v, = FR.parse_report(f"**[问题 1]** 致命　{head}\n原文：{passage}\n依据：略\n理由与建议：略", "甲很好。乙很好。丙很好。")
+    assert v.sentences == want
+
+
+def _finding(n, level, sent, passage, why="理由甲"):
+    return f"[问题 {n}] {level}　句：S{sent}\n原文：{passage}\n依据：某材料\n理由与建议：{why}\n"
+
+
+FATAL = _finding(1, "致命", 3, TR.PASSAGE, "方向反了")
+REMIND = _finding(2, "提醒", 4, "风险可控。", "说轻了")
+
+
+def _step(tmp_path, final, *, judge=None, patch=None, body=TR.DRAFT, resume=None, save=None, model="opus"):
+    return FR.report_step(TR.catalog(), body, final=final, model=model, judge=judge or Judge(), patch=patch,
+                          materials="M-PACK", facts="F-CAT", handled=["旧挑战原句"], out=tmp_path,
+                          resume=resume if resume is not None else {}, save_step=save)
+
+
+def test_研报_提示词结构():
+    fin = TR.Script("未见实质问题。")
+    _step(None, fin)
+    p = fin.prompts[0]
+    order = [p.index(x) for x in ("M-PACK", "本轮为内部研究评审", "你的角色是**终审**", "F-CAT", "旧挑战原句", "[S1]")]
+    assert order == sorted(order) and len(fin.prompts) == 1
+
+
+def test_研报_只有提醒_不改稿不复查(tmp_path):
+    j, w = Judge(), TR.Script("不该调用")
+    body, rec = _step(tmp_path, TR.Script(REMIND), judge=j, patch=w)
+    assert body == TR.DRAFT and j.prompts == [] and w.prompts == []
+    md = FR.markdown(rec)
+    assert "说轻了" in md and "风险可控。" in md and "没有致命项" in md
+    assert FR.summary_line(rec) == "终审（研报正文，opus）：致命 0 条、提醒 1 条、待采集 0 条，详见 终审记录_研报正文.md"
+
+
+def test_研报_有致命时提醒搭同一轮改(tmp_path):
+    fin, j = TR.Script(FATAL + "\n" + REMIND), Judge()
+    w = TR.Script(f"改 S3: {TR.FIXED_S3}\n改 S4: 风险总体可控，但需跟踪。")
+    body, rec = _step(tmp_path, fin, judge=j, patch=w)
+    assert (len(fin.prompts), len(w.prompts), len(j.prompts)) == (1, 1, 1)
+    assert "方向反了" in w.prompts[0] and "说轻了" in w.prompts[0]
+    assert TR.FIXED_S3 in body and "风险总体可控" in body and rec.fixed == [True, True]
+    assert not (tmp_path / "争议记录_研报终审.md").exists()
+
+
+def test_研报_提醒没落实不算争议(tmp_path):
+    body, rec = _step(tmp_path, TR.Script(FATAL + "\n" + REMIND), patch=TR.Script("改 S3: " + TR.FIXED_S3))
+    assert rec.fixed == [True, False] and rec.disputes == 0 and "待人工裁决" not in body
+
+
+class _Stuck(TR.Dispatch):
+    pass
+
+
+def test_研报_改后仍有争议_写自己的记录_不动回写的(tmp_path):
+    for n in ("争议记录_研报正文.md", "report_loop.json"):
+        (tmp_path / n).write_text("回写的", encoding="utf-8")
+    w = TR.Script("改 S3: 净利润降幅略有不同，净利润同比 [[net_profit.yoy@2025FY]]。")
+    fin = TR.Script(FATAL)
+    body, rec = _step(tmp_path, fin, judge=_Stuck(), patch=w)
+    assert (tmp_path / "争议记录_研报终审.md").exists() and "争议记录_研报终审.md" in body and rec.disputes == 1
+    assert {(tmp_path / n).read_text(encoding="utf-8") for n in ("争议记录_研报正文.md", "report_loop.json")} == {"回写的"}
+    assert "1 项改后仍有争议" in FR.summary_line(rec) and len(fin.prompts) == 1
+
+
+def test_研报_致命定位不到_不改稿_写明(tmp_path):
+    w = TR.Script("不该调用")
+    body, rec = _step(tmp_path, TR.Script(_finding(1, "致命", 999, "稿里没有这句")), patch=w)
+    assert body == TR.DRAFT and w.prompts == [] and "无法定位原句" in rec.note and "无法定位原句" in FR.markdown(rec)
+
+
+def test_研报_读不出补答一次_仍读不出跳过(tmp_path):
+    fin = TR.Script("嗯", "还是嗯")
+    body, rec = _step(tmp_path, fin)
+    assert body == TR.DRAFT and rec.status == "skipped" and len(fin.prompts) == 2 and "格式" in fin.prompts[1][-200:]
+
+
+def test_研报_没有patch客户端时由审核客户端改():
+    j = Judge()
+    seen = []
+
+    def both(p):
+        seen.append(p)
+        return j(p) if "**必须逐条作答的条目**" in p else "改 S3: " + TR.FIXED_S3
+    body, _ = FR.report_step(TR.catalog(), TR.DRAFT, final=TR.Script(FATAL), model="opus", judge=both, patch=None,
+                             materials="", facts="", handled=[], out=None, resume={}, save_step=None)
+    assert TR.FIXED_S3 in body and len(seen) == 2
+
