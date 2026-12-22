@@ -23,6 +23,7 @@ SHARE_DEFAULT = False
 DEFAULTS = {"collect": "sonnet", "judgment": "sonnet", "patch": "sonnet", "default": "sonnet",
             "final_judgment": "opus", "final_report": "opus"}
 FINAL_ROLES = ("final_judgment", "final_report")
+REFILLED = "Haiku 漏采，由 Sonnet 补采"    # 补采到的因子在说明里带这句（gaps.collect 写、full 计数）
 OFF = "none"                             # 只对终审角色有效：这一道不跑
 
 

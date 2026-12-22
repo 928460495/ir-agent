@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from judge_stub import Judge  # noqa: E402
 
-from ir_agent import gaps
+from ir_agent import gaps, models
 from ir_agent.drivers import Decomposition, Factor, Op
 from ir_agent.gaps import FactorData, collect, identify, summary
 from ir_agent.ledger import Fact, FactLedger, Method
@@ -1157,16 +1157,16 @@ class TestRefill:
     def test_因子MISSING由fallback重采(self, monkeypatch):
         strong = _Client(_REPLY)
         fd = self._go(monkeypatch, _Client(""), strong)
-        assert fd.status == gaps.EXTERNAL and gaps.REFILLED in fd.note and "Sonnet 补采" in fd.note
+        assert fd.status == gaps.EXTERNAL and models.REFILLED in fd.note and "Sonnet 补采" in fd.note
         assert "名义产能" in strong.prompts[0]
 
     def test_补采仍没有_保留原结果(self, monkeypatch):
         fd = self._go(monkeypatch, _Client(""), _Client(""))
-        assert fd.status == gaps.MISSING and gaps.REFILLED not in fd.note
+        assert fd.status == gaps.MISSING and models.REFILLED not in fd.note
 
     def test_采到了就不补采(self, monkeypatch):
         fd = self._go(monkeypatch, _Client(_REPLY), _ExplodingClient())
-        assert fd.status == gaps.EXTERNAL and gaps.REFILLED not in fd.note
+        assert fd.status == gaps.EXTERNAL and models.REFILLED not in fd.note
 
     def test_补采的结果进检查点(self, monkeypatch):
         monkeypatch.setattr(_CC, "fetch", _pages(TestExternalConclusions.PAGES))

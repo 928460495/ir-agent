@@ -102,11 +102,11 @@ def test_各阶段客户端的角色():
     import inspect
     got = {}
     for n in ast.walk(ast.parse(inspect.getsource(full))):
-        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_client_for":
+        # 补采与终审的阶段名、角色由各自的包装函数传入，另测
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_client_for" and isinstance(n.args[1], ast.Constant):
             kw = {k.arg: k.value for k in n.keywords}
             role = kw["role"].value if "role" in kw else "default"
-            if isinstance(n.args[1], ast.Constant):           # 补采客户端的阶段名是拼出来的，另测
-                got[n.args[1].value] = (role, "tools" in kw)
+            got[n.args[1].value] = (role, "tools" in kw)
     assert got == {"analyse": ("default", False), "analyse-web": ("collect", True), "brief": ("default", False),
                    "brief-method": ("default", True), "brief-web": ("collect", True),
                    "assume": ("judgment", False), "value": ("default", False), "value-patch": ("patch", False)}

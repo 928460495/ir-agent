@@ -437,6 +437,8 @@ class AssumptionSet:
     # 判断项审核结论（`methodology_review.ReviewResult`，子项目三）。派生量，不进
     # JSON —— 落盘在 assumptions_review.json。
     judge_review: object = None
+    # 终审记录（`final_review.Record`，2026-12-22）。派生量，不进 JSON —— 落盘在 终审记录_判断项.md。
+    final: object = None
     # 判断项审核的各轮记录（`assume_review.Round`），写 assumptions_rounds.md 用。
     judge_rounds: list = field(default_factory=list)
     # 费用率分项与稳态值（`opex_judg`，2026-11-16）。market 为 "us"/"cn"；空表示旧文件、没有这两块。
@@ -539,6 +541,11 @@ class AssumptionSet:
             # 先知道「哪几条已经被审核者质疑过」。
             from ir_agent.assume_review import review_markdown
             lines += review_markdown(self.judge_review)
+        if self.final is not None:
+            from ir_agent import final_review as FR
+            lines += [f"🔎 **{FR.summary_line(self.final)}**", ""]
+            if items := FR.item_lines(self.final):
+                lines += items + [""]
         m = self._m()
         if m is not None and not m.legacy:
             lines += self._describe_formula()
@@ -2545,7 +2552,8 @@ def decide(client, judg: dict, labels: list[str], context: str, *,
            decomps=None, factor_data: dict | None = None,
            base_margin: Decimal | None = None, anchor: dict | None = None,
            balances: list | None = None, catalog: str = "",
-           method_review=(), year_frame: str = "", balance_doubts=()) -> AssumptionSet:
+           method_review=(), year_frame: str = "", balance_doubts=(),
+           final_judge=None, final_model: str = "none") -> AssumptionSet:
     """AI 填判断项，AI 审核（子项目三，spec 2026-10-15）。
 
     `client` 是填写者，`judge` 是审核者（必须显式给 —— 两个角色）。流程见
@@ -2565,7 +2573,7 @@ def decide(client, judg: dict, labels: list[str], context: str, *,
         body=body, as_of=as_of, code=code, decomps=decomps,
         factor_data=factor_data, base_margin=base_margin, anchor=anchor,
         balances=balances, catalog=catalog, method_review=method_review, year_frame=year_frame,
-        balance_doubts=balance_doubts)
+        balance_doubts=balance_doubts, final_judge=final_judge, final_model=final_model)
     a.judge_rounds = rounds
     return a
 

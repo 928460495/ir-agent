@@ -1659,6 +1659,12 @@ def _analyse_facts(code: str, r, as_of: date, snapshot_dir):
 
 
 
+def _final_client(out, stage: str, role: str, model, **kw) -> tuple:
+    """一道终审的（客户端，模型名）；关闭时（None，"none"）。"""
+    name = models.resolve(model, role)
+    return (_client_for(out, stage, role=role, model=model, **kw) if name != models.OFF else None), name
+
+
 def _refill_client(out, stage: str, model):
     """采集用便宜模型（haiku）时的补采客户端：代码发现没采到的部分由 sonnet 再采一次；否则 None。
     固定 sonnet，不随 `--model` —— `--model haiku` 时补采也得是强模型。"""
@@ -2072,7 +2078,7 @@ def _collect_factors(r, as_of: date, client, md: dict, decomps,
             industry, as_of, sections=getattr(r, "sections", None),
             annual_url=getattr(r, "annual_url", ""), pending=pending,
             base_end=_base_end(r, as_of), judge=judge, web_cache=web_cache, fallback=fallback)
-        if refilled := [fd.factor.label for fd in factor_data.values() if gaps.REFILLED in fd.note]:
+        if refilled := [fd.factor.label for fd in factor_data.values() if models.REFILLED in fd.note]:
             skipped.append(_refilled_line("因子采集", refilled))
         md["因子数据"] = gaps.summary(factor_data)
     except Exception as e:                                  # noqa: BLE001
@@ -3630,6 +3636,7 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
     # 它 900s 超时，整轮 $11.09 作废。
     assume_client = _client_for(out, "assume", role="judgment", model=model, timeout=ASSUME_TIMEOUT,
                                 retry_timeout=True)
+    final_judge, final_model = _final_client(out, "assume-final", "final_judgment", model, timeout=ASSUME_TIMEOUT)
 
     # **只读 drivers.md，不联网重新预研。** `_research_methodology` 在文件
     # 缺失时会联网预研一个新分解式 —— 若这里那样做，人在门② 审过的简报与
@@ -3651,7 +3658,8 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
         decomps=(meth.model if meth is not None else None),
         factor_data=factor_data, balances=sb.balances,
         balance_doubts=list(getattr(sb, "doubts", None) or []),
-        method_review=_method_review_lines(out, meth))
+        method_review=_method_review_lines(out, meth),
+        final_judge=final_judge, final_model=final_model, notes=skipped)
     if aerr:
         skipped.append(aerr)
     _save_state(out, code, r, as_of, md, pr, reviewed_by=reviewed_by)
@@ -3666,7 +3674,8 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
     return ResearchOutcome(
         code=code, period=r.period, as_of=as_of, stage=stage,
         artifacts=arts, skipped=skipped, route_reason=reason,
-        cost_usd=Decimal(str(assume_client.total_cost_usd)), phase="assume")
+        cost_usd=Decimal(str(assume_client.total_cost_usd
+                             + (final_judge.total_cost_usd if final_judge is not None else 0))), phase="assume")
 
 
 def _anchor_banner(cal: dict, labels: list[str], rebased: bool = False) -> str:
@@ -3720,7 +3729,8 @@ def _anchor_banner(cal: dict, labels: list[str], rebased: bool = False) -> str:
 
 def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                          decomps=None, factor_data=None, balances=None,
-                         method_review=None, balance_doubts=None) -> str:
+                         method_review=None, balance_doubts=None, final_judge=None,
+                         final_model: str = "none", notes: list | None = None) -> str:
     """校准 → AI 填判断项 → AI 审核 → 写出待核实清单。返回失败或保留说明。
 
     `decomps`/`factor_data` 给定时按因子分解填写（方法论预研 + 定向采集的
@@ -3731,8 +3741,10 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     [对账]、判断项假设辩论）已并进审核者。三轮与升级后仍有争议 / 审核者答不全 → 停下交人工（算不下去是
     代码致命「合成失败」，并入循环）：写各轮记录与最后一稿，**不写 assumptions.json**（那是给门③
     批准的东西，未通过审核的稿子不能冒充它）。
+
+    `final_judge` / `final_model`：终审（2026-12-22）；`notes` 收它的一句话说明。
     """
-    from ir_agent import assume, assume_review
+    from ir_agent import assume, assume_review, final_review
 
     try:
         cal = dcf.calibrate_only(code, as_of=as_of, ledger=r.ledger, **_dcf_kw(r))
@@ -3759,6 +3771,7 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     # 重新填判断项：上一轮的争议记录与循环记录与这次无关，先清掉
     (out / "争议记录_DCF判断项.md").unlink(missing_ok=True)
     (out / ASSUMPTIONS_LOOP_JSON).unlink(missing_ok=True)
+    (out / final_review.file_name(final_review.ASSUME)).unlink(missing_ok=True)
     try:
         a = assume.decide(client, cal["judg"], labels, ctx, judge=client,
                           ledger=r.ledger, body=body, as_of=as_of, code=code,
@@ -3768,6 +3781,7 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                           anchor=assume.anchor_from_cal(cal),
                           # 辩论② 的平衡三元组：作为事实交审核者 [平衡点]。
                           balances=balances, catalog=catalog,
+                          final_judge=final_judge, final_model=final_model,
                           balance_doubts=list(balance_doubts or []),
                           # 预研阶段审核者的提醒/待采集（子项目二决定 7）。
                           method_review=list(method_review or []),
@@ -3775,6 +3789,7 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                           # 终审 I1：填写者与审核者也要知道平衡点对应哪一年
                           year_frame=assume.year_frame_note(cal, us=False) + "\n" + assume.balance_year_note(cal, role="fill"))
     except assume_review.ReviewStop as e:
+        _write_final_record(getattr(e, "final", None), out, arts, notes)
         return _stop_for_assume_review(out, arts, e, code=code)
     except ClaudeCliError as e:
         # 模型接口本身失败（额度用尽、超时、CLI 报错）：**记进 skipped、让整轮
@@ -3800,10 +3815,25 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
         encoding="utf-8")
     if getattr(a, "loop", None) is not None:
         from ir_agent import review_loop
-        (out / ASSUMPTIONS_LOOP_JSON).write_text(review_loop.dump(a.loop), encoding="utf-8")
+        d = json.loads(review_loop.dump(a.loop))
+        if (rec := getattr(a, "final", None)) is not None:
+            d["final"] = final_review.to_json(rec)
+        (out / ASSUMPTIONS_LOOP_JSON).write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_final_record(getattr(a, "final", None), out, arts, notes)
     arts[ASSUMPTIONS_ART] = str(out / ASSUMPTIONS_MD)
     arts["判断项审核各轮记录"] = str(out / ASSUMPTIONS_ROUNDS_MD)
     return _assumption_caveat_note(a)
+
+
+def _write_final_record(rec, out: Path, arts: dict, notes: list | None) -> None:
+    """终审记录落盘、进产物清单，一句话说明进 `notes`。`rec` 为 None（没走到终审）时什么都不做。"""
+    if rec is None:
+        return
+    from ir_agent import final_review
+    if (p := final_review.write(rec, out)) is not None:
+        arts[f"终审记录（{rec.stage}）"] = str(p)
+    if notes is not None:
+        notes.append(final_review.summary_line(rec))
 
 
 def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
@@ -3844,7 +3874,8 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
         record = escalation.write_record(
             out, "DCF判断项", e.disputes,
             howto="逐项裁决后，" + _ASSUME_HOWTO.format(failed=ASSUMPTIONS_FAILED_JSON, kind=kind,
-                                                      final=ASSUMPTIONS_JSON) + "。")
+                                                      final=ASSUMPTIONS_JSON) + "。",
+            rounds=1 if getattr(e, "final", None) is not None else 3)
         arts["判断项争议记录"] = str(record)
         return (f"{e} —— 请按争议记录 {record} 逐项裁决，"
                 + _ASSUME_HOWTO.format(failed=out / ASSUMPTIONS_FAILED_JSON, kind=kind,

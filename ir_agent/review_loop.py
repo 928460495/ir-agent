@@ -159,7 +159,7 @@ def _recognized(raw: str, expected: list, kinds: tuple) -> dict:
 
 
 def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
-            ledger, as_of, facts: list = ()) -> ReviewResult:
+            ledger, as_of, facts: list = (), tries: int = JUDGE_TRIES) -> ReviewResult:
     fact_of = _fact_items(list(facts))
     expected = list(stage.checklist(view)) + list(fact_of)
     # 编号作答（2026-12-13 D1）：审核者写 `R3：…` 即可，不必照抄条目名
@@ -176,9 +176,9 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
     # 前几次已认出的条目结论（终审 I1）：补问时审核者常只答漏掉的条目，最后一次仍漏的从这里补，
     # 不能把第 1 次判的致命记成「未作答」放行。同一条目以较新的回答为准。
     seen: dict = {}
-    for attempt in range(JUDGE_TRIES):
+    for attempt in range(tries):
         raw = judge(prompt)
-        final = attempt == JUDGE_TRIES - 1
+        final = attempt == tries - 1
         try:
             verdicts = AR.parse(raw, expected, kinds=kinds, require_sentences=True, ids=True,
                                 allow_missing=final)
@@ -205,6 +205,20 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
     err = ReviewIncomplete(last)
     err.attempts = attempts
     raise err
+
+
+def _facts_text(stage: Stage, view, code: list) -> str:
+    notes = list(getattr(view, "read_notes", []) or []) + list(stage.facts(view)) + [v.line() for v in code]
+    return "\n".join(f"- {x}" for x in notes) or "（代码读数与核对没有发现问题）"
+
+
+def audit(judge, stage: Stage, draft: str, *, extra: str = "", tries: int = JUDGE_TRIES,
+          ledger=None, as_of=None) -> ReviewResult:
+    """对定稿单独审一次（终审用）：条目、材料、代码事实与循环里那一轮相同，不改稿、不计轮。"""
+    view = stage.read(draft)
+    code = list(stage.code_issues(draft, view))
+    return _review(judge, stage, view, draft, _facts_text(stage, view, code), extra, ledger, as_of,
+                   facts=[v for v in code if v.level == FACT], tries=tries)
 
 
 def _share(stage: Stage, *clients) -> list:
@@ -301,9 +315,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
         prev_unreadable = ""
         last_ok = (draft, view)
         code += list(stage.code_issues(draft, view))
-        notes = list(getattr(view, "read_notes", []) or []) + list(stage.facts(view))
-        notes += [v.line() for v in code]
-        facts_txt = "\n".join(f"- {x}" for x in notes) or "（代码读数与核对没有发现问题）"
+        facts_txt = _facts_text(stage, view, code)
         extra = ""
         if first_seed and applied is not None:
             todo_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)

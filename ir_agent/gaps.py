@@ -33,6 +33,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 
+from ir_agent import models
 from ir_agent.drivers import Decomposition, Factor
 from ir_agent.ledger import FactLedger, LookAheadError
 from ir_agent.sources.external import Document, Tier
@@ -510,9 +511,6 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date,
                       host_check_degraded=degraded, web_done=True, **keep)
 
 
-REFILLED = "Haiku 漏采，由 Sonnet 补采"
-
-
 def _from_web_or_missing(client, f: Factor, *args) -> FactorData:
     """逐因子包一层：某个因子的审核循环里模型接口出错（ClaudeCliError 一族），只这个因子记缺失，
     其余因子照常采集 —— 不让一次出错丢掉全部因子数据（终审 I4）。"""
@@ -559,7 +557,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
         if got.status == MISSING and fallback is not None:
             again = _from_web_or_missing(fallback, f, corpus, industry, as_of, base_end, judge)
             if again.status != MISSING:
-                again.note += f"；{REFILLED}"
+                again.note += f"；{models.REFILLED}"
                 got = again
         if web_cache is not None:
             web_cache.put(f, got, list(corpus.docs[n0:]) if corpus is not None else [], prompt)

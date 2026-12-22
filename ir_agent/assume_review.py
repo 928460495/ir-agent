@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from ir_agent import final_review as FR
 from ir_agent import methodology_review as MR
 from ir_agent import review_prompts as RP
 from ir_agent import sentences as S
@@ -41,6 +42,7 @@ _SUGGEST = re.compile(r"\s*建议\s*[:：]\s*")
 # 停下时底稿是哪一稿（2026-12-13 审核分工重整）：JSON 与原文出自同一稿，提示语如实写明
 DRAFT_MERGED = "第 3 轮稿，已并入审核者改好的句子"
 DRAFT_WRITER = "撰写者第 3 轮稿"
+DRAFT_FINAL = "终审后改过一轮的稿"
 
 
 class ReviewStop(MR.ReviewStop):
@@ -50,12 +52,13 @@ class ReviewStop(MR.ReviewStop):
     `LoopResult`（写 `*_loop.json`）。停下提示据这个标记写争议记录，不看磁盘上有没有旧文件。"""
 
     def __init__(self, msg: str, rounds: list, last=None, *, disputes=(), disputed: bool = False,
-                 loop=None, last_draft: str = "", draft_kind: str = ""):
+                 loop=None, last_draft: str = "", draft_kind: str = "", final=None):
         super().__init__(msg, rounds, last_draft=last_draft, draft_kind=draft_kind)
         self.last = last
         self.disputes = list(disputes)
         self.disputed = disputed
         self.loop = loop
+        self.final = final               # `final_review.Record`：终审之后才停下的，记录要一起落盘
 
 
 @dataclass
@@ -590,7 +593,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
                     factor_data: dict | None = None, base_margin=None,
                     anchor: dict | None = None, balances=None, catalog: str = "",
                     method_review=(), max_rounds: int = MAX_ROUNDS, year_frame: str = "",
-                    judge2=None, balance_doubts=()):
+                    judge2=None, balance_doubts=(), final_judge=None, final_model: str = "none"):
     """填写 → 代码读数与计算（不驳回）→ 审核 → 汇总。返回 (AssumptionSet, ReviewResult,
     rounds)；`a.loop` 是完整 `LoopResult`。
 
@@ -599,6 +602,8 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
     升级（审核者亲改 → 第二审核者），仍未解决 → `ReviewStop(disputed=True)`，`.disputes`
     带争议列表，调用方当场停下。审核者答不全 → `ReviewStop`。模型接口错误原样抛出。
     **不退回两标量模式**：两标量只在取不到行业分类（`decomps` 为空）时出现，审核照跑。
+
+    `final_judge`（终审，2026-12-22）：上面全部通过后再审一次，见 `_final_pass`；结果挂在 `a.final`。
     """
     from ir_agent import assume
     from ir_agent import review_loop as RL
@@ -673,18 +678,77 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         if not isinstance(e.last, assume.AssumptionSet):
             e.last = last[0]                 # 循环给的是稿子原文；这里换成读得出的最后一稿
         raise
-    a, res = loop.view, loop.review
-    a.loop = loop
-    res.rounds = len(loop.rounds)
-    res.fingerprint = fingerprint(a)
-    if loop.escalated and not loop.disputes:
-        from ir_agent import escalation as E
-        res = E.settle(res, loop.escalation)       # 升级解决了：不带着第 3 轮的致命项冒充通过
     if loop.disputes:
-        view, text, kind = _stop_draft(a, loop.draft, loop.rounds, _read)
+        view, text, kind = _stop_draft(loop.view, loop.draft, loop.rounds, _read)
         raise ReviewStop(
             f"判断项经三轮审核与升级仍有 {len(loop.disputes)} 项争议未解决，交人工裁决",
             list(loop.rounds), last=view, disputes=loop.disputes, disputed=True, loop=loop,
             last_draft=text, draft_kind=kind)
-    a.judge_review = res
-    return a, res, list(loop.rounds)
+    rounds = list(loop.rounds)
+    a, res = loop.view, _settled(loop, len(rounds))
+    rec = FR.Record(FR.ASSUME, final_model, "off")
+    if final_judge is not None:
+        rec = _final_pass(final_judge, final_model, filler, judge, judge2, stage, loop, res, rounds, _read,
+                          last, ledger=ledger, as_of=as_of)
+        if rec.loop is not None:
+            a, res = rec.loop.view, _settled(rec.loop, len(rounds))
+    a.loop, a.final, a.judge_review = loop, rec, res
+    return a, res, rounds
+
+
+def _settled(loop, n_rounds: int) -> ReviewResult:
+    res = loop.review
+    res.rounds = n_rounds
+    res.fingerprint = fingerprint(loop.view)
+    if loop.escalated:
+        from ir_agent import escalation as E
+        res = E.settle(res, loop.escalation)       # 升级解决了：不带着最后一轮的致命项冒充通过
+    return res
+
+
+def _final_pass(final_judge, model: str, filler, judge, judge2, stage, loop, res, rounds: list, read, last: list, *,
+                ledger, as_of):
+    """终审（spec 2026-12-22 §5）→ `final_review.Record`。只审一次；有致命才开一轮改稿（就地接在 `rounds` 后面）。
+
+    终审本身失败：记说明、跳过。**查出致命却没能改掉**（改稿时接口出错、改完仍有争议）：停下交人工 —— 已知有
+    致命问题的稿子不能冒充通过。"""
+    from dataclasses import replace
+
+    from ir_agent import review_loop as RL
+    from ir_agent.clients.claude_cli import ClaudeCliError
+
+    rec = FR.Record(FR.ASSUME, model)
+    try:
+        got = RL.audit(final_judge, stage, loop.draft, extra=FR.assume_note(res.flagged()), tries=FR.TRIES,
+                       ledger=ledger, as_of=as_of)
+    except (ClaudeCliError, ReviewIncomplete) as e:
+        rec.status, rec.note = "skipped", f"{e.__class__.__name__}: {str(e)[:120]}"
+        return rec
+    if got.verdicts and all(v.level == MR.UNANSWERED_LEVEL for v in got.verdicts):
+        rec.status, rec.note = "skipped", f"回答 {FR.TRIES} 次都读不出格式"
+        return rec
+    rec.raw = got.attempts[-1][0] if got.attempts else ""
+    rec.verdicts = [v for v in got.verdicts if v.level != "通过"]
+    if not rec.fatal:
+        return rec
+    n0 = len(rounds)
+    try:
+        fl = RL.run(filler, judge, stage, max_rounds=1, judge2=judge2, ledger=ledger, as_of=as_of,
+                    start_draft=loop.draft, start_fatal=rec.fatal + rec.reminders)
+    except (ClaudeCliError, MR.ReviewStop) as e:
+        rec.note = f"改稿没完成（{e.__class__.__name__}: {str(e)[:120]}）"
+        view = read(loop.draft)
+        raise ReviewStop(f"判断项终审查出 {len(rec.fatal)} 项致命，{rec.note}，交人工处理：见 {FR.file_name(rec.stage)}",
+                         rounds + [replace(r, n=n0 + r.n) for r in getattr(e, "rounds", None) or []],
+                         last=view, loop=loop, last_draft=loop.draft, draft_kind="终审时的稿（致命项未改）",
+                         final=rec) from e
+    rounds += [replace(r, n=n0 + r.n) for r in fl.rounds]
+    rec.loop = fl
+    rec.mark_fixed(loop.draft, fl.draft)
+    if fl.disputes:
+        view, text, kind = _stop_draft(fl.view, fl.draft, fl.rounds, read)
+        raise ReviewStop(f"判断项终审查出的致命经改稿与升级仍有 {len(fl.disputes)} 项争议未解决，交人工裁决",
+                         rounds, last=view, disputes=fl.disputes, disputed=True, loop=fl, last_draft=text,
+                         draft_kind=kind.replace(DRAFT_WRITER, DRAFT_FINAL).replace(DRAFT_MERGED, DRAFT_FINAL),
+                         final=rec)
+    return rec
