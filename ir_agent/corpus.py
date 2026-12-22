@@ -22,6 +22,7 @@ import re
 from datetime import date
 
 from ir_agent.sources import reports as R
+from ir_agent.sources.fetch_status import SourceError
 from ir_agent.sources.external import Corpus
 
 # 篇型权重。数值只用于排序，不构成任何分析结论。
@@ -61,44 +62,75 @@ def _rank_macro(r: R.Report) -> tuple[int, date]:
 def gather(*, as_of: date, code: str = "", industry_code: str = "",
            company_texts: int = 3, industry_texts: int = 4,
            macro_texts: int = 2,
-           months: int = 24) -> tuple[Corpus, R.Consensus | None]:
+           months: int = 24, path: str = "") -> tuple[Corpus, R.Consensus | None, list[str]]:
     """取回公司与行业研报，装配语料库并算出一致预期。
 
-    返回 (语料库, 一致预期)。一致预期可能为 None —— 覆盖研报的公司只是
-    少数，多数 A 股公司没有券商跟踪，那时如实为空而非编造。
+    返回 (语料库, 一致预期, 说明)。个股、行业、宏观三块**各取各的**：一块出错写一条说明，不连带丢掉别的。
+    一致预期没有数据时 `status` / `why` 写明是接口出错还是确实没有券商研报 —— 两者对读者是两回事。
+    `path`：公司的申万分类路径；个股研报读不出所属行业时用它找行业研报。
     """
-    corpus = Corpus(as_of=as_of)
-    consensus = None
+    corpus, notes = Corpus(as_of=as_of), []
+    consensus, no_text = None, 0
+
+    def ingest(rs, key, n) -> None:
+        nonlocal no_text
+        for r in sorted(rs, key=key, reverse=True)[:n]:
+            no_text += not _ingest(corpus, r, as_of)
+
+    def part(fn, default):
+        try:
+            return fn()
+        except SourceError as e:
+            notes.append(f"⚠ {e}，建议稍后重跑")
+            return default
 
     if code:
-        rs = R.search(as_of=as_of, code=code, months=months, limit=200)
-        if rs:
+        rs = []
+        try:
+            rs = R.search(as_of=as_of, code=code, months=months)
             consensus = R.consensus(rs, as_of)
-            for r in sorted(rs, key=_rank, reverse=True)[:company_texts]:
-                _ingest(corpus, r, as_of)
-            if not industry_code:
-                # 行业代码从公司自己的研报里读出来，不必另建映射表。
-                industry_code, _ = R.industry_code_of(rs)
+            consensus.status = "ok" if rs else "none"
+        except SourceError as e:
+            consensus = R.Consensus(as_of=as_of, window_days=R.CONSENSUS_WINDOW.days, status="error", why=e.detail)
+        ingest(rs, _rank, company_texts)
+        if not industry_code:
+            # 行业代码先从公司自己的研报里读；读不出再按申万分类的名称找
+            industry_code = part(lambda: R.industry_code_of(rs)[0] or R.industry_code_by_path(path), "")
 
     if industry_code:
-        rs = R.search(as_of=as_of, industry_code=industry_code,
-                      months=months, limit=200)
-        for r in sorted(rs, key=_rank, reverse=True)[:industry_texts]:
-            _ingest(corpus, r, as_of)
+        ingest(part(lambda: R.search(as_of=as_of, industry_code=industry_code, months=months, limit=200), []),
+               _rank, industry_texts)
 
     if macro_texts:
         # 宏观报告时效性强得多 —— 半年前对政策取向的判断多半已经作废，
         # 因此窗口比行业与个股短。
-        rs = R.search_macro(as_of=as_of, months=6, limit=100)
-        for r in sorted(rs, key=_rank_macro, reverse=True)[:macro_texts]:
-            _ingest(corpus, r, as_of)
+        ingest(part(lambda: R.search_macro(as_of=as_of, months=6, limit=100), []), _rank_macro, macro_texts)
 
-    return corpus, consensus
+    if no_text:
+        notes.append(f"⚠ {no_text} 篇研报的正文取不到，未入资料库")
+    return corpus, consensus, notes
 
 
-def _ingest(corpus: Corpus, r: R.Report, as_of: date) -> None:
+def _ingest(corpus: Corpus, r: R.Report, as_of: date) -> bool:
     text = R.fetch_text(r)
-    corpus.add_if_visible(R.to_document(r, text, as_of))
+    if text:
+        corpus.add_if_visible(R.to_document(r, text, as_of))
+    return bool(text)
+
+
+def no_consensus(c: R.Consensus | None, *, prompt: bool) -> str:
+    """没有一致预期时的说法。**出错与没有必须分开**：出错写成「没有券商跟踪」就是一句假话。
+    `prompt=True` 给模型看，不带阿拉伯数字。"""
+    status = c.status if c is not None else ""
+    if status == "error":
+        if prompt:
+            return ("一致预期：券商研报本次取数失败，没有取到 —— 无从对照。"
+                    "正文不得写成「没有券商跟踪」「无卖方覆盖」，只能写本次未取到券商研报。")
+        return f"一致预期：⚠ 东财个股研报取数失败（{c.why}）—— 不代表没有券商覆盖，无从对照"
+    if status == "none":
+        return ("一致预期：近两年没有券商研报（接口正常返回零条）—— 无从对照" if prompt else
+                "一致预期：近 24 个月没有券商研报（接口正常返回 0 条）—— 无从对照")
+    return "一致预期：近半年给出盈利预测的券商不足两家，不构成一致预期 —— 无从对照"
 
 
 def consensus_prompt(c: R.Consensus | None) -> str:
@@ -108,9 +140,8 @@ def consensus_prompt(c: R.Consensus | None) -> str:
     禁止引用，是自相矛盾的契约。
     """
     if c is None or not c.has_data():
-        return ("一致预期：本次未取到足够的券商盈利预测"
-                "（多数 A 股公司无券商跟踪）—— 无从对照")
-    lines = ["一致预期（窗口内若干篇研报，覆盖若干家券商）",
+        return no_consensus(c, prompt=True)
+    lines = ["一致预期（窗口内若干篇研报，覆盖若干家券商，每家取最新一篇）",
              "  ⚠ 卖方预测仅作本报告结论的**对照**，"
              "不得作为本报告任何假设的依据。"]
     for y in sorted(c.eps):
@@ -131,9 +162,8 @@ def consensus_md(c: R.Consensus | None) -> str:
     """一致预期的人读版。**这是对照物，不是依据** —— 措辞上必须说死，
     否则下游会拿它当论据。"""
     if c is None or not c.has_data():
-        return ("一致预期：本次未取到足够的券商盈利预测"
-                "（多数 A 股公司无券商跟踪）—— 无从对照")
-    lines = [f"一致预期（近 {c.window_days} 天 {c.n_reports} 篇研报）",
+        return no_consensus(c, prompt=False)
+    lines = [f"一致预期（近 {c.window_days} 天 {c.n_reports} 篇研报，每家券商取最新一篇）",
              "  ⚠ 卖方预测仅作本报告结论的**对照**，"
              "不得作为本报告任何假设的依据。"]
     for y, e in sorted(c.eps.items()):

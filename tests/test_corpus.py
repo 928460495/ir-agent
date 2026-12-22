@@ -84,7 +84,7 @@ def test_一致预期必须说死是对照物():
 
 
 def test_无跟踪时如实为空():
-    """多数 A 股公司没有券商跟踪 —— 那时如实为空而非编造。"""
+    """没有就如实为空而非编造；是哪种「没有」见 test_fetch_status。"""
     assert "无从对照" in C.consensus_md(None)
     assert "无从对照" in C.consensus_md(
         R.Consensus(as_of=AS_OF, window_days=180))
@@ -108,21 +108,22 @@ def test_离散度出现在摘要():
 
 # ── 装配 ─────────────────────────────────────────────────────
 
-def test_装配时正文取回失败不丢整条(monkeypatch):
+def test_装配时正文取不到_不入库并说明(monkeypatch):
     monkeypatch.setattr(R, "search", lambda **k: [_rep("深度", industry="白酒Ⅱ")]
                         if k.get("code") else [])
     monkeypatch.setattr(R, "search_macro", lambda **k: [])
     monkeypatch.setattr(R, "fetch_text", lambda r: "")
     monkeypatch.setattr(R, "industry_map", lambda: {})
-    cp, cs = C.gather(as_of=AS_OF, code="600519")
-    assert len(cp.docs) == 1 and cp.docs[0].text == "深度"
+    cp, cs, notes = C.gather(as_of=AS_OF, code="600519")
+    assert cp.docs == [] and notes == ["⚠ 1 篇研报的正文取不到，未入资料库"]
 
 
 def test_无券商跟踪时语料库为空而非报错(monkeypatch):
     monkeypatch.setattr(R, "search", lambda **k: [])
     monkeypatch.setattr(R, "search_macro", lambda **k: [])
-    cp, cs = C.gather(as_of=AS_OF, code="000001")
-    assert cp.docs == [] and cs is None
+    monkeypatch.setattr(R, "industry_map", lambda: {})
+    cp, cs, notes = C.gather(as_of=AS_OF, code="000001")
+    assert cp.docs == [] and cs.status == "none" and notes == []
     assert "无" in cp.summary()
 
 
@@ -185,7 +186,8 @@ def test_宏观报告也进语料库(monkeypatch):
     monkeypatch.setattr(R, "search_macro",
                         lambda **k: [_rep("宏观深度：政策取向展望")])
     monkeypatch.setattr(R, "fetch_text", lambda r: "政策延续宽松")
-    cp, _ = C.gather(as_of=AS_OF, code="600519")
+    monkeypatch.setattr(R, "industry_map", lambda: {})
+    cp, _, _ = C.gather(as_of=AS_OF, code="600519")
     assert len(cp.docs) == 1 and cp.docs[0].text == "政策延续宽松"
 
 

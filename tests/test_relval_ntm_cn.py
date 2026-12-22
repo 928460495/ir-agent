@@ -60,7 +60,7 @@ def test_本司NTM取账本两年预期():
 
 
 def _rep(code, eps0, eps1, published):
-    return Report(info_code=f"R{code}{published}", title="t", org="某券商", published=published,
+    return Report(info_code=f"R{code}{published}", title="t", org=f"券商{published}", published=published,
                   eps={2026: D(eps0), 2027: D(eps1)})
 
 
@@ -109,7 +109,7 @@ def test_NTM可比不足四家写覆盖不足(monkeypatch, tmp_path):
     for p in sample:
         p.price = D(50)
     monkeypatch.setattr(relval_data, "gather", _gather_with(sample, tgt))
-    monkeypatch.setattr(relval_data, "peer_ntm", lambda codes, as_of, snap: {
+    monkeypatch.setattr(relval_data, "peer_ntm", lambda codes, as_of, snap, notes=None: {
         c: (D(2), "NTM") for c in list(codes)[:2]})
     res, _ = full._relative_valuation("600183", _r(), AS_OF, None, tmp_path)
     assert res.comps["pe_ntm"] is None
@@ -127,7 +127,7 @@ def test_NTM可比取PE选中名单的一致预期(monkeypatch, tmp_path):
         p.price = D(50)
     asked = []
 
-    def fake(codes, as_of, snap):
+    def fake(codes, as_of, snap, notes=None):
         asked.extend(codes)
         return {c: (D(2), "NTM") for c in codes}
     monkeypatch.setattr(relval_data, "gather", _gather_with(sample, tgt))
@@ -189,7 +189,7 @@ def test_相对估值把同业一致预期降级写进产物清单(monkeypatch, 
     for p in sample:
         p.price = D(50)
     monkeypatch.setattr(relval_data, "gather", _gather_with(sample, tgt))
-    monkeypatch.setattr(relval_data, "peer_ntm", lambda codes, as_of, snap: {c: (D(2), "NTM") for c in codes})
+    monkeypatch.setattr(relval_data, "peer_ntm", lambda codes, as_of, snap, notes=None: {c: (D(2), "NTM") for c in codes})
     monkeypatch.setattr(relval_data, "peer_tls_degraded", lambda as_of, snap: ["reportapi.eastmoney.com"])
     _, skipped = full._relative_valuation("600183", _r(), AS_OF, None, tmp_path)
     assert any("证书校验失败" in s and "reportapi.eastmoney.com" in s for s in skipped)

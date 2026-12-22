@@ -110,7 +110,8 @@ def _load_external(code: str, r, as_of: date) -> tuple[str, str, str]:
     from ir_agent.sources.reports import tls_mark, tls_since
     tls_at = tls_mark()                     # 只报本次取数期间的降级事件（推迟次要 #13、终审 I1）
     try:
-        cp, cs = C.gather(as_of=as_of, code=code)
+        path = str(getattr(getattr(getattr(r, "peer_set", None), "classification", None), "path", "") or "")
+        cp, cs, fetch_notes = C.gather(as_of=as_of, code=code, path=path)
     except Exception as e:                                  # noqa: BLE001
         return "", "", f"外部资料（{e.__class__.__name__}: {e}）"
     r.corpus, r.consensus = cp, cs
@@ -125,20 +126,21 @@ def _load_external(code: str, r, as_of: date) -> tuple[str, str, str]:
     # 零条 `consensus.*`（长电那轮有 14 条），「同业比较与一致预期对照」
     # 整节失去外部校验，而终端产物清单一个字没提。
     #
-    # 研报有、一致预期没有，是很常见的组合（多数 A 股没有券商跟踪 EPS
-    # 预测），正因为常见才更要说出来：读者会默认那一节有外部数据背书。
-    notes: list[str] = []
+    # 研报有、一致预期没有，是很常见的组合，正因为常见才更要说出来：读者会默认那一节有外部数据背书。
+    # 出错与确实没有分开说（spec 2026-12-22-batch2 §3.3）。
+    notes: list[str] = list(fetch_notes)
     if not cp.docs:
-        notes.append("未取到任何券商研报，外部视角缺位")
+        notes.append("未取到任何券商研报正文，外部视角缺位")
     if cs is None or not cs.has_data():
-        notes.append("未取到一致预期（券商 EPS 预测），"
-                     "同业比较与一致预期对照一节缺外部校验")
+        why = {"error": f"⚠ 东财个股研报取数失败（{getattr(cs, 'why', '')}）——不代表没有券商覆盖，建议稍后重跑",
+               "none": "近 24 个月没有券商研报（接口正常返回 0 条）"}.get(
+                   getattr(cs, "status", ""), "近 180 天给出盈利预测的券商不足两家，不构成一致预期")
+        notes.append(f"{why}；同业比较与一致预期对照一节缺外部校验")
     if (hosts := tls_since(tls_at)):
         notes.append("东财研报：证书校验失败，已降级为不校验取数（主机 " + "、".join(hosts)
                      + "）—— 内容可能被中间人篡改，引用前核对")
     if notes:
-        prompt = "" if not cp.docs else C.consensus_prompt(cs)
-        return md, prompt, "外部资料（" + "；".join(notes) + "）"
+        return md, C.consensus_prompt(cs), "外部资料（" + "；".join(notes) + "）"
     return md, C.consensus_prompt(cs), ""
 
 
@@ -4224,7 +4226,7 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
                 if not relval._target_metric_ok("pe_ntm", tgt):
                     by_kind[k] = []
                     continue
-                fill = relval_data.peer_ntm([p.code for p in base if p.eps_ntm is None], as_of, snapshot_dir)
+                fill = relval_data.peer_ntm([p.code for p in base if p.eps_ntm is None], as_of, snapshot_dir, sel_notes)
                 if (hosts := relval_data.peer_tls_degraded(as_of, snapshot_dir)):
                     sel_notes.append("PE(NTM)：同业一致预期取自东财研报时证书校验失败，已降级为不校验取数（主机 "
                                      + "、".join(hosts) + "）—— 内容可能被中间人篡改，引用前核对")

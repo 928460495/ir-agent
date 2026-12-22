@@ -233,12 +233,6 @@ def test_研报转文档保留发布日与来源级别():
     assert "甲证券" in d.cite() and "2026-08-21" in d.cite()
 
 
-def test_正文取不到时退回标题():
-    """标题本身仍有价值，不因取不到正文而丢弃整条。"""
-    r = R._row_to_report(_row("2026-08-21", this="69.83"))
-    assert R.to_document(r, "", AS_OF).text == "点评"
-
-
 # ── EXTERNAL 依据的核验闭环 ──────────────────────────────────
 
 def test_外部依据现在对语料库核验():

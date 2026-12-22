@@ -42,6 +42,13 @@ def _no_network(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_sources():
+    """疑似限流的主机按进程记；测试之间互不影响。"""
+    from ir_agent.sources import fetch_status
+    fetch_status.reset()
+
+
+@pytest.fixture(autouse=True)
 def _finals_off(request, monkeypatch):
     """两道终审默认开（各多一次模型调用）；测试里默认关，专门测它的用例点名打开，或标 `real_finals`。"""
     if request.node.get_closest_marker("real_finals") is None:

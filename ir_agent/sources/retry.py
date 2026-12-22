@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
+import ssl
 import time
+import urllib.error
+from http.client import IncompleteRead
 from typing import Callable, TypeVar
 
 import requests
@@ -14,7 +17,7 @@ import requests
 T = TypeVar("T")
 
 _TRANSIENT = (requests.Timeout, requests.ConnectionError,
-              requests.exceptions.ChunkedEncodingError)
+              requests.exceptions.ChunkedEncodingError, TimeoutError, ConnectionError, IncompleteRead)
 
 
 class RetryExhausted(Exception):
@@ -25,6 +28,10 @@ def is_transient(e: BaseException) -> bool:
     if isinstance(e, requests.HTTPError):
         resp = getattr(e, "response", None)
         return resp is not None and 500 <= resp.status_code < 600
+    if isinstance(e, urllib.error.HTTPError):       # urllib 的 HTTPError 也是 URLError，先判
+        return 500 <= e.code < 600
+    if isinstance(e, urllib.error.URLError):        # 断网、超时；证书问题重试也没用
+        return not isinstance(e.reason, ssl.SSLCertVerificationError)
     return isinstance(e, _TRANSIENT)
 
 

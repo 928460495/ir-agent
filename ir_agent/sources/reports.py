@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 
+from ir_agent.sources import fetch_status
 from ir_agent.sources.external import Document, Tier
 
 _LIST = "https://reportapi.eastmoney.com/report/list"
@@ -63,9 +64,8 @@ _SPACE = re.compile(r"[ \t　\xa0]+")
 # 中位数往陈旧的方向拖 —— 上面茅台那组数字正是这个现象。
 CONSENSUS_WINDOW = timedelta(days=180)
 
-# 单次取回上限。研报数量极多（煤炭行业近两年 564 篇），全取既无必要
-# 也会把提示词撑爆；按发布日倒序取最近的若干篇。
-MAX_FETCH = 40
+# 接口每页最多 100 条（写更大的 pageSize 也只给 100），按 `TotalPage` 翻页。MAX_PAGES 只防接口异常
+PAGE, MAX_PAGES = 100, 20
 
 
 # 证书校验（审查 2026-12-14 3.14，用户定甲方案）：默认校验；**只有证书校验失败**（本机代理劫持 DNS
@@ -197,9 +197,27 @@ def _row_to_report(row: dict) -> Report | None:
         eps=eps, pe=pe)
 
 
+def _json(source: str, url: str) -> dict:
+    host = urllib.parse.urlsplit(url).hostname or url
+    return fetch_status.guard(source, host, lambda: json.loads(_get(url)))
+
+
+def _paged(source: str, url: str, as_of: date, limit: int | None) -> list[Report]:
+    """按页取全（`limit` 给了就取够为止），滤掉 `as_of` 之后的，新到旧。出错抛 `SourceError`，确实没有给空。"""
+    out: list[Report] = []
+    page, total = 1, 1
+    while page <= min(total, MAX_PAGES) and (limit is None or len(out) < limit):
+        payload = _json(source, f"{url}&pageSize={PAGE}&pageNo={page}")
+        rows = fetch_status.report_rows(payload, source)
+        total = int(payload.get("TotalPage") or 1)
+        out += [r for row in rows if (r := _row_to_report(row)) is not None and r.published <= as_of]
+        page += 1
+    return sorted(out, key=lambda r: r.published, reverse=True)[:limit]
+
+
 def search(*, as_of: date, code: str = "", industry_code: str = "",
-           months: int = 24, limit: int = MAX_FETCH) -> list[Report]:
-    """检索研报。qType=0 个股，qType=1 行业。
+           months: int = 24, limit: int | None = None) -> list[Report]:
+    """检索研报。qType=0 个股，qType=1 行业。取数出错抛 `SourceError`；空列表 = 确实没有。
 
     **endTime 传 as_of 之外还要在代码里再滤一遍。** 时间参数是我传的，
     传错了接口不会报错，只会静默地把 as_of 之后的研报交回来。
@@ -207,52 +225,32 @@ def search(*, as_of: date, code: str = "", industry_code: str = "",
     begin = (as_of - timedelta(days=int(months * 30.5))).isoformat()
     q = {"industryCode": industry_code or "*", "industry": "*",
          "rating": "*", "ratingChange": "*", "beginTime": begin,
-         "endTime": as_of.isoformat(), "pageNo": "1", "fields": "",
-         "pageSize": str(limit),
+         "endTime": as_of.isoformat(), "fields": "",
          "qType": "1" if industry_code and not code else "0"}
     if code:
         q["code"] = code
     url = _LIST + "?" + "&".join(f"{k}={v}" for k, v in q.items())
-    try:
-        payload = json.loads(_get(url))
-    except Exception:
-        return []
-    out = []
-    for row in payload.get("data") or []:
-        r = _row_to_report(row)
-        if r is not None and r.published <= as_of:
-            out.append(r)
-    return sorted(out, key=lambda r: r.published, reverse=True)
+    return _paged("东财个股研报" if code else "东财行业研报", url, as_of, limit)
 
 
 def search_macro(*, as_of: date, months: int = 6,
-                 limit: int = MAX_FETCH) -> list[Report]:
-    """宏观研究报告。
+                 limit: int | None = PAGE) -> list[Report]:
+    """宏观研究报告。出错与没有的区分同 `search`。
 
     补的是宏观分析里此前完全没有的那一半: GDP/CPI/PMI 这些**读数**接口
     早就有了，但「这些读数意味着什么、政策在往哪个方向走」一句都没有。
     读数能定位周期象限，定不出政策取向。
     """
     begin = (as_of - timedelta(days=int(months * 30.5))).isoformat()
-    url = (f"{_JG}?pageSize={limit}&beginTime={begin}"
-           f"&endTime={as_of.isoformat()}&pageNo=1&fields=&qType=3")
-    try:
-        payload = json.loads(_get(url))
-    except Exception:
-        return []
-    out = []
-    for row in payload.get("data") or []:
-        r = _row_to_report(row)
-        if r is not None and r.published <= as_of:
-            out.append(r)
-    return sorted(out, key=lambda r: r.published, reverse=True)
+    url = f"{_JG}?beginTime={begin}&endTime={as_of.isoformat()}&fields=&qType=3"
+    return _paged("东财宏观研报", url, as_of, limit)
 
 
 def fetch_text(report: Report) -> str:
-    """取研报正文。取不到返回空串 —— 标题本身仍有价值，不因此丢弃整条。"""
+    """取研报正文。取不到返回空串，由调用方计数并说明 —— 不拿标题冒充正文。"""
     try:
-        html = _get(report.url)
-    except Exception:
+        html = fetch_status.guard("研报正文", urllib.parse.urlsplit(report.url).hostname or "", lambda: _get(report.url))
+    except fetch_status.SourceError:
         return ""
     m = _CTX.search(html)
     if not m:
@@ -269,7 +267,7 @@ def to_document(report: Report, text: str, retrieved: date) -> Document:
         doc_id=report.info_code or report.encode_url[:16], url=report.url, title=report.title,
         publisher=report.org, tier=Tier.SELLSIDE,
         published=report.published, retrieved=retrieved,
-        text=text or report.title)
+        text=text)
 
 
 # ── 一致预期 ─────────────────────────────────────────────────
@@ -298,6 +296,10 @@ class Consensus:
     n_reports: int = 0
     # 同一财年在更早时点的预期，用于看下修/上修轨迹
     drift: dict[int, tuple[Estimate, Estimate]] = field(default_factory=dict)
+    # 没有数据时的原因：none = 接口正常返回零条；error = 取数出错（`why` 给人看，不进提示词）；
+    # ok 而 eps 为空 = 有研报，但给出预测的券商不足两家
+    status: str = "ok"
+    why: str = ""
 
     def has_data(self) -> bool:
         return bool(self.eps)
@@ -312,32 +314,38 @@ def _estimate(year: int, vals: list[Decimal]) -> Estimate | None:
                     low=min(vals), high=max(vals))
 
 
+def _by_broker(reports: list[Report]) -> dict[int, list[Decimal]]:
+    """{财年: [每家券商最新一次给出的预测]}。同一家发三篇只算一家 —— 按篇数会把「覆盖 14 家」写成 25 家，
+    也会让一家券商自己跟自己「一致」。"""
+    got: dict[int, dict[str, Decimal]] = {}
+    for i, r in enumerate(sorted(reports, key=lambda r: r.published, reverse=True)):
+        for y, v in r.eps.items():
+            got.setdefault(y, {}).setdefault(r.org or f"未署名{i}", v)
+    return {y: list(v.values()) for y, v in got.items()}
+
+
 def consensus(reports: list[Report], as_of: date,
               window: timedelta = CONSENSUS_WINDOW) -> Consensus:
-    """近窗口内研报的一致预期，并与更早的一批对比看修正方向。"""
+    """近窗口内的一致预期（每家券商取最新一次），并与更早的一批对比看修正方向。"""
     cutoff = as_of - window
     recent = [r for r in reports if r.published >= cutoff]
     older = [r for r in reports if r.published < cutoff]
 
     out = Consensus(as_of=as_of, window_days=window.days,
                     n_reports=len(recent))
-    buckets: dict[int, list[Decimal]] = {}
-    for r in recent:
-        for y, v in r.eps.items():
-            buckets.setdefault(y, []).append(v)
-    for y, vals in sorted(buckets.items()):
+    for y, vals in sorted(_by_broker(recent).items()):
         est = _estimate(y, vals)
         if est:
             out.eps[y] = est
 
-    for r in recent:
+    rated: dict[str, str] = {}
+    for i, r in enumerate(sorted(recent, key=lambda r: r.published, reverse=True)):
         if r.rating:
-            out.ratings[r.rating] = out.ratings.get(r.rating, 0) + 1
+            rated.setdefault(r.org or f"未署名{i}", r.rating)
+    for x in rated.values():
+        out.ratings[x] = out.ratings.get(x, 0) + 1
 
-    old_buckets: dict[int, list[Decimal]] = {}
-    for r in older:
-        for y, v in r.eps.items():
-            old_buckets.setdefault(y, []).append(v)
+    old_buckets = _by_broker(older)
     for y, est in out.eps.items():
         prev = _estimate(y, old_buckets.get(y, []))
         if prev:
@@ -358,15 +366,18 @@ def industry_map() -> dict[str, str]:
     """
     if _BK_CACHE:
         return _BK_CACHE
-    try:
-        payload = json.loads(_get(_BK))
-    except Exception:
-        return {}
-    for row in payload.get("data") or []:
+    for row in fetch_status.report_rows(_json("东财行业代码表", _BK), "东财行业代码表"):
         name, code = row.get("bkName"), row.get("bkCode")
         if name and code:
             _BK_CACHE[str(name)] = str(code)
     return _BK_CACHE
+
+
+def industry_code_by_path(path: str) -> str:
+    """申万分类路径 → 研报接口的行业代码：先二级（白酒Ⅱ），再三级、一级。名称两边基本同一套
+    （实测 5582 家里 5466 家能对上）。个股研报取不到或确实没有时用它找行业研报。"""
+    lv, m = [x for x in str(path or "").split("-") if x], industry_map()
+    return next((m[n] for n in lv[1:2] + lv[2:] + lv[:1] if n in m), "")
 
 
 def industry_code_of(reports: list[Report]) -> tuple[str, str]:

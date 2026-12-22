@@ -471,12 +471,13 @@ def peer_tls_degraded(as_of: date, snapshot_dir) -> list[str]:
     return list(cache.get(_TLS_KEY) or [])
 
 
-def peer_ntm(codes, as_of: date, snapshot_dir) -> dict[str, tuple[Decimal, str]]:
+def peer_ntm(codes, as_of: date, snapshot_dir, notes: list | None = None) -> dict[str, tuple[Decimal, str]]:
     """PE(NTM) 可比（沿用 PE 选中的名单）的一致预期：东财研报按分析时点检索、取中位数，财年末 12-31。
 
     只问给定的几家（有界）。结果按分析时点落快照 `peer_consensus_<日期>.json`（{代码: {年: EPS} 或
-    null}），重跑同一时点直接读快照、不再请求 —— 研报列表会随时间增长，重取可能不是同一批。
-    缺本年或下一年预期的公司不返回。"""
+    "none"}），重跑同一时点直接读快照、不再请求 —— 研报列表会随时间增长，重取可能不是同一批。
+    "none" = 接口正常而预期不足；**出错不落快照**。旧快照里的 null 分不清是哪种，重取一次。
+    缺本年或下一年预期的公司不返回；出错的家数与原因进 `notes`。"""
     import json
     from pathlib import Path
 
@@ -491,16 +492,18 @@ def peer_ntm(codes, as_of: date, snapshot_dir) -> dict[str, tuple[Decimal, str]]
     changed = False
     out: dict[str, tuple[Decimal, str]] = {}
     tls_at = reports.tls_mark()
+    failed: list[Exception] = []
     for c in codes:
-        if c not in cache:
+        if cache.get(c) is None:
             try:
-                cons = reports.consensus(reports.search(as_of=as_of, code=c), as_of)
-            except Exception:                               # noqa: BLE001
-                continue        # 取数失败不落快照（终审 4）：落成 null 会让同一时点重跑永远不再重试
-            cache[c] = {str(y): str(e.median) for y, e in cons.eps.items()} or None
+                cons = reports.consensus(reports.search(as_of=as_of, code=c, months=6), as_of)
+            except Exception as e:                          # noqa: BLE001
+                failed.append(e)
+                continue
+            cache[c] = {str(y): str(e.median) for y, e in cons.eps.items()} or "none"
             changed = True
         eps = cache.get(c)
-        if not eps:
+        if not isinstance(eps, dict):
             continue
         from types import SimpleNamespace
         cons = SimpleNamespace(eps={int(y): SimpleNamespace(median=Decimal(v)) for y, v in eps.items()},
@@ -508,6 +511,8 @@ def peer_ntm(codes, as_of: date, snapshot_dir) -> dict[str, tuple[Decimal, str]]
         got = ntm_eps(cons, CN_FYE, as_of, source="东财研报")
         if got is not None:
             out[c] = got
+    if failed and notes is not None:
+        notes.append(f"⚠ {len(failed)} 家同业的一致预期没取到：{failed[0]} —— 不代表没有券商覆盖，建议稍后重跑")
     # 本次取数里证书校验失败、降级取回的主机记进快照（第三轮终审 I1）：重跑读快照时同样要报出来
     if (new_tls := set(reports.tls_since(tls_at))):
         cache[_TLS_KEY] = sorted(set(cache.get(_TLS_KEY) or []) | new_tls)

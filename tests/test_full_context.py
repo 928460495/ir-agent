@@ -1226,7 +1226,7 @@ def test_一致预期缺失时要如实喊出来():
     import types
     monk = types.SimpleNamespace()
     orig_gather, orig_md, orig_prompt = C.gather, C.consensus_md, C.consensus_prompt
-    C.gather = lambda **kw: (_Cp(), _Cs())
+    C.gather = lambda **kw: (_Cp(), _Cs(), [])
     C.consensus_md = lambda cs: "（无一致预期）"
     C.consensus_prompt = lambda cs: ""
     try:
