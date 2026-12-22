@@ -79,6 +79,8 @@ def fetch_all() -> list[Entry]:
     page, total = 1, 1
     while page <= total:
         rows, pages = _fetch_page(page)
+        if pages < 1:
+            raise TaxonomyUnavailable("分类表不完整：接口没给总页数")
         total = max(total, pages)
         if not rows or total > MAX_PAGES:
             raise TaxonomyUnavailable(f"分类表不完整：声明 {total} 页，第 {page} 页{'为空' if not rows else '时超过上限'}")

@@ -140,7 +140,8 @@ def _load_external(code: str, r, as_of: date) -> tuple[str, str, str]:
         notes.append("东财研报：证书校验失败，已降级为不校验取数（主机 " + "、".join(hosts)
                      + "）—— 内容可能被中间人篡改，引用前核对")
     if notes:
-        return md, C.consensus_prompt(cs), "外部资料（" + "；".join(notes) + "）"
+        some = cp.docs or (cs is not None and cs.has_data())       # 取到了一部分：不能写成「未生成」
+        return md, C.consensus_prompt(cs), f"外部资料（{'部分缺失：' if some else ''}" + "；".join(notes) + "）"
     return md, C.consensus_prompt(cs), ""
 
 
@@ -832,7 +833,7 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
         except Exception as e:                              # noqa: BLE001
             em_failed = True
             notes.append(f"⚠ 东财主营构成取数失败（{getattr(e, 'detail', e.__class__.__name__)}），全部取自年报；重跑时会再取")
-        pdf, vols, pdf_sid = {}, [], None
+        pdf, vols, pdf_sid, pdf_failed = {}, [], None, False
         if getattr(r, "annual_url", ""):
             try:
                 pages = annual_segments.pages_of(annual_pdf._download(r.annual_url, _annual_cache_dir()))
@@ -843,13 +844,14 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
                                            payload={"segments": seg_txt, "volumes": vol_txt},
                                            url=r.annual_url, fetched_at=datetime.now())
             except Exception as e:                          # noqa: BLE001
-                notes.append(f"年报分部表读取失败（{e.__class__.__name__}）")
+                pdf_failed = True
+                notes.append(f"⚠ 年报分部表读取失败（{e.__class__.__name__}），产销量与核对缺位；重跑时会再取")
         if not em and not pdf and not vols:
             return "", "", "分部收入（东财主营构成与年报都取不到）"
         facts, more = seg_facts.build(em, pdf, vols, revenue=rev.value, year=year, as_of=rev.as_of,
                                       as_of_prev=as_of_prev, em_sid=em_sid, pdf_sid=pdf_sid)
         notes += more
-        if not em_failed:                                   # 只含年报的结果不落盘，否则东财恢复后也不再取
+        if not em_failed and not pdf_failed:                # 只有一边的结果不落盘，否则另一边恢复后也不再取
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps({"facts": [
                 {**{k: getattr(f, k) for k in _FACT_FIELDS}, "value": str(f.value), "as_of": f.as_of.isoformat(),

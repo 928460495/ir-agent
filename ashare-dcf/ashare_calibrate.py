@@ -507,7 +507,7 @@ def _quote_at(code: str, q: dict, as_of: dt.date, shares: float | None = None) -
     return dict(q, price=px, mktcap=scale(q.get("mktcap")), pe=scale(q.get("pe")), pb=scale(q.get("pb")),
                 quote_date=day.isoformat(), shares=shares or q.get("shares"),
                 source=f"{day.isoformat()} 收盘（不复权，{src}）；股本取"
-                       + ("当时的（上游账本）" if shares else f"今天的股本（{q.get('source')}），之后有过送转就不准"))
+                       + ("上游账本推出的（市值 ÷ 现价，核对情况见研报告警）" if shares else f"今天的股本（{q.get('source')}），之后有过送转就不准"))
 
 
 def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,

@@ -55,9 +55,16 @@ def settle(capital: Decimal | None, em: Decimal | None, live: Decimal | None) ->
     """(当时的总股本, 需要提醒的话)。东财与账本或与今天的一致就用东财；都对不上用账本并提醒。"""
     def yi(x: Decimal) -> str:
         return f"{x / 100_000_000:.2f} 亿股"
-    own = next((capital * k for k in _PAR if _near(em, capital * k) or _near(live, capital * k)), capital) if capital else None
+    k = next((k for k in _PAR if _near(em, capital * k)), None) if capital else None
+    guess = k is None and capital is not None
+    if guess:                                   # 东财对不上：面值只能靠今天的股本推断，之后恰好送转成这个倍数就会错
+        k = next((k for k in _PAR if _near(live, capital * k)), Decimal(1))
+    own = capital * k if capital else None
     if em and (_near(em, own) or _near(em, live)):
         return em, ""
+    if own and guess and k != 1:
+        return own, (f"账本股本 {capital / 100_000_000:.2f} 亿元，按今天的股本推断每股面值 {1 / k:.1f} 元，折合 {yi(own)}；"
+                     f"{f'东财当日股本（{yi(em)}）对不上' if em else '没能与东财核对'}。若之后送转过 {k} 倍，这里就高估了 {k} 倍，请核对")
     if own and em:
         return own, f"账本最近一期股本（{yi(own)}）与东财当日（{yi(em)}）对不上，按账本取"
     if own:
