@@ -147,9 +147,9 @@ def test_终审说明不渲染成未生成(line):
 
 
 # ── 走 full：产物、门③ 清单、关掉后清旧文件 ──
-def _full(monkeypatch, tmp_path, final=None, model="none", filler=None, judge=None):
+def _full(monkeypatch, tmp_path, final=None, model="none", filler=None, judge=None, meta=None):
     from ir_agent import dcf, full
-    cal = {"periods": {"annual": ["2025"], "proj": T.LABELS}, "rev": {"2025": 200.0},
+    cal = {"meta": meta or {}, "periods": {"annual": ["2025"], "proj": T.LABELS}, "rev": {"2025": 200.0},
            "judg": {**T.JUDG, "gm": [0.2647, 0.2647], "growth": [0.1, 0.1]}}
     monkeypatch.setattr(dcf, "calibrate_only", lambda *a, **k: cal)
     w, j = filler or T._Filler(T._draft()), judge or Judge()

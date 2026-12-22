@@ -161,6 +161,10 @@ class DcfResult:
     # anchor_note 非空表示「批准值没进模型」，疑点与此无关，混在一起会被说成首年被覆盖。
     anchor_rule: str = ""
     anchor_doubt: str = ""
+    # 折现率输入的告警、说明与给撰写者的要求（`rate_inputs`，2026-12-22）；告警同时在 warnings 里进摘要与看板
+    rate_alerts: list[str] = field(default_factory=list)
+    rate_infos: list[str] = field(default_factory=list)
+    rate_prompt: str = ""
     # 模型实际用于 WACC 的 β（ashare-dcf：五年对上证综指回归 + Blume 调整）。
     # 研报谈 WACC 时必须引用它，而不是账本里另一个口径的 `beta`——生益科技
     # 研报曾写「WACC 9.84% 依赖的 β 为 1.84」，而 9.84% 是用 1.3717 算的。
@@ -467,6 +471,33 @@ def _fin_notes(annual_url: str, notes: list[str]) -> dict | None:
             "rd_total": n.rd_total, "rd_capitalized": n.rd_capitalized, "rd_cap_ratio": n.rd_cap_ratio}
 
 
+RATE_KEY = {True: ("rate.ust_10y", "FRED DGS10（账本）"), False: ("rate.cgb_10y", "东财国债收益率（账本）")}
+RATE_MAX_AGE = 14               # 账本里的利率超过这么多天没有新值就不用，让引擎自己取
+
+
+def ledger_rate(ledger, key: str, as_of: date, source: str) -> dict | None:
+    """账本里分析时点看得到的最新一条利率 → 引擎的 `rf` 入参；没有或过旧给 None。
+
+    研报正文引用的就是这一条 —— 估值必须用同一个数（NVDA-1221：正文 4.99%，估值 4.25%）。"""
+    seen = [f for (k, _p), fs in (ledger._facts.items() if ledger is not None else ()) if k == key      # noqa: SLF001
+            for f in fs if f.as_of <= as_of]
+    if not seen:
+        return None
+    f = max(seen, key=lambda x: x.period)
+    if (as_of - date.fromisoformat(f.period)).days > RATE_MAX_AGE:
+        return None
+    return dict(value=float(f.value), date=f.period, source=source)
+
+
+def rate_alerts(cal: dict, ledger, as_of: date, us: bool) -> tuple[list[str], list[str]]:
+    """校准结果 → (告警, 说明)。旧的校准结果没有来源记录时都为空。"""
+    from ir_agent import rate_inputs as RI
+    items = (cal.get("meta") or {}).get("rate_inputs") or []
+    led = ledger_rate(ledger, *(RATE_KEY[us][0], as_of, "")) if items else None
+    odd = RI.mismatch(items, led["value"] if led else None)
+    return RI.alerts(items) + ([odd] if odd else []), RI.infos(items)
+
+
 def _calibrate(D, C, code: str, as_of: date, ledger, years: int, annual_url: str = "",
                industry: str = ""):
     """取数 + 校准，不建模。返回 (cal, notes)。
@@ -501,6 +532,8 @@ def _calibrate(D, C, code: str, as_of: date, ledger, years: int, annual_url: str
                     "rate": fin_notes.pop("rd_cap_ratio", None)}
             if any(v is not None for v in disc.values()):
                 kw["rd_disclosure"] = disc
+        if (rf := ledger_rate(ledger, RATE_KEY[False][0], as_of, RATE_KEY[False][1])) is not None:
+            kw["rf"] = rf
         cal = C.calibrate(code, years, stmts=stmts, as_of=as_of, **kw)
     except getattr(D, "DataError", Exception) as e:
         raise DcfUnavailable(f"{code} 无法建模：{e}") from e
@@ -801,6 +834,8 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     else:
         warns = list(warns) + ["公式引擎验算未通过，蒙特卡洛未运行"]
 
+    from ir_agent import rate_inputs as RI
+    r_alerts, r_infos = rate_alerts(cal, ledger, as_of, False)
     ev0 = Decimal(str(dv["ev0"]))
     res = DcfResult(
         code=code, workbook=str(wb),
@@ -822,7 +857,8 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         nonop_fin_net=(Decimal(str(round((cal.get("fin_bridge") or {}).get("net", 0) * 1e8, 2)))
                        if (cal.get("fin_bridge") or {}).get("kind") == "finance" else None),
         **_rd_fields(cal.get("rdcap") or {}),
-        warnings=[str(w) for w in warns] + _price_notes(meta)[1],
+        rate_alerts=r_alerts, rate_infos=r_infos, rate_prompt=RI.prompt_line(meta.get("rate_inputs") or []),
+        warnings=r_alerts + [str(w) for w in warns] + _price_notes(meta)[1],
         notes=notes + _asof_note(as_of, meta) + _price_notes(meta)[0]
         + [f"校准被截断：{x}" for x in (cal.get("clamps") or [])],
     )

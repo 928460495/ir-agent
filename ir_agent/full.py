@@ -3798,9 +3798,14 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
         return (f"DCF 判断项（{e.__class__.__name__}: {str(e)[:160]}）"
                 "—— 模型接口问题，原样重跑 --assume 即可")
 
+    from ir_agent import rate_inputs
+    r_alerts, r_infos = dcf.rate_alerts(cal, r.ledger, as_of, False)      # 放在最上面：签名的人先看到
+    if notes is not None:
+        notes += r_alerts + r_infos
     from ir_agent.numcheck import strip_number_tags          # 门③ 批准清单是人读产物（终审 I5）
     (out / ASSUMPTIONS_MD).write_text(strip_number_tags(
-        _anchor_banner(cal, labels, rebased=a.margin_rebased()) + a.describe()
+        rate_inputs.banner(r_alerts, r_infos)
+        + _anchor_banner(cal, labels, rebased=a.margin_rebased()) + a.describe()
         + _APPROVE_NOTE.format(js=ASSUMPTIONS_JSON)),
         encoding="utf-8")
     (out / ASSUMPTIONS_JSON).write_text(
@@ -4112,8 +4117,11 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
                 skipped.append(f"判断项被锚定覆盖：{x}")
             elif dcf_res.anchor_doubt and x == dcf_res.anchor_doubt:
                 skipped.append(f"首年锚定疑点：{x}")
+            elif x in getattr(dcf_res, "rate_alerts", []):
+                skipped.append(x)
             else:
                 skipped.append(f"估值健全性：{x}")
+        skipped += getattr(dcf_res, "rate_infos", [])
 
     cost = 0.0
     # 判断项的软处（依据未逐字核验 / 取值是估计）要跟着交付物走，见 `_assumption_caveats`。
@@ -4122,6 +4130,9 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         anchor_doubt=(dcf_res.anchor_doubt if dcf_res is not None else ""),
         anchor_rule=(dcf_res.anchor_rule if dcf_res is not None else ""))
     if dcf_res is not None:
+        from ir_agent import rate_inputs
+        caveat = "\n\n".join(x for x in (getattr(dcf_res, "rate_prompt", ""), caveat) if x)
+        rate_head = rate_inputs.banner(getattr(dcf_res, "rate_alerts", []), getattr(dcf_res, "rate_infos", []))
         full, cost, ferr, debate_md, dnote = _write_full_report(
             code, r, body, model, dcf_res, out,
             caveat=caveat,
@@ -4146,7 +4157,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
             # 附录追加在 `audit()` **之后**：它是代码写的、不是模型写的，
             # 里面的行数不该被当成正文里的裸数字（与数据来源附录同一处
             # 待遇）。
-            (out / REPORT).write_text(_debate_banner(debate_md, dnote) + r.audit.with_sources() + caveats_md,
+            (out / REPORT).write_text(rate_head + _debate_banner(debate_md, dnote) + r.audit.with_sources() + caveats_md,
                                       encoding="utf-8")
             arts["完整研报"] = str(out / REPORT)
             if (note := _audit_note("完整研报", r.audit)):
