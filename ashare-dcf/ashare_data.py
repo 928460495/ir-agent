@@ -451,11 +451,51 @@ def riskfree_input(as_of: dt.date | None = None, given: dict | None = None) -> d
     return rate_item("无风险利率", RF_CONST, "", "写死的常量", "constant", "；".join(why))
 
 
+ERP_CONST, ERP_MIN, ERP_MAX = .06, .04, .07      # 取不到时的固定值；隐含值的上下限（用户 2026-12-22 定）
+
+
+def _index_pe(as_of: dt.date | None = None) -> tuple[float, str]:
+    """上证综指滚动市盈率（中证指数官网），取**早于**分析时点的最近一条：官网收盘后才更新当日值。"""
+    import akshare as ak
+    end = as_of or dt.date.today()
+    b = ak.stock_zh_index_hist_csindex(symbol="000001", start_date=(end - dt.timedelta(days=45)).strftime("%Y%m%d"),
+                                       end_date=end.strftime("%Y%m%d")).dropna(subset=["滚动市盈率"])
+    b = b[pd.to_datetime(b["日期"]) < pd.Timestamp(end)].sort_values("日期").tail(1)
+    if b.empty:
+        raise DataError("分析时点前没有数据")
+    d, pe = pd.Timestamp(b["日期"].iloc[0]).date(), float(b["滚动市盈率"].iloc[0])
+    if (end - d).days > RF_MAX_AGE:
+        raise DataError(f"最新一条是 {d}，太旧")
+    if not pe > 0:
+        raise DataError(f"{d} 的市盈率是 {pe}，不能用")
+    return pe, d.isoformat()
+
+
+def erp_input(rf: float, as_of: dt.date | None = None) -> dict:
+    """股权风险溢价 = 1 ÷ 上证综指滚动市盈率 − 十年期国债利率，限在 4%–7%。
+
+    与 β 用同一个指数、与 Ke 用同一个 `rf`。此前写死 6%（出处是美国市场的历史值），回测误差与偏差都更大；
+    隐含值随市场变，最低到过 1%，所以加上下限。取不到退回 6%，由上层标 ⚠。"""
+    name = "股权风险溢价"
+    try:
+        pe, d = _index_pe(as_of)
+    except Exception as e:                                  # noqa: BLE001 —— 上游接口的异常五花八门
+        why = str(e) if isinstance(e, DataError) else f"取数出错（{type(e).__name__}）"
+        return rate_item(name, ERP_CONST, "", "写死的常量", "constant", f"上证综指滚动市盈率：{why}")
+    raw = 1 / pe - rf
+    v = min(ERP_MAX, max(ERP_MIN, raw))
+    src = f"1 ÷ 上证综指滚动市盈率 {pe:.2f} − 无风险利率 {rf:.2%}，中证指数官网"
+    if v == raw:
+        return rate_item(name, round(v, 4), d, src, "live")
+    side = f"低于下限 {ERP_MIN:.0%}，按下限取" if raw < v else f"高于上限 {ERP_MAX:.0%}，按上限取"
+    return rate_item(name, v, d, src, "clamped", f"推算为 {raw:.2%}，{side}")
+
+
 def rate_label(x: dict) -> str:
     """工作簿备注：来源与日期；用了常量时写明原因。"""
     if x["status"] == "constant":
         return f"⚠ 用了常量，不是市场值，请核对（{x['why']}）"
-    return x["source"] + (f"，{x['date']}" if x["date"] else "") + (f"（备用来源；{x['why']}）" if x["status"] == "backup" else "")
+    return x["source"] + (f"，{x['date']}" if x["date"] else "") + {"backup": f"（备用来源；{x['why']}）", "clamped": f"；{x['why']}"}.get(x["status"], "")
 
 
 # ============================================================

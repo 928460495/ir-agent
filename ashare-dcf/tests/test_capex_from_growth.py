@@ -113,6 +113,7 @@ def test_夹具与当前calibrate代码同步(cal_dict, monkeypatch):
     monkeypatch.setattr(C.D, "fetch_quote", lambda code: dict(
         name=meta["name"], price=meta["price"], shares=meta["shares"], source=meta["quote_source"]))
     monkeypatch.setattr(C.D, "fetch_riskfree", lambda: (meta["rf"], meta["rf_date"]))
+    monkeypatch.setattr(C.D, "_index_pe", lambda as_of=None: (14.55, meta["rf_date"]))
     monkeypatch.setattr(C, "beta_blume", lambda code, years=5: (meta["beta"], meta["beta_raw"], meta["beta_n"]))
     # 东财折旧摊销明细源置空——calibrate 自带"东财不可用则降级到 OCF 倒推"的
     # 分支，两条分支产出的 judg/gen 键集合完全相同，只是数值精度不同；这里

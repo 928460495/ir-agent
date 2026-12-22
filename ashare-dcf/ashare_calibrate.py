@@ -506,9 +506,6 @@ def _quote_at(code: str, q: dict, as_of: dt.date) -> dict:
                 source=f"{day.isoformat()} 收盘（不复权，{src}）；股本取 {q.get('source')}")
 
 
-ERP = .060                      # 方法设定的固定值（中国 A 股常规 6–8%，取下限），不是取数
-
-
 def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
               as_of: dt.date | None = None, fin_notes: dict | None = None,
               rd_life: int | None = None, rd_disclosure: dict | None = None,
@@ -543,6 +540,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
         q = _quote_at(code, q, as_of)
     rf_in = D.riskfree_input(as_of, rf)
     rf, rfd = rf_in["value"], rf_in["date"]
+    erp_in = D.erp_input(rf, as_of)
     beta, beta_raw, nobs = beta_blume(code, as_of=as_of) if as_of is not None else beta_blume(code)
 
     last_ann = ann[-1]
@@ -719,7 +717,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
             wc["interim_note"] = dict(dso=round(b["ar"]/rv*365,1), dio=round(b["inv"]/cg*365,1),
                                       dpo=round(b["ap"]/cg*365,1))
         except Exception: pass
-    g_term = 0.03
+    g_term = min(0.03, rf)          # 永续增长率不超过无风险利率（Damodaran）：国债利率是名义增长的代理上限
     growth = [round(cagr3 + (g_term - cagr3)*(i+1)/nyears, 4) for i in range(nyears)]
     gm_last = gm_hist[-1]
     # gm_hist 是按「营收 *和* 营业成本都有」过滤出来的（见上面的推导式），
@@ -792,7 +790,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
         meta=dict(code=code, name=q.get("name") or code, price=q["price"],
                   shares=q.get("shares") if q.get("shares") and np.isfinite(q["shares"]) else np.nan,
                   quote_source=q["source"], quote_date=q["quote_date"], asof=today.isoformat(), rf=rf, rf_date=rfd,
-                  rate_inputs=[rf_in, D.rate_item("股权风险溢价", ERP, "", "中国 A 股常规 6–8%，取下限", "assumption")],
+                  rate_inputs=[rf_in, erp_in],
                   beta=round(beta,4), beta_raw=round(beta_raw,4), beta_n=nobs,
                   beta_src=_PRICE_SRC.get("beta", ""),
                   nyears=nyears, last_annual=last),
@@ -835,7 +833,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
         fin=dict(new_shares=0.0, issue_price=round(float(q["price"]), 2), fee=.015,
                  year=1, use_capex=0.0, use_debt=0.0, build_years=min(3, nyears),
                  disc_years=0.0, buyback_rate=0.0, buyback_price=round(float(q["price"]),2)),
-        dcf=dict(rf=rf, erp=ERP, beta=round(beta,4), kd=kd,
+        dcf=dict(rf=rf, erp=erp_in["value"], beta=round(beta,4), kd=kd,
                  wd=_wd, g=g_term, t_term=.15, midyear=1, roll=roll,
                  nonop=round(_v0(bal,"长期股权投资",last)+_v0(bal,"投资性房地产",last)+_v0(bal,"其他非流动金融资产",last), 4),
                  mi_mode=2,

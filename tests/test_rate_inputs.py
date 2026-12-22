@@ -1,5 +1,5 @@
 """折现率输入的注入与告警（spec 2026-12-22-discount-rate-inputs）：估值用的利率 = 账本里那条；用了常量，终端、
-研报、签名前清单都标 ⚠；A 股固定 ERP 每次都有，用 ℹ。"""
+研报、签名前清单都标 ⚠；A 股 ERP 碰到上下限用 ℹ。"""
 from __future__ import annotations
 
 import re
@@ -22,7 +22,7 @@ def it(name="无风险利率", value=0.0498, status="live", why="", source="FRED
 
 
 CONST = it(value=0.0425, status="constant", why="FRED：没取到；财政部：没取到", source="写死的常量")
-ERP = it("股权风险溢价", 0.06, "assumption", source="中国 A 股常规 6–8%，取下限")
+ERP = it("股权风险溢价", 0.04, "clamped", "推算为 2.50%，低于下限 4%，按下限取", "上证综指滚动市盈率 25.00 倍")
 GEO = it("地区风险溢价", 0.0397, "degraded", why="分地域收入取不到")
 SAY = "折现率用了常量：无风险利率 4.25%（FRED：没取到；财政部：没取到），不是分析时点的市场值，估值不能直接采用"
 
@@ -40,7 +40,18 @@ def test_文字():
     assert RI.alerts([CONST]) == [SAY]
     g, = RI.alerts([GEO])
     assert g.startswith("折现率退回默认口径：") and "纯美国 ERP 3.97%" in g and "分地域收入取不到" in g
-    assert RI.infos([it(), CONST, ERP]) == ["折现率说明：股权风险溢价 6.00% 是固定假设（中国 A 股常规 6–8%，取下限），不是市场取数"]
+    assert RI.infos([it(), CONST, ERP]) == ["折现率说明：股权风险溢价 4.00%（上证综指滚动市盈率 25.00 倍）：推算为 2.50%，低于下限 4%，按下限取"]
+
+
+def test_地区溢价用了备用或有保留时说明_没有就不说():
+    g = it("地区加权后的风险溢价", 0.0487, "backup", "SEC 年报里没有地区拆分", "FMP FY2025")
+    assert RI.infos([g]) == ["折现率说明：地区加权后的风险溢价 4.87%（FMP FY2025）：SEC 年报里没有地区拆分"]
+    assert RI.infos([dict(g, status="live", why="")]) == []
+
+
+def test_国别溢价表里没有的国家标警告():
+    g = dict(it("地区加权后的风险溢价", 0.045), warn="国别溢价表里没有 RUSSIA，按非美国加权")
+    assert RI.alerts([g]) == ["折现率口径提醒：国别溢价表里没有 RUSSIA，按非美国加权"] and RI.infos([g]) == []
 
 
 def test_横幅_告警在前_没有就是空串():
@@ -107,7 +118,7 @@ def _assume_md(monkeypatch, tmp_path, items):
 def test_签名前清单最上面与assume清单(monkeypatch, tmp_path):
     md, notes = _assume_md(monkeypatch, tmp_path, [CONST, ERP])
     assert md.startswith("> ⚠ **" + SAY) and SAY in notes
-    assert any(n.startswith("折现率说明：股权风险溢价 6.00%") for n in notes) and "ℹ" in md[:600]
+    assert any(n.startswith("折现率说明：股权风险溢价 4.00%") for n in notes) and "ℹ" in md[:600]
 
 
 def test_取到真值时清单没有告警(monkeypatch, tmp_path):
@@ -128,7 +139,7 @@ def test_研报开头_value清单_撰写提示都带(monkeypatch, tmp_path):
     md = A._value_with_debate(tmp_path, monkeypatch, debate_md="# 成稿辩论", dnote="", seen=seen,
                               extra=dict(rate_alerts=al, rate_infos=info, rate_prompt=RI.prompt_line([CONST]), warnings=al + ["另一条"]))
     head = md.split("## 投资要点")[0]
-    assert head.startswith("> ⚠ **" + SAY) and "ℹ" in head and "6.00%" in head
+    assert head.startswith("> ⚠ **" + SAY) and "ℹ" in head and "4.00%" in head
     assert SAY in seen["skipped"] and info[0] in seen["skipped"] and "估值健全性：另一条" in seen["skipped"]
     assert "估值健全性：" + SAY not in seen["skipped"]
     assert "固定常量" in seen["caveat"]

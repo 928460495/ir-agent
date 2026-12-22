@@ -59,12 +59,12 @@ def test_都不行才用常量(monkeypatch, em):
     assert (x["value"], x["status"], x["date"]) == (0.01681, "constant", "") and "东财" in x["why"] and "中债" in x["why"]
 
 
-def test_校准结果带来源记录_ERP标为固定假设(monkeypatch, cal_dict):
+def test_校准结果带来源记录(monkeypatch, cal_dict):
     from test_asof_quote import _offline
     _offline(monkeypatch, cal_dict, {})
     kw = dict(stmts=cal_dict["stmts"], as_of=dt.date(2026, 10, 21))
     rf, erp = C.calibrate("600183", 10, **kw)["meta"]["rate_inputs"]
     assert (rf["value"], rf["status"]) == (0.0181, "live")
-    assert (erp["name"], erp["value"], erp["status"]) == ("股权风险溢价", 0.06, "assumption")
+    assert (erp["name"], erp["value"], erp["status"]) == ("股权风险溢价", 0.0506, "live")
     cal = C.calibrate("600183", 10, rf=dict(value=0.0175, date="2026-10-20", source="账本"), **kw)
     assert cal["dcf"]["rf"] == 0.0175 and cal["meta"]["rf_date"] == "2026-10-20"

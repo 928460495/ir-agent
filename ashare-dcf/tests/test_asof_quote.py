@@ -87,6 +87,7 @@ def _offline(monkeypatch, cal_dict, seen):
         return dt.date(2026, 10, 21), 118.99, seen.get("close_src", "新浪日线")
     monkeypatch.setattr(C.D, "fetch_riskfree", rf)
     monkeypatch.setattr(C, "beta_blume", beta)
+    monkeypatch.setattr(C.D, "_index_pe", lambda as_of=None: (14.55, "2026-10-20"))
     monkeypatch.setattr(C.D, "close_asof", close)
     monkeypatch.setattr(C.D, "fetch_eastmoney", lambda code, n=24: {"_errors": []})
 

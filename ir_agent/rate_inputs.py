@@ -4,12 +4,12 @@
 这里是**唯一**把它变成文字的地方：终端、研报开头、签名前清单三处用同一句。
 起因：NVDA-1221 的无风险利率静默用了写死的 4.25%（实际 4.98%），每股高估约 8%，而只有工作簿备注写了一句。
 
-分两类：取数失败用了常量 / 退回粗口径 → 告警（⚠）；方法设定的固定值（A 股 ERP）每次都有 → 普通说明（ℹ）——
-每份报告都有的 ⚠ 会让人不再看它（用户 2026-12-22 定）。
+分两类：取数失败用了常量 / 退回粗口径 → 告警（⚠）；换了备用来源、A 股 ERP 碰到上下限 → 普通说明（ℹ）。
 """
 from __future__ import annotations
 
 RF = "无风险利率"
+GEO = "地区加权后的风险溢价"      # 引擎 us_calibrate._rate_inputs 用同一个名字；换了来源或有保留时说一句
 TOLERANCE = 0.0005              # 估值与账本的无风险利率相差超过 5 个基点就告警
 
 
@@ -21,12 +21,14 @@ def alerts(items: list[dict]) -> list[str]:
         elif x["status"] == "degraded":
             out.append(f"折现率退回默认口径：{x['name']}没取到（{x['why']}），按纯美国 ERP {x['value']:.2%} 计，"
                        "海外收入的国别风险未计入")
+        if x.get("warn"):
+            out.append(f"折现率口径提醒：{x['warn']}")
     return out
 
 
 def infos(items: list[dict]) -> list[str]:
-    return [f"折现率说明：{x['name']} {x['value']:.2%} 是固定假设（{x['source']}），不是市场取数"
-            for x in items or [] if x["status"] == "assumption"]
+    return [f"折现率说明：{x['name']} {x['value']:.2%}（{x['source']}）：{x['why']}"
+            for x in items or [] if x["why"] and (x["status"] == "clamped" or x["name"] == GEO)]
 
 
 def mismatch(items: list[dict], ledger_value: float | None) -> str:

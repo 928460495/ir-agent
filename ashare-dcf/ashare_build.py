@@ -34,11 +34,15 @@ JUDGED_YEARS = 5
 OPEX_ITEMS = (("销售费用率", "sell"), ("管理费用率", "admin"), ("研发费用率", "rd"))
 
 
-def _rf_note(meta: dict) -> str:
-    """无风险利率的来源备注；旧的校准结果没有 `rate_inputs`，照旧写法。"""
+def _rate_note(meta: dict, name: str, old: str) -> str:
+    """折现率一个输入的来源备注；旧的校准结果没有 `rate_inputs`，用 `old`。"""
     from ashare_data import rate_label
-    x = next((i for i in meta.get("rate_inputs") or [] if i["name"] == "无风险利率"), None)
-    return rate_label(x) if x else f"AkShare bond_zh_us_rate，{meta.get('rf_date', '?')}"
+    x = next((i for i in meta.get("rate_inputs") or [] if i["name"] == name), None)
+    return rate_label(x) if x else old
+
+
+def _rf_note(meta: dict) -> str:
+    return _rate_note(meta, "无风险利率", f"AkShare bond_zh_us_rate，{meta.get('rf_date', '?')}")
 
 
 def build(cal: dict, path: str) -> dict:
@@ -426,7 +430,7 @@ def build(cal: dict, path: str) -> dict:
         r+=2
     r=sec(r,"六、DCF 参数")
     DP=[("无风险利率 Rf（中债10Y）",DC["rf"],PCT2,_rf_note(M)),
-        ("股权风险溢价 ERP",DC["erp"],PCT2,"中国 A 股常规 6–8%，默认取下限"),
+        ("股权风险溢价 ERP",DC["erp"],PCT2,_rate_note(M,"股权风险溢价","固定假设")),
         ("Beta（5年对上证综指回归+Blume）",DC["beta"],"0.000",f"原始 {M['beta_raw']}，样本 {M['beta_n']} 个交易日"),
         ("股权成本 Ke",None,PCT2,"Ke = Rf + Beta × ERP"),
         ("债务成本 Kd（税前）",DC["kd"],PCT2,
@@ -434,7 +438,7 @@ def build(cal: dict, path: str) -> dict:
          "现金远超有息负债时财务费用净额为负，倒推利率无意义，此时只用下限"),
         ("债务权重 D/(D+E)",DC["wd"],PCT2,f"按实际资本结构算：有息负债 ÷（有息负债 + 现价×总股本）。若你相信内在价值远低于现价，此权重应上调"),
         ("WACC",None,PCT2,"WACC = (1−Wd)×Ke + Wd×Kd×(1−t)"),
-        ("永续增长率 g",DC["g"],PCT2,"中国名义 GDP 长期中枢"),
+        ("永续增长率 g",DC["g"],PCT2,"取 3% 与十年期国债利率的较小者：长期增长不应快于无风险利率"),
         ("终值所得税率 t_term",DC["t_term"],PCT2,"永续期不应假设税收优惠永存"),
         ("期中折现开关（1=是 0=否）",DC["midyear"],"0","现金流全年均匀发生时取 1"),
         ("估值基准日滚动年数",DC["roll"],"0.000",f"{PR['annual'][-1][:4]}-12-31 → {M['asof']}"),
