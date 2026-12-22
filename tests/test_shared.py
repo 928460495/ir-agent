@@ -409,6 +409,8 @@ def _value(monkeypatch, tmp_path, cli):
 
 
 def test_阶段四撰写辩论改稿共用一个材料会话_花费计在同一处(monkeypatch, tmp_path):
+    from ir_agent import models
+    monkeypatch.setitem(models.DEFAULTS, "patch", "sonnet")      # 改稿与其余同一个模型时才共用会话（默认是 haiku，各开各的）
     cli = CLI(); _, go = _value(monkeypatch, tmp_path, cli)
     res = go()
     assert [x.parent for x in cli.calls] == [None, "sid-0", "sid-0", "sid-0"]

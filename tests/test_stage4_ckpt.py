@@ -59,7 +59,7 @@ def _wire(monkeypatch, calls: _Calls):
                       verdict="成立" if calls.upheld else "不成立", sentences=(1,))
         return DebateResult(challenges=[c], rounds=1)
 
-    def revise_in_loop(cat, body, challenges, client, materials="", out=None):
+    def revise_in_loop(cat, body, challenges, client, materials="", out=None, **_):
         calls.revise += 1
         if calls.revise_fail:
             calls.revise_fail -= 1

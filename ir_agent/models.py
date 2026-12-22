@@ -8,7 +8,8 @@
 - `final_judgment` / `final_report`：判断项、研报的终审，各跑一次、之后只剩人看，用最强的模型。写 `none` 关闭。
 - `default`：其余（定性撰写与审核、辩论、简报、研报首稿）。审核是质量来源，不降档。
 
-`collect`、`patch` 要先试跑达标才改默认；终审用 opus 已对照过（同一份提示词，Sonnet 查不出 Opus 那几条）。
+2026-12-22 试跑（NVDA）：`patch` 用 haiku 达标（回写 $1.22 对 $2.51，三轮、无争议），已改默认；`collect` 用 haiku
+没达标（因子合计 $1.49 对 $1.93，只省两成多，耗时近三倍），仍用 sonnet。终审用 opus 已对照过（同一份提示词，Sonnet 查不出 Opus 那几条）。
 
 优先级：`--model-for 角色=模型` > `--model` > 默认表。**`--model` 不影响终审** ——「整体换成 sonnet」不该把最后一关
 悄悄降级，要换只能点名。
@@ -20,7 +21,7 @@ from dataclasses import dataclass, field
 # 材料复用缓存（`shared`，2026-12-21）默认开不开；对照试跑达标后再改成 True
 SHARE_DEFAULT = False
 
-DEFAULTS = {"collect": "sonnet", "judgment": "sonnet", "patch": "sonnet", "default": "sonnet",
+DEFAULTS = {"collect": "sonnet", "judgment": "sonnet", "patch": "haiku", "default": "sonnet",
             "final_judgment": "opus", "final_report": "opus"}
 FINAL_ROLES = ("final_judgment", "final_report")
 REFILLED = "Haiku 漏采，由 Sonnet 补采"    # 补采到的因子在说明里带这句（gaps.collect 写、full 计数）

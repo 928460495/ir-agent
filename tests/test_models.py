@@ -18,9 +18,9 @@ BASE = ["NVDA", "--year", "2026"]
 
 @pytest.mark.real_finals
 def test_默认表():
-    assert models.DEFAULTS == {"collect": "sonnet", "judgment": "sonnet", "patch": "sonnet",
+    assert models.DEFAULTS == {"collect": "sonnet", "judgment": "sonnet", "patch": "haiku",
                                "default": "sonnet", "final_judgment": "opus", "final_report": "opus"}
-    assert models.resolve(None, "patch") == "sonnet" and models.resolve(None, "final_report") == "opus"
+    assert models.resolve(None, "patch") == "haiku" and models.resolve(None, "final_report") == "opus"
 
 
 @pytest.mark.real_finals
