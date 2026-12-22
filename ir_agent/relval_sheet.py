@@ -322,7 +322,25 @@ def _football(res: RelvalResult, dcf_res, w: _W) -> None:
     w.ws.add_chart(bc, f"F{hdr}")
 
 
-def write_sheet(path: str, res: RelvalResult, dcf_res) -> None:
+def _history(hist, w: _W) -> None:
+    """近五年自身历史分位（A 股，只作参考）。"""
+    from ir_agent.operators.hist_pctl import NAMES
+
+    w.title("附：近五年自身历史分位（和公司自己的过去比，不是同业分位；只作参考，不进定价）")
+    w.row("倍数", "当前值", "近五年中位数", "自身历史分位", "有效天数", bold=True, fill=P_B)
+    for k, s in hist.stats.items():
+        w.row(NAMES[k], float(s.now), float(s.median), round(float(s.pctl)), s.n, fmt=NUM)
+    if hist.np_change is not None:
+        w.row("归母净利润变化", float(hist.np_change), "滚动十二个月，窗口首尾相比（市值 ÷ PE 反推）", fmt=PCT)
+    w.row("口径", f"截至 {hist.day.isoformat()}，窗口内 {hist.obs_days} 个交易日"
+                  + (f"，其中亏损 {hist.neg_days} 天已从 PE 剔除" if hist.neg_days else "")
+                  + "；PB 用当日已披露的最近一期归母净资产，日后重述过会有偏差")
+    for n in hist.notes + hist.alerts:
+        w.row("说明", n)
+    w.gap()
+
+
+def write_sheet(path: str, res: RelvalResult, dcf_res, hist=None) -> None:
     """在 DCF 工作簿末尾写（或重写）「9_相对估值」页。"""
     wb = load_workbook(path)
     if SHEET in wb.sheetnames:
@@ -335,6 +353,8 @@ def write_sheet(path: str, res: RelvalResult, dcf_res) -> None:
     w = _W(ws)
     _header(res, w)
     _comps(res, w)
+    if hist is not None:
+        _history(hist, w)
     specs = [s for kind in REG_SPEC if (s := _regression(res, w, kind))]
     _football(res, dcf_res, w)
     for s in specs:                         # 每张散点图挂在各自样本表的右侧

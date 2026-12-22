@@ -295,6 +295,7 @@ def test_研报撰写失败_旧的研报正文争议记录不进产物清单(tmp
     monkeypatch.setattr(dcf, "run", lambda *a, **k: res)
     monkeypatch.setattr(dcf, "to_facts", lambda *a, **k: [])
     monkeypatch.setattr(full, "_relative_valuation", lambda *a, **k: (None, []))
+    monkeypatch.setattr(full, "_history_valuation", lambda *a, **k: (None, []))
     # 撰写失败：返回 full=None（真实的 _write_full_report 会先清掉旧记录，这里钉住清单本身的守卫）
     monkeypatch.setattr(full, "_write_full_report",
                         lambda *a, **k: (None, 0.0, "完整研报（撰写失败）", "", ""))
@@ -357,6 +358,7 @@ def _value_with_debate(tmp_path, monkeypatch, *, debate_md: str, dnote: str, ext
     monkeypatch.setattr(dcf, "run", lambda *a, **k: res)
     monkeypatch.setattr(dcf, "to_facts", lambda *a, **k: [])
     monkeypatch.setattr(full, "_relative_valuation", lambda *a, **k: (None, []))
+    monkeypatch.setattr(full, "_history_valuation", lambda *a, **k: (None, []))
     monkeypatch.setattr(full, "audit", lambda body, *a, **k: SimpleNamespace(with_sources=lambda: body))
     monkeypatch.setattr(full, "_write_full_report",
                         lambda *a, **k: (seen.update(k) if seen is not None else None) or (

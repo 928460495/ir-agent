@@ -2560,7 +2560,7 @@ def _catalog_periods(r) -> tuple[str, ...]:
     """
     # 提示词侧事实族：由摘要类提示词（corpus.consensus_prompt、
     # dcf_res.summary()）直接递给模型的占位符，其期间清单里必须有。
-    PROMPT_SIDE = ("consensus.", "consensus_check.", "valuation.")
+    PROMPT_SIDE = ("consensus.", "consensus_check.", "valuation.", "hist.")
     extra = sorted({per for key, per in r.ledger._facts          # noqa: SLF001
                     if key.startswith(PROMPT_SIDE)})
     spot = next((f.period for f in (r.quotes.facts if r.quotes else [])
@@ -4118,8 +4118,13 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
             for f in relval.to_facts(rel_res, as_of):
                 r.ledger.put(f)
             md["相对估值"] = rel_res.summary()
+        hist, hist_skipped = _history_valuation(code, r, as_of)
+        skipped += hist_skipped
+        if hist is not None:
+            md["自身历史估值"] = hist.prompt()
+        if rel_res is not None:
             try:
-                relval_sheet.write_sheet(dcf_res.workbook, rel_res, dcf_res)
+                relval_sheet.write_sheet(dcf_res.workbook, rel_res, dcf_res, hist=hist)
             except Exception as e:                          # noqa: BLE001
                 skipped.append(f"相对估值页未写入工作簿（{e.__class__.__name__}: "
                                f"{str(e)[:120]}）")
@@ -4157,7 +4162,8 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         full, cost, ferr, debate_md, dnote = _write_full_report(
             code, r, body, model, dcf_res, out,
             caveat=caveat,
-            relval_summary=(rel_res.summary() if rel_res is not None else ""),
+            relval_summary="\n\n".join(x for x in (rel_res.summary() if rel_res is not None else "",
+                                                  hist.prompt() if hist is not None else "") if x),
             ck_notes=skipped)
         if ferr:
             skipped.append(ferr)
@@ -4284,6 +4290,34 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
     skipped += [f"相对估值：回归 {relval.REG_SPEC[k][2]} 不可用 —— {g.why}"
                 for k, g in regs.items() if not g.usable]
     return res, skipped
+
+
+def _history_valuation(code: str, r, as_of: date):
+    """近五年自身历史估值分位，算出来就入账。返回 (结果或 None, 清单条目)，不抛出。
+
+    **只在估值阶段调用**：判断项阶段的账本里没有它，它就进不了定价（用户 2026-12-22：只作参考）。
+    """
+    from ir_agent.operators import hist_pctl
+    from ir_agent.operators.ttm import latest_visible
+    from ir_agent.sources import valuation_history
+    from ir_agent.sources.fetch_status import SourceError
+
+    try:
+        days, sid = valuation_history.fetch(code, as_of, r.store)
+        facts = r.ledger._facts                              # noqa: SLF001
+        equity = [f for (k, _), fs in facts.items() if k == "equity_attr_parent" for f in fs if f.as_of <= as_of]
+        pe = max((f for (k, _), fs in facts.items() if k == "pe_ttm" for f in fs if f.as_of <= as_of),
+                 key=lambda f: f.period, default=None)
+        h = hist_pctl.compute(days, equity, as_of, pe, latest_visible(r.ledger, "net_profit_ttm", as_of))
+    except SourceError as e:
+        return None, [f"自身历史估值（{e}，建议稍后重跑）"]
+    except Exception as e:                                  # noqa: BLE001 —— 只作参考，不能拖垮研报
+        return None, [f"自身历史估值（{e.__class__.__name__}: {str(e)[:160]}）"]
+    if not h.stats:
+        return None, [f"自身历史估值（{h.why}）"]
+    for f in h.facts(sid):
+        r.ledger.put(f)
+    return h, [f"自身历史估值提醒：{a}" for a in h.alerts]
 
 
 def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",

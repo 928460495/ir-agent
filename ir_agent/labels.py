@@ -6,7 +6,7 @@ from __future__ import annotations
 _SOURCES = {
     "sec_companyfacts": "SEC 财报数据", "sec_xbrl_instance": "SEC 财报附注数据", "sec_": "SEC",
     "eastmoney_report": "东方财富研报", "eastmoney": "东方财富财报", "em_g_": "东方财富财报",
-    "em_macro": "东方财富宏观", "em_mainop": "东方财富主营构成", "annual_segments": "年报分部与产销量表", "em_rates": "东方财富利率", "em_beta": "东方财富行情（β）", "em_": "东方财富",
+    "em_macro": "东方财富宏观", "em_mainop": "东方财富主营构成", "annual_segments": "年报分部与产销量表", "em_rates": "东方财富利率", "em_valuation_hist": "东方财富历史估值", "em_beta": "东方财富行情（β）", "em_": "东方财富",
     "sina": "新浪财经", "tencent": "腾讯行情", "fmp_analyst": "FMP 一致预期", "fmp_": "FMP", "sina_us": "新浪财经美股日线", "tencent_us": "腾讯美股行情", "tiingo": "Tiingo 行情",
     "fred_": "美联储 FRED", "calc_": "账本计算", "comps": "同业可比", "industry_agg": "行业聚合",
     "cn_consensus_em": "东方财富盈利预测汇总", "cn_consensus_ths": "同花顺盈利预测汇总",
