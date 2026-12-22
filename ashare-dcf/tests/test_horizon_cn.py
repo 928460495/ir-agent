@@ -166,3 +166,14 @@ def test_永续增长率不是3时_敏感性表中心格仍等于基准(tmp_path
     cal["dcf"]["g"] = 0.0152
     fails, _ = V.verify(_build(tmp_path, cal), quiet=True)
     assert fails == []
+
+
+def test_原生模拟运算表的永续增长率以生效值为中心(tmp_path):
+    import ashare_datatable as DT
+    cal = cal10()
+    cal["dcf"]["g"] = 0.0152
+    p = _build(tmp_path, cal)
+    DT.add(p)
+    ws = load_workbook(p)["1_假设"]
+    heads = [r for r in range(1, ws.max_row + 1) if str(ws.cell(r, 1).value or "").endswith("永续 g")]
+    assert len(heads) == 2 and all(ws.cell(r, 5).value == 0.0152 for r in heads)
