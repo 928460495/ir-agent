@@ -47,12 +47,17 @@ def ntm_eps(cons, fye_mmdd: str, as_of: date, source: str = "FMP") -> tuple[Deci
 
 
 def ntm_from_ledger(led: FactLedger, fye_mmdd: str, as_of: date) -> tuple[Decimal, str] | None:
-    """本司 NTM：取账本里已落的一致预期 `consensus.eps@<年>FY`（A 股研报中位数）。"""
+    """本司 NTM：取账本里已落的一致预期 `consensus.eps@<年>FY`（A 股研报中位数，研报缺位时是第二来源均值）。"""
     fy0 = fiscal_year(as_of, fye_mmdd)
     eps = {}
     for y in (fy0, fy0 + 1):
         try:
-            eps[y] = SimpleNamespace(median=led.get("consensus.eps", f"{y}FY", as_of=as_of).value)
+            f = led.get("consensus.eps", f"{y}FY", as_of=as_of)
+            eps[y] = SimpleNamespace(median=f.value)
         except (KeyError, LookAheadError):
             return None
+    if f.source_id.startswith("cn_consensus"):          # 研报缺位、用第二来源顶上的（同业仍是研报中位数）
+        from ir_agent.labels import source_label
+        return ntm_eps(SimpleNamespace(eps=eps, stat="均值"), fye_mmdd, as_of,
+                       source=f"备用来源：{source_label(f.source_id)}，同业用的是研报中位数")
     return ntm_eps(SimpleNamespace(eps=eps, stat="中位"), fye_mmdd, as_of, source="东财研报")

@@ -114,10 +114,14 @@ def _load_external(code: str, r, as_of: date) -> tuple[str, str, str]:
         cp, cs, fetch_notes = C.gather(as_of=as_of, code=code, path=path)
     except Exception as e:                                  # noqa: BLE001
         return "", "", f"外部资料（{e.__class__.__name__}: {e}）"
+    from ir_agent.sources import cn_consensus
+    store = getattr(r, "store", None)           # 没有存档目录就不用第二来源：之后的阶段读不回来，占位符会解析不了
+    cs, cs_notes = cn_consensus.settle(cs, cn_consensus.fetch(code, as_of, store) if cs is not None and store is not None else None)
     r.corpus, r.consensus = cp, cs
     if cs is not None and cs.has_data():
         from ir_agent.sources.reports import consensus_facts
-        for f in consensus_facts(cs):
+        for f in consensus_facts(cs, source_id=cs.source_id or "eastmoney_report") + (
+                cn_consensus.check_facts(cs.check) if cs.check is not None else []):
             r.ledger.put(f)
     md = _external_md(cp, cs)
     # **缺什么都要说出来，一致预期也不例外。** 原来只为「一篇研报都没
@@ -139,6 +143,9 @@ def _load_external(code: str, r, as_of: date) -> tuple[str, str, str]:
     if (hosts := tls_since(tls_at)):
         notes.append("东财研报：证书校验失败，已降级为不校验取数（主机 " + "、".join(hosts)
                      + "）—— 内容可能被中间人篡改，引用前核对")
+    if not notes and cs_notes:                  # 什么都没缺，只是两个来源对不上或用了备用来源
+        return md, C.consensus_prompt(cs), "外部资料（提醒：" + "；".join(cs_notes) + "）"
+    notes += cs_notes
     if notes:
         some = cp.docs or (cs is not None and cs.has_data())       # 取到了一部分：不能写成「未生成」
         return md, C.consensus_prompt(cs), f"外部资料（{'部分缺失：' if some else ''}" + "；".join(notes) + "）"
@@ -2553,7 +2560,7 @@ def _catalog_periods(r) -> tuple[str, ...]:
     """
     # 提示词侧事实族：由摘要类提示词（corpus.consensus_prompt、
     # dcf_res.summary()）直接递给模型的占位符，其期间清单里必须有。
-    PROMPT_SIDE = ("consensus.", "valuation.")
+    PROMPT_SIDE = ("consensus.", "consensus_check.", "valuation.")
     extra = sorted({per for key, per in r.ledger._facts          # noqa: SLF001
                     if key.startswith(PROMPT_SIDE)})
     spot = next((f.period for f in (r.quotes.facts if r.quotes else [])

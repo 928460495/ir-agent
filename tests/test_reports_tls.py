@@ -71,6 +71,7 @@ def test_研报降级写进产物清单(monkeypatch):
     from ir_agent import full
 
     class _Cs:
+        as_of, source_id = date(2026, 9, 14), ""
         def has_data(self):
             return True
 
@@ -86,7 +87,7 @@ def test_研报降级写进产物清单(monkeypatch):
     monkeypatch.setattr(C, "gather", gather)
     monkeypatch.setattr(C, "consensus_prompt", lambda cs: "")
     monkeypatch.setattr(full, "_external_md", lambda *a, **k: "")
-    monkeypatch.setattr(R, "consensus_facts", lambda cs: [])
+    monkeypatch.setattr(R, "consensus_facts", lambda cs, **k: [])
     _, _, err = full._load_external("600183", _R(), date(2026, 9, 14))
     assert "证书校验失败" in err and "reportapi.eastmoney.com" in err
 
@@ -110,6 +111,7 @@ def test_同进程第二次只报本次新增的降级(monkeypatch):
     from ir_agent import full
 
     class _Cs:
+        as_of, source_id = date(2026, 9, 14), ""
         def has_data(self):
             return True
 
@@ -123,7 +125,7 @@ def test_同进程第二次只报本次新增的降级(monkeypatch):
     monkeypatch.setattr(C, "gather", lambda **kw: (_Cp(), _Cs(), []))
     monkeypatch.setattr(C, "consensus_prompt", lambda cs: "")
     monkeypatch.setattr(full, "_external_md", lambda *a, **k: "")
-    monkeypatch.setattr(R, "consensus_facts", lambda cs: [])
+    monkeypatch.setattr(R, "consensus_facts", lambda cs, **k: [])
     _, _, err = full._load_external("600183", _R(), date(2026, 9, 14))
     assert "old.example.com" not in (err or "")
 
@@ -136,6 +138,7 @@ def test_同一主机第二次降级也要报(monkeypatch):
     from ir_agent import full
 
     class _Cs:
+        as_of, source_id = date(2026, 9, 14), ""
         def has_data(self):
             return True
 
@@ -151,7 +154,7 @@ def test_同一主机第二次降级也要报(monkeypatch):
     monkeypatch.setattr(C, "gather", gather)
     monkeypatch.setattr(C, "consensus_prompt", lambda cs: "")
     monkeypatch.setattr(full, "_external_md", lambda *a, **k: "")
-    monkeypatch.setattr(R, "consensus_facts", lambda cs: [])
+    monkeypatch.setattr(R, "consensus_facts", lambda cs, **k: [])
     for _ in range(2):
         _, _, err = full._load_external("600183", _R(), date(2026, 9, 14))
         assert "reportapi.eastmoney.com" in (err or "")

@@ -93,6 +93,8 @@ LABELS = {
     # 可比 —— comps_facts 写入的键。没有标签就会在提示词里显示成裸 key，
     # 模型看到 "pb.percentile" 而不是「PB 同业分位」，用错的概率明显更高。
     "peer_count": "可比公司家数",
+    "consensus_check.eps": "每股收益一致预期（第二来源均值，只作核对，不与主口径混算）",
+    "consensus_check.brokers": "一致预期第二来源的机构数（不与主口径相加）",
     **{f"{m}.percentile": f"{lab} 同业分位" for m, lab in (
         ("pb", "PB"), ("pe_ttm", "PE(TTM)"), ("roe", "ROE"),
         ("net_margin", "净利率"), ("gross_margin", "毛利率"),

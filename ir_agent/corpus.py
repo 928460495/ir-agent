@@ -133,6 +133,39 @@ def no_consensus(c: R.Consensus | None, *, prompt: bool) -> str:
     return "一致预期：近半年给出盈利预测的券商不足两家，不构成一致预期 —— 无从对照"
 
 
+def _head(c: R.Consensus, reports: str) -> str:
+    if c.backup:
+        return f"一致预期（⚠ 备用来源：{c.provider}，{c.stat}；券商研报这次用不上，这不是研报中位数）"
+    return f"一致预期（{c.provider}）" if c.provider else reports
+
+
+def _check_prompt(c: R.Consensus) -> list[str]:
+    """第二来源的核对值，只有占位符。"""
+    if c.check is None or not c.check.has_data():
+        return []
+    from ir_agent.sources.cn_consensus import far
+    wide = far(c)
+    out = [f"  第二来源核对（{c.check.provider}，{c.check.stat}；与上面的{c.stat}数口径不同，不得混算，家数不得相加）："]
+    out += [f"  FY{y}　EPS [[consensus_check.eps@{y}FY]]（[[consensus_check.brokers@{y}FY]]）"
+            + ("　⚠ 两个来源相差超过一成，引用一致预期时要写明这一差距" if y in wide else "") for y in sorted(c.check.eps)]
+    return out
+
+
+def _check_md(c: R.Consensus) -> list[str]:
+    k = c.check
+    if k is None:
+        return []
+    if not k.has_data():
+        why = {"error": f"没取到（{k.why}）", "stale": "只有当前值，分析时点距今超过三天，不能用",
+               "none": f"{k.provider}没有机构预测"}.get(k.status, f"{k.provider}给出预测的机构不足两家")
+        return [f"  第二来源：{why} —— 上面的数未核对"]
+    from ir_agent.sources.cn_consensus import far
+    wide = far(c)
+    return [f"  第二来源（{k.provider}，{k.stat}；口径不同，只作核对）："] + [
+        f"  FY{y} EPS {k.stat} {e.median:.2f}（{e.n} 家）" + ("　⚠ 与上面相差超过 10%" if y in wide else "")
+        for y, e in sorted(k.eps.items())]
+
+
 def consensus_prompt(c: R.Consensus | None) -> str:
     """给模型看的一致预期: **只有占位符，没有读数**。
 
@@ -141,21 +174,22 @@ def consensus_prompt(c: R.Consensus | None) -> str:
     """
     if c is None or not c.has_data():
         return no_consensus(c, prompt=True)
-    lines = ["一致预期（窗口内若干篇研报，覆盖若干家券商，每家取最新一篇）",
+    head = _head(c, "一致预期（窗口内若干篇研报，覆盖若干家券商，每家取最新一篇）")
+    lines = [head,
              "  ⚠ 卖方预测仅作本报告结论的**对照**，"
              "不得作为本报告任何假设的依据。"]
     for y in sorted(c.eps):
         lines.append(
-            f"  FY{y}　EPS 中位 [[consensus.eps@{y}FY]]"
-            f"（覆盖 [[consensus.brokers@{y}FY]]，区间 "
-            f"[[consensus.eps_low@{y}FY]]~[[consensus.eps_high@{y}FY]]）")
+            f"  FY{y}　EPS {c.stat} [[consensus.eps@{y}FY]]"
+            f"（覆盖 [[consensus.brokers@{y}FY]]"
+            + (f"，区间 [[consensus.eps_low@{y}FY]]~[[consensus.eps_high@{y}FY]]）" if c.eps[y].low is not None else "）"))
     for y in sorted(c.drift):
         lines.append(f"  FY{y}　较早前的一致预期已修正 "
                      f"[[consensus.eps_revision@{y}FY]]"
                      f" —— 修正方向本身是信息，值得在正文中解释")
     if c.ratings:
         lines.append("  评级分布见看板（评级是他人观点，不入账本）")
-    return "\n".join(lines)
+    return "\n".join(lines + _check_prompt(c))
 
 
 def consensus_md(c: R.Consensus | None) -> str:
@@ -163,12 +197,13 @@ def consensus_md(c: R.Consensus | None) -> str:
     否则下游会拿它当论据。"""
     if c is None or not c.has_data():
         return no_consensus(c, prompt=False)
-    lines = [f"一致预期（近 {c.window_days} 天 {c.n_reports} 篇研报，每家券商取最新一篇）",
+    head = _head(c, f"一致预期（近 {c.window_days} 天 {c.n_reports} 篇研报，每家券商取最新一篇）")
+    lines = [head,
              "  ⚠ 卖方预测仅作本报告结论的**对照**，"
              "不得作为本报告任何假设的依据。"]
     for y, e in sorted(c.eps.items()):
-        lines.append(f"  FY{y} EPS 中位 {e.median}（{e.n} 家，"
-                     f"区间 {e.low}~{e.high}，离散 {e.spread:.0%}）")
+        lines.append(f"  FY{y} EPS {c.stat} {e.median if e.low is not None else round(e.median, 2)}（{e.n} 家"
+                     + (f"，区间 {e.low}~{e.high}，离散 {e.spread:.0%}）" if e.low is not None else "）"))
     for y, (prev, now) in sorted(c.drift.items()):
         if prev.median:
             d = (now.median - prev.median) / prev.median
@@ -179,4 +214,4 @@ def consensus_md(c: R.Consensus | None) -> str:
         lines.append("  评级分布：" +
                      "、".join(f"{k} {v} 家" for k, v in
                                sorted(c.ratings.items(), key=lambda x: -x[1])))
-    return "\n".join(lines)
+    return "\n".join(lines + _check_md(c))
