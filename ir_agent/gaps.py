@@ -559,6 +559,10 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
             if again.status != MISSING:
                 again.note += f"；{models.REFILLED}"
                 got = again
+            elif not again.web_done:
+                # 补采没正常跑完（额度、断网）：便宜模型的「没搜到」不能存成定论，下次重跑还要再采
+                got.note += f"；补采没跑完（{again.note[:120]}）"
+                return got
         if web_cache is not None:
             web_cache.put(f, got, list(corpus.docs[n0:]) if corpus is not None else [], prompt)
         return got

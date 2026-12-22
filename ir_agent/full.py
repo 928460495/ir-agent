@@ -3811,7 +3811,8 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
         assume_review.dump_review(a.judge_review, passed=True), encoding="utf-8")
     (out / ASSUMPTIONS_ROUNDS_MD).write_text(
         assume_review.rounds_markdown(
-            a.judge_rounds, escalation=getattr(getattr(a, "loop", None), "escalation", None)),
+            a.judge_rounds, escalation=getattr(getattr(a, "loop", None), "escalation", None),
+            final=getattr(a, "final", None)),
         encoding="utf-8")
     if getattr(a, "loop", None) is not None:
         from ir_agent import review_loop
@@ -3851,7 +3852,8 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
 
     (out / ASSUMPTIONS_ROUNDS_MD).write_text(
         assume_review.rounds_markdown(
-            e.rounds, escalation=getattr(getattr(e, "loop", None), "escalation", None)),
+            e.rounds, escalation=getattr(getattr(e, "loop", None), "escalation", None),
+            final=getattr(e, "final", None)),
         encoding="utf-8")
     arts["判断项审核各轮记录"] = str(out / ASSUMPTIONS_ROUNDS_MD)
     # 底稿原文与 JSON 出自同一稿（2026-12-13）：停下时选定的稿优先；否则各轮记录的最后一稿

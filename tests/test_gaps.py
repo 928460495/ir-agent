@@ -1177,3 +1177,23 @@ class TestRefill:
         collect(_Client(""), [d], FactLedger(), Corpus(as_of=AS_OF), "电子/元件", AS_OF, judge=Judge(),
                 fallback=_Client(_REPLY), web_cache=cache)
         assert len(put) == 1 and put[0][0].status == gaps.EXTERNAL and len(put[0][1]) == 2
+
+
+def test_补采没跑完_不进检查点_说明写明(monkeypatch):
+    """额度中途用尽：Haiku 的「没搜到」不能存成定论，否则额度恢复后重跑也不再补采。"""
+    from ir_agent.clients.claude_cli import ClaudeCliError
+    put = []
+    cache = type("C", (), {"get": lambda *a: None, "put": lambda self, *a: put.append(a)})()
+    d = Decomposition(target="revenue_growth", op=Op.MULTIPLY,
+                      factors=[Factor(key="capacity", label="名义产能", unit="变化率", source_hint="")])
+
+    def boom(p):
+        raise ClaudeCliError("额度用尽")
+
+    def go(strong):
+        return collect(_Client(""), [d], FactLedger(), Corpus(as_of=AS_OF), "电子/元件", AS_OF, judge=Judge(),
+                       fallback=strong, web_cache=cache)["capacity"]
+    fd = go(boom)
+    assert put == [] and fd.status == gaps.MISSING and "补采没跑完" in fd.note and "额度用尽" in fd.note
+    go(_Client(""))                                        # 补采正常跑完、确实没有：可以存
+    assert len(put) == 1

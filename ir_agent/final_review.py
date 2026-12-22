@@ -43,6 +43,10 @@ class Record:
     loop: object = None             # 改稿那一轮的 LoopResult；没开时为 None
     fixed: list | None = None       # 与 verdicts 对应：该句改了没有；没开改稿轮时为 None
     disputes: int = 0               # 改稿与升级之后仍有争议的条数（研报：正文带标记继续）
+    # 没有落实的致命（`verdicts` 的下标）：句子一字未动，又不是第二审核者撤销的。复查者正是先前放过它的那个
+    # 模型，它判「通过」不算数（代码终审 I1）
+    unresolved: list = field(default_factory=list)
+    prior: dict = field(default_factory=dict)      # 终审之前那次循环的升级记录：改稿后仍要给签名人看（I4）
 
     @property
     def fatal(self) -> list[Verdict]:
@@ -57,8 +61,17 @@ class Record:
         """看被点名的句子在改后的稿里还在不在原样 —— 只说改没改，改得对不对由审核者判。"""
         old = {i: s.text.strip() for i, s in enumerate(S.split(before), 1)}
         grown = len(S.split(after)) > len(old)
-        self.fixed = [any(old.get(n) and old[n] not in after for n in v.sentences) or (v.new and grown)
-                      for v in self.verdicts]
+        # 按出现次数比：「依据同上。」这类短句别处也有，不能因为还找得到就当没改
+        self.fixed = [any(old.get(n) and after.count(old[n]) < before.count(old[n]) for n in v.sentences)
+                      or (v.new and grown) for v in self.verdicts]
+
+    def close_round(self, before: str, after: str, last_levels: dict, disputed: set, key=lambda v: (v.kind, v.subject)):
+        """改稿轮结束：记下改没改，挑出没落实的致命。`last_levels` 是复查者最后一次的结论 {条目: 级别}：
+        复查仍判致命、升级后又不在争议里的，是第二审核者撤销或亲改解决的，不算没落实。"""
+        self.mark_fixed(before, after)
+        self.unresolved = [i for i, v in enumerate(self.verdicts)
+                           if v.level == "致命" and not self.fixed[i] and key(v) not in disputed
+                           and last_levels.get(key(v)) != "致命"]
 
 
 def file_name(stage: str) -> str:
@@ -71,12 +84,15 @@ def summary_line(rec: Record) -> str:
         return f"终审（{rec.stage}）：已关闭"
     if rec.status == "skipped":
         return f"⚠ 终审（{rec.stage}，{rec.model}）未完成：{rec.note}"
-    n = {lv: sum(v.level == lv for v in rec.verdicts) for lv in ("致命", "提醒", "待采集")}
-    return (f"终审（{rec.stage}，{rec.model}）：致命 {n['致命']} 条、提醒 {n['提醒']} 条、待采集 {n['待采集']} 条，"
-            f"详见 {file_name(rec.stage)}"
+    n = {lv: sum(v.level == lv for v in rec.verdicts) for lv in ("致命", "提醒", "待采集", UNANSWERED_LEVEL)}
+    left = n[UNANSWERED_LEVEL]
+    warn = "⚠ " if left or rec.disputes or rec.unresolved else ""
+    return (f"{warn}终审（{rec.stage}，{rec.model}）：致命 {n['致命']} 条、提醒 {n['提醒']} 条、待采集 {n['待采集']} 条"
+            + (f"、未作答 {left} 条" if left else "") + f"，详见 {file_name(rec.stage)}"
+            + (f"；{len(rec.unresolved)} 条致命没有改" + (f"（{rec.note.splitlines()[0]}）" if rec.note else "")
+               if rec.unresolved else "")
             + (f"；{rec.disputes} 项改后仍有争议，相关句子带「待人工裁决」标记，见 争议记录_{REPORT_MODULE}.md"
-               if rec.disputes else "")
-            + (f"；致命项没有改：{rec.note}" if rec.fatal and rec.fixed is None and rec.note else ""))
+               if rec.disputes else ""))
 
 
 def item_lines(rec: Record) -> list[str]:
@@ -162,7 +178,8 @@ def report_prompt(*, materials: str, facts: str, handled: list[str], draft: str)
             + f"\n\n**待终审正文（已编句号）**\n{S.numbered(draft)}\n")
 
 
-_HEAD = re.compile(r"^[ \t>*#-]*\[问题\s*(\d+)\][ \t*]*(.*)$", re.M)
+# 条目开头：[问题 1]、【问题 1】、**问题 1**；不带括号的要紧跟着级别才算（正文里也会写「问题 1」）
+_HEAD = re.compile(r"^[ \t>*#-]*(?:[\[【]\s*问题\s*(\d+)\s*[\]】]|问题\s*(\d+)(?=[ \t*：:、.]*(?:致命|提醒)))[ \t*：:]*(.*)$", re.M)
 _FIELD = re.compile(r"^[ \t*]*(原文|依据|理由与建议)[ \t*]*[:：][ \t*]*", re.M)
 
 
@@ -172,23 +189,27 @@ def parse_report(raw: str, draft: str) -> list[Finding] | None:
     句号越界、缺失，或与所引原文对不上时，以原文定位为准 —— 不能去改没被质疑的句子。"""
     heads = list(_HEAD.finditer(raw))
     if not heads:
-        return [] if "未见实质问题" in raw else None
+        # 整段就是这一句才算没有问题；「有一处致命……其余未见实质问题」是格式不对，要补答（I3）
+        plain = re.sub(r"[\s*#>\-。.！]", "", raw)
+        return [] if plain == "未见实质问题" else None
     n, out = len(S.split(draft)), []
     for h, nxt in zip(heads, [*heads[1:], None]):
-        level = next((lv for lv in ("致命", "提醒") if lv in h.group(2)), "")
-        if not level:
+        no, rest = h.group(1) or h.group(2), h.group(3)
+        lv = re.search(r"致命|提醒", rest)                       # 先出现的为准：「提醒（未到致命）」是提醒
+        if lv is None:
             return None
+        level = lv.group(0)
         body = raw[h.end():nxt.start() if nxt else len(raw)]
         marks = list(_FIELD.finditer(body))
         part = {m.group(1): body[m.end():e.start() if e else len(body)].strip()
                 for m, e in zip(marks, [*marks[1:], None])}
         passage = part.get("原文", "")
-        said = re.split(r"[（(]", h.group(2))[0]              # 「S213（关联 S132）」只取前面的
+        said = re.split(r"[（(]", rest[rest.find("句"):] if "句" in rest else rest)[0]    # 「S213（关联 S132）」只取前面的
         given = [k for k in map(int, re.findall(r"S(\d+)", said)) if 1 <= k <= n]
         found = S.locate(draft, passage) if passage else []
         sents = given if given and (not found or set(given) & set(found)) else found
         why = "　".join(f"{k}：{part[k]}" for k in ("依据", "理由与建议") if part.get(k)) or body.strip()
-        out.append(Finding("终审", f"问题 {h.group(1)}", level, why, sentences=tuple(sents), passage=passage))
+        out.append(Finding("终审", f"问题 {no}", level, why, sentences=tuple(sents), passage=passage))
     return out
 
 
@@ -236,7 +257,7 @@ def report_step(cat, body: str, *, final, model: str, judge, patch, materials: s
     if lost:
         rec.note = "、".join(v.subject for v in lost) + " 无法定位原句，未改"
     todo = [v for v in rec.fatal if v.sentences]
-    if not todo:
+    if not rec.fatal:
         return body, rec
 
     done = resume.get("final_revised") or {}
@@ -244,26 +265,52 @@ def report_step(cat, body: str, *, final, model: str, judge, patch, materials: s
         for name, text in done["files"].items():
             if out is not None:
                 (Path(out) / name).write_text(text, encoding="utf-8")
-        rec.fixed, rec.disputes, rec.note = done["fixed"], done["disputes"], done["note"]
+        rec.fixed, rec.disputes, rec.unresolved, rec.note = (done[k] for k in ("fixed", "disputes", "unresolved", "note"))
         return done["body"], rec
-    items = [Challenge(index=int(v.subject.split()[-1]), kind=ChallengeKind.OTHER, passage=v.passage, objection=v.why,
-                       verdict="成立", rationale=v.why, sentences=v.sentences) for v in todo]
-    try:
-        new, disputes, _rounds, notes = revision.revise_in_loop(
-            cat, body, items, patch if patch is not None else judge, judge=judge, materials=materials, out=out,
-            max_rounds=1, module=REPORT_MODULE, loop_json=REPORT_LOOP_JSON, reminders=rec.reminders)
-    except (ClaudeCliError, revision.RevisionFailed) as e:
-        rec.note = "；".join(x for x in (rec.note, f"改稿没完成（{e.__class__.__name__}: {str(e)[:120]}）") if x)
-        return body, rec
-    rec.mark_fixed(body, new)
+    new, disputes = body, []
+    if todo:
+        items = [Challenge(index=int(v.subject.split()[-1]), kind=ChallengeKind.OTHER, passage=v.passage,
+                           objection=v.why, verdict="成立", rationale=v.why, sentences=v.sentences) for v in todo]
+        try:
+            new, disputes, rounds, notes = revision.revise_in_loop(
+                cat, body, items, patch if patch is not None else judge, judge=judge, materials=materials, out=out,
+                max_rounds=1, module=REPORT_MODULE, loop_json=REPORT_LOOP_JSON, reminders=rec.reminders)
+        except (ClaudeCliError, revision.RevisionFailed) as e:
+            rec.note = "；".join(x for x in (rec.note, f"改稿没完成（{e.__class__.__name__}: {str(e)[:120]}）") if x)
+            rec.unresolved = [i for i, v in enumerate(rec.verdicts) if v.level == "致命"]
+            return _flag(body, body, rec, [], out), rec              # 不存档：续跑从干净的正文重做改稿
+        last = rounds[-1].review.verdicts if rounds and rounds[-1].review else []
+        rec.close_round(body, new, {v.subject: v.level for v in last}, {d.item for d in disputes},
+                        key=lambda v: f"第 {v.subject.split()[-1]} 项")
+        rec.note = "\n".join(x for x in (rec.note, *notes) if x)
+    else:
+        rec.unresolved = [i for i, v in enumerate(rec.verdicts) if v.level == "致命"]
     rec.disputes = len(disputes)
-    rec.note = "\n".join(x for x in (rec.note, *notes) if x)
+    new = _flag(body, new, rec, disputes, out)
     if keep:
         names = (f"争议记录_{REPORT_MODULE}.md", REPORT_LOOP_JSON)
         files = {n: (Path(out) / n).read_text(encoding="utf-8") for n in names if out is not None and (Path(out) / n).exists()}
         keep("final_revised", {"of": _sha(rec.raw), "body": new, "note": rec.note, "fixed": rec.fixed,
-                               "disputes": rec.disputes, "files": files})
+                               "disputes": rec.disputes, "unresolved": rec.unresolved, "files": files})
     return new, rec
+
+
+def _flag(before: str, after: str, rec: Record, disputes: list, out) -> str:
+    """没落实的致命：正文那一句加「待人工裁决」标记，与升级后的争议写进同一份争议记录。定位不到的标在全稿末尾。"""
+    from ir_agent import escalation as E
+    from ir_agent import revision
+    if not rec.unresolved:
+        return after
+    old = [s.text for s in S.split(before)]
+    more = []
+    for i in rec.unresolved:
+        v = rec.verdicts[i]
+        at = tuple(k for n in v.sentences for k in S.locate(after, old[n - 1])[:1])      # 改稿后句号可能错位
+        more.append(E.Dispute(v.kind, v.subject, at, [f"终审：{v.line()}", "没有改：这一句在改稿后仍是原样"],
+                              anchor=E.anchor_of(v.subject)))
+    if out is not None:
+        E.write_record(Path(out), REPORT_MODULE, [*disputes, *more], howto=revision.HOWTO, rounds=1)
+    return E.mark(after, more, REPORT_MODULE)
 
 
 def valid_ck(key: str, x) -> bool:
@@ -273,7 +320,7 @@ def valid_ck(key: str, x) -> bool:
     if key == "final":
         return isinstance(x.get("model"), str) and isinstance(x.get("raw"), str)
     files = x.get("files")
-    return (all(isinstance(x.get(k), str) for k in ("of", "body", "note")) and isinstance(x.get("fixed"), list)
-            and isinstance(x.get("disputes"), int) and isinstance(files, dict)
+    return (all(isinstance(x.get(k), str) for k in ("of", "body", "note")) and isinstance(x.get("fixed"), (list, type(None)))
+            and isinstance(x.get("disputes"), int) and isinstance(x.get("unresolved"), list) and isinstance(files, dict)
             and all(k in (f"争议记录_{REPORT_MODULE}.md", REPORT_LOOP_JSON) and isinstance(v, str)
                     for k, v in files.items()))      # 只写回已知的两个文件名

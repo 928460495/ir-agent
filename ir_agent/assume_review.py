@@ -331,7 +331,7 @@ def dump_review(res: ReviewResult, *, passed: bool) -> str:
     return json.dumps({**res.to_json(), "passed": passed}, ensure_ascii=False, indent=2)
 
 
-def review_markdown(res: ReviewResult) -> list[str]:
+def review_markdown(res: ReviewResult, final=None) -> list[str]:
     """assumptions.md「判断项审核」一节：第几轮通过；提醒、待采集逐条列（带建议）；
     通过只给条数。"""
     c = res.counts()
@@ -341,14 +341,21 @@ def review_markdown(res: ReviewResult) -> list[str]:
     lines += [f"- {v.line()}" for v in res.flagged()]
     if res.flagged():
         lines.append("")
-    if res.escalation:
-        from ir_agent import escalation as E
-        lines += E.disclosure_lines(res.escalation)
-    return lines
+    return lines + escalation_lines(res.escalation, final)
+
+
+def escalation_lines(record, final=None) -> list[str]:
+    """升级披露。终审开过改稿轮时有两段：之前那次循环的（三轮）与终审改稿的（一轮）—— 签名人要知道哪些数是
+    审核者改的，不能因为后来又改了一轮就看不到前面的（代码终审 I4）。`final` 是 `final_review.Record`。"""
+    from ir_agent import escalation as E
+    fl = getattr(final, "loop", None)
+    if fl is None:
+        return E.disclosure_lines(record) if record else []
+    return E.disclosure_lines(final.prior) + E.disclosure_lines(fl.escalation, rounds=1)
 
 
 def rounds_markdown(rounds: list, *, title: str = "判断项审核",
-                    author: str = "填写者", escalation: dict | None = None) -> str:
+                    author: str = "填写者", escalation: dict | None = None, final=None) -> str:
     """`assumptions_rounds.md` 等：每一轮的完整记录。既渲染本模块的 `Round`，也渲染统一
     审核循环的 `LoopRound`（有补丁、代码致命项、套补丁后的稿；没有 `facts` 字段）。"""
     lines = [f"# {title}：各轮记录", ""]
@@ -383,10 +390,7 @@ def rounds_markdown(rounds: list, *, title: str = "判断项审核",
             lines += [f"### 审核者原文（第 {i} 次作答）", "", *MR._fenced(raw), ""]
             if problem:
                 lines += [f"→ 不完整：{problem}", ""]
-    if escalation:
-        from ir_agent import escalation as E
-        lines += E.disclosure_lines(escalation)
-    return "\n".join(lines)
+    return "\n".join(lines + escalation_lines(escalation, final))
 
 
 def _checked_text(text: str) -> tuple[str, str] | None:
@@ -689,7 +693,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
     rec = FR.Record(FR.ASSUME, final_model, "off")
     if final_judge is not None:
         rec = _final_pass(final_judge, final_model, filler, judge, judge2, stage, loop, res, rounds, _read,
-                          last, ledger=ledger, as_of=as_of)
+                          ledger=ledger, as_of=as_of)
         if rec.loop is not None:
             a, res = rec.loop.view, _settled(rec.loop, len(rounds))
     a.loop, a.final, a.judge_review = loop, rec, res
@@ -706,7 +710,7 @@ def _settled(loop, n_rounds: int) -> ReviewResult:
     return res
 
 
-def _final_pass(final_judge, model: str, filler, judge, judge2, stage, loop, res, rounds: list, read, last: list, *,
+def _final_pass(final_judge, model: str, filler, judge, judge2, stage, loop, res, rounds: list, read, *,
                 ledger, as_of):
     """终审（spec 2026-12-22 §5）→ `final_review.Record`。只审一次；有致命才开一轮改稿（就地接在 `rounds` 后面）。
 
@@ -731,24 +735,39 @@ def _final_pass(final_judge, model: str, filler, judge, judge2, stage, loop, res
     rec.verdicts = [v for v in got.verdicts if v.level != "通过"]
     if not rec.fatal:
         return rec
+    rec.prior = dict(loop.escalation or {})
+    todo = [v for v in rec.fatal if v.sentences or v.new]
     n0 = len(rounds)
+
+    def stop(why: str, draft: str, kind: str):
+        return ReviewStop(f"判断项终审查出 {len(rec.fatal)} 项致命，{why}，交人工处理：见 {FR.file_name(rec.stage)}",
+                          rounds, last=read(draft), loop=rec.loop or loop, last_draft=draft, draft_kind=kind, final=rec)
+    if not todo:         # 指不出句子就没法只改那几句；整稿重写会动到已审过的取值（代码终审 I2）
+        rec.note = "没有指出是哪一句，未改"
+        rec.unresolved = [i for i, v in enumerate(rec.verdicts) if v.level == "致命"]
+        raise stop(rec.note, loop.draft, "终审时的稿（致命项未改）")
     try:
         fl = RL.run(filler, judge, stage, max_rounds=1, judge2=judge2, ledger=ledger, as_of=as_of,
-                    start_draft=loop.draft, start_fatal=rec.fatal + rec.reminders)
+                    start_draft=loop.draft, start_fatal=todo + rec.reminders)
     except (ClaudeCliError, MR.ReviewStop) as e:
         rec.note = f"改稿没完成（{e.__class__.__name__}: {str(e)[:120]}）"
-        view = read(loop.draft)
-        raise ReviewStop(f"判断项终审查出 {len(rec.fatal)} 项致命，{rec.note}，交人工处理：见 {FR.file_name(rec.stage)}",
-                         rounds + [replace(r, n=n0 + r.n) for r in getattr(e, "rounds", None) or []],
-                         last=view, loop=loop, last_draft=loop.draft, draft_kind="终审时的稿（致命项未改）",
-                         final=rec) from e
+        rec.unresolved = [i for i, v in enumerate(rec.verdicts) if v.level == "致命"]
+        rounds += [replace(r, n=n0 + r.n) for r in getattr(e, "rounds", None) or []]
+        raise stop(rec.note, loop.draft, "终审时的稿（致命项未改）") from e
     rounds += [replace(r, n=n0 + r.n) for r in fl.rounds]
     rec.loop = fl
-    rec.mark_fixed(loop.draft, fl.draft)
+    last = fl.rounds[-1].review.verdicts if fl.rounds and fl.rounds[-1].review else []
+    rec.close_round(loop.draft, fl.draft, {(v.kind, v.subject): v.level for v in last},
+                    {(d.kind, d.item) for d in fl.disputes})
+    rec.disputes = len(fl.disputes)
     if fl.disputes:
         view, text, kind = _stop_draft(fl.view, fl.draft, fl.rounds, read)
         raise ReviewStop(f"判断项终审查出的致命经改稿与升级仍有 {len(fl.disputes)} 项争议未解决，交人工裁决",
                          rounds, last=view, disputes=fl.disputes, disputed=True, loop=fl, last_draft=text,
                          draft_kind=kind.replace(DRAFT_WRITER, DRAFT_FINAL).replace(DRAFT_MERGED, DRAFT_FINAL),
                          final=rec)
+    if rec.unresolved:
+        names = "、".join(rec.verdicts[i].subject for i in rec.unresolved)
+        rec.note = f"改稿后仍没有落实：{names}"
+        raise stop(rec.note, fl.draft, DRAFT_FINAL)
     return rec

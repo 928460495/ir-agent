@@ -310,7 +310,9 @@ def test_研报_改后仍有争议_写自己的记录_不动回写的(tmp_path):
 def test_研报_致命定位不到_不改稿_写明(tmp_path):
     w = TR.Script("不该调用")
     body, rec = _step(tmp_path, TR.Script(_finding(1, "致命", 999, "稿里没有这句")), patch=w)
-    assert body == TR.DRAFT and w.prompts == [] and "无法定位原句" in rec.note and "无法定位原句" in FR.markdown(rec)
+    assert w.prompts == [] and "无法定位原句" in rec.note and "无法定位原句" in FR.markdown(rec)
+    assert body.startswith(TR.DRAFT.rstrip()) and "争议记录_研报终审.md" in body      # 标记在全稿末尾，一句没改
+    assert (tmp_path / "争议记录_研报终审.md").exists() and FR.summary_line(rec).startswith("⚠ 终审")
 
 
 def test_研报_读不出补答一次_仍读不出跳过(tmp_path):
@@ -330,3 +332,104 @@ def test_研报_没有patch客户端时由审核客户端改():
                              materials="", facts="", handled=[], out=None, resume={}, save_step=None)
     assert TR.FIXED_S3 in body and len(seen) == 2
 
+
+# ══ 代码终审 2026-12-22 的修复 ══
+@pytest.mark.parametrize("reply", ["已修改。", "改 S6: " + NEW6])
+def test_I1_判断项_致命句没动_复查放行也停下(reply):
+    """复查者正是先前放过它的那个模型：句子一字未动，它判「通过」不算数。"""
+    fin = Fin({IND: "致命", MARGIN: "提醒"}, sentences={IND: (5,), MARGIN: (6,)})
+    with pytest.raises(AR.ReviewStop) as e:
+        _go(T._Filler(T._draft(), reply), Judge(), fin)
+    assert not e.value.disputed and "没有落实" in str(e.value) and e.value.last.rows
+    assert FR.summary_line(e.value.final).startswith("⚠ 终审") and "1 条致命没有改" in FR.summary_line(e.value.final)
+
+
+def test_I1_第二审核者撤销的致命不算没改():
+    from ir_agent import review_prompts as RP
+
+    class J(Judge):
+        def __call__(self, prompt):
+            if prompt.startswith(RP.SECOND_REVIEW[:10]):
+                return f"[{IND[0]}] {IND[1]}：原判定 不成立　修改稿 —　原稿有据"
+            if prompt.startswith(RP.SELF_EDIT[:10]):
+                return f"[{IND[0]}] {IND[1]}"
+            return super().__call__(prompt)
+    fin = Fin({IND: "致命"}, sentences={IND: (5,)})
+    a, *_ = _go(T._Filler(T._draft(), "没有要改的"), J({}, {IND: "致命"}, sentences={IND: (5,)}), fin)
+    assert a.final.unresolved == [] and "⚠" not in FR.summary_line(a.final)
+
+
+def test_I1_研报_致命句没动_加标记写争议记录(tmp_path):
+    body, rec = _step(tmp_path, TR.Script(FATAL), patch=TR.Script("已按意见修改。"))
+    assert rec.unresolved and "争议记录_研报终审.md" in body.split("风险可控")[0]       # 标记挂在那一句上
+    text = (tmp_path / "争议记录_研报终审.md").read_text(encoding="utf-8")
+    assert "方向反了" in text and "问题 1" in text
+    assert FR.summary_line(rec).startswith("⚠ 终审") and "1 条致命没有改" in FR.summary_line(rec)
+
+
+def test_改没改按出现次数算_短句在别处重复不误判():
+    from ir_agent.methodology_review import Verdict
+    rec = FR.Record(FR.REPORT, "opus", verdicts=[Verdict("终审", "问题 1", "致命", "x", sentences=(1,))])
+    rec.mark_fixed("依据同上。甲。依据同上。", "依据改了。甲。依据同上。")
+    assert rec.fixed == [True]
+
+
+def test_I2_致命没指出句子_不整稿重写_停下交人工():
+    fin = Judge({IND: "致命"})                                   # 两次都漏写「句：」
+    w = T._Filler(T._draft(), "不该调用")
+    with pytest.raises(AR.ReviewStop) as e:
+        _go(w, Judge(), fin)
+    assert len(w.prompts) == 1 and "没有指出" in e.value.final.note and e.value.final.fatal
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("【问题 1】致命　句：S2\n原文：乙。\n依据：略\n理由与建议：错\n\n其余部分未见实质问题。", [("致命", (2,))]),
+    ("**问题 1** 致命　句：S2\n原文：乙。\n依据：略\n理由与建议：错。其余未见实质问题。", [("致命", (2,))]),
+    ("有一处致命：乙说反了。其余未见实质问题。", None),
+    ("**未见实质问题。**", []),
+    ("[问题 1] 提醒（未到致命）　句：S1\n原文：甲。\n依据：略\n理由与建议：略", [("提醒", (1,))]),
+])
+def test_I3_M4_格式稍偏不能当成没有问题(raw, want):
+    got = FR.parse_report(raw, "甲。乙。")
+    assert (got if got is None else [(v.level, v.sentences) for v in got]) == want
+
+
+def test_I4_终审改稿后_前面循环的升级披露还在_轮数写对(monkeypatch, tmp_path):
+    from ir_agent import review_prompts as RP
+
+    class J(Judge):
+        def __call__(self, p):
+            if p.startswith(RP.SECOND_REVIEW[:10]):
+                k = MARGIN if f"[{MARGIN[0]}] {MARGIN[1]}" in p.split("**")[-1] or "营收路径" in p and self.late else IND
+                return f"[{k[0]}] {k[1]}：原判定 成立　修改稿 已解决　好了"
+            if p.startswith(RP.SELF_EDIT[:10]):
+                return (f"[{MARGIN[0]}] {MARGIN[1]}\n改 S6: {NEW6}" if self.late else f"[{IND[0]}] {IND[1]}\n改 S5: {NEW5}")
+            return super().__call__(p)
+
+        @property
+        def late(self):
+            return len(self.prompts) >= 4
+    j = J({IND: "致命"}, {IND: "致命"}, {IND: "致命"}, {MARGIN: "致命"}, sentences={IND: (5,), MARGIN: (6,)})
+    w = T._Filler(T._draft(), "改 S5: " + NEW5.replace("9%", "8%"), "改 S5: " + NEW5.replace("9%", "7%"),
+                  "改 S6: " + NEW6.replace("0.1%", "0.15%"))
+    fin = Fin({MARGIN: "致命"}, sentences={MARGIN: (6,)})
+    _full(monkeypatch, tmp_path, fin, "opus", w, j)
+    for f in ("assumptions.md", "assumptions_rounds.md"):
+        md = (tmp_path / f).read_text(encoding="utf-8")
+        assert "升级处理（三轮后仍致命" in md and "升级处理（一轮后仍致命" in md, f
+
+
+def test_M1_提醒不列在致命标题下():
+    fin = Fin({IND: "致命", MARGIN: "提醒"}, sentences={IND: (5,), MARGIN: (6,)})
+    j = Judge()
+    _go(T._Filler(T._draft(), f"改 S5: {NEW5}"), j, fin)
+    p = j.prompts[1]
+    a, b = p.index("**调用方交给撰写者的致命项"), p.index("**搭这一轮一起改的提醒")
+    assert a < b and "营收路径" not in p[a:b] and "没落实不判致命" in p[b:b + 80]
+
+
+def test_M3_没答全的条数写进摘要():
+    fin = Judge(skip=[IND])
+    a, *_ = _go(T._Filler(T._draft()), Judge(), fin)
+    s = FR.summary_line(a.final)
+    assert a.final.status == "done" and "未作答 1 条" in s and s.startswith("⚠ 终审")

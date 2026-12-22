@@ -298,8 +298,9 @@ def test_终审改稿后存档_续跑全部复用(fin, tmp_path):
 def test_终审答完就存_改稿撞额度后续跑不重付(fin, tmp_path):
     fin.fix_fail = 1
     res, notes = _runf(tmp_path)
-    assert res[0] == "修订稿。" and "没有改稿" in (tmp_path / "终审记录_研报正文.md").read_text(encoding="utf-8")
-    assert any("改稿没完成" in n for n in notes)
+    assert res[0].startswith("修订稿。") and "待人工裁决" in res[0]       # 已知有致命没改，正文要带标记
+    assert "没有改稿" in (tmp_path / "终审记录_研报正文.md").read_text(encoding="utf-8")
+    assert any(n.startswith("⚠ 终审") and "改稿没完成" in n for n in notes)
     res, _ = _runf(tmp_path)
     assert res[0] == "终审改后稿。" and (fin.n, fin.fix) == (1, 2)
 

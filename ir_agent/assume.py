@@ -540,7 +540,7 @@ class AssumptionSet:
             # 判断项审核（子项目三）：提醒与待采集印在三档数值之前 —— 批准人要
             # 先知道「哪几条已经被审核者质疑过」。
             from ir_agent.assume_review import review_markdown
-            lines += review_markdown(self.judge_review)
+            lines += review_markdown(self.judge_review, self.final)
         if self.final is not None:
             from ir_agent import final_review as FR
             lines += [f"🔎 **{FR.summary_line(self.final)}**", ""]

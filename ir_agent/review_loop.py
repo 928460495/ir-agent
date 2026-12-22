@@ -318,8 +318,10 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
         facts_txt = _facts_text(stage, view, code)
         extra = ""
         if first_seed and applied is not None:
-            todo_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)
+            todo_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts if v.level == "致命")
+            ride = "\n".join(f"- {v.line()}" for v in prev_verdicts if v.level != "致命")
             extra = (f"\n**调用方交给撰写者的致命项（本轮要核对是否已落实）**\n{todo_lines}\n\n"
+                     + (f"**搭这一轮一起改的提醒（没落实不判致命，最多写提醒）**\n{ride}\n\n" if ride else "") +
                      f"**本轮改动（改前 / 改后）**\n{S.before_after(old, applied)}\n")
         elif n > 1 and applied is not None:
             prev_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)
