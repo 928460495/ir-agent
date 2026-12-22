@@ -11,6 +11,7 @@ import pytest
 
 _REAL_CONNECT = socket.socket.connect
 _REAL_CONNECT_EX = socket.socket.connect_ex
+_N = 0
 _INET = (socket.AF_INET, socket.AF_INET6)
 
 
@@ -42,10 +43,13 @@ def _no_network(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _fresh_sources():
-    """疑似限流的主机按进程记；测试之间互不影响。"""
-    from ir_agent.sources import fetch_status
+def _fresh_sources(monkeypatch, tmp_path_factory):
+    """疑似限流的主机按进程记、行业分类表按用户目录缓存；测试之间互不影响，也不碰真实缓存。"""
+    from ir_agent.sources import fetch_status, taxonomy
     fetch_status.reset()
+    global _N
+    _N += 1
+    monkeypatch.setattr(taxonomy, "DEFAULT_CACHE", tmp_path_factory.getbasetemp() / "taxonomy" / f"{_N}.json")
 
 
 @pytest.fixture(autouse=True)

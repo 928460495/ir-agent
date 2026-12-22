@@ -584,7 +584,7 @@ def expand_sample(r, as_of: date, snapshot_dir, target: PeerObs, sample: list[Pe
         cache: dict[str, dict] = {}
         fails, changed = 0, False
         for e in new:
-            if e.code in saved:
+            if saved.get(e.code):                           # 旧快照里的空报表当作没取过
                 cache[e.code] = {(f.key, f.period): f for f in saved[e.code]}
                 continue
             try:
@@ -597,6 +597,9 @@ def expand_sample(r, as_of: date, snapshot_dir, target: PeerObs, sample: list[Pe
                     break
                 continue
             fails = 0
+            if not facts:
+                notes.append(f"回归扩样本：{e.code} {e.name} 没有财报，跳过")
+                continue
             saved[e.code], changed = facts, True
             cache[e.code] = {(f.key, f.period): f for f in facts}
         if changed and path is not None:

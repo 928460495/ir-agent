@@ -12,10 +12,11 @@ from decimal import Decimal, InvalidOperation
 
 import requests
 
-from ir_agent.sources.retry import with_retry
+from ir_agent.sources.fetch_status import em_rows, guard
 from ir_agent.sources.segments import SegRow
 
-API = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+HOST = "datacenter-web.eastmoney.com"
+API = f"https://{HOST}/api/data/v1/get"
 TIMEOUT = 20
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 _TYPE = {"1": "industry", "2": "product", "3": "geo"}
@@ -28,7 +29,7 @@ def _secucode(code: str) -> str:
 
 
 def fetch(code: str, store) -> tuple[list[dict], str]:
-    """取全部报告期的主营构成，整份响应存快照。返回 (rows, source_id)。"""
+    """取全部报告期的主营构成，整份响应存快照。返回 (rows, source_id)；取数出错抛 `SourceError`。"""
     params = {"reportName": "RPT_F10_FN_MAINOP", "columns": "ALL",
               "filter": f'(SECUCODE="{_secucode(code)}")', "pageNumber": 1, "pageSize": 500,
               "sortColumns": "REPORT_DATE", "sortTypes": "-1", "source": "HSF10", "client": "PC"}
@@ -39,8 +40,8 @@ def fetch(code: str, store) -> tuple[list[dict], str]:
         r.raise_for_status()
         return r.json()
 
-    payload = with_retry(_get)
-    rows = list((payload.get("result") or {}).get("data") or [])
+    payload = guard("东财主营构成", HOST, _get)
+    rows = em_rows(payload, "东财主营构成")
     sid = store.save(source="em_mainop", payload=payload, url=API, fetched_at=fetched_at,
                      params=params)
     return rows, sid

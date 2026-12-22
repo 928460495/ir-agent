@@ -22,9 +22,10 @@ from enum import Enum
 
 import requests
 
-from ir_agent.sources.retry import with_retry
+from ir_agent.sources.fetch_status import em_rows, guard
 
-API = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+HOST = "datacenter.eastmoney.com"
+API = f"https://{HOST}/securities/api/data/v1/get"
 TIMEOUT = 20
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 _PAUSE = 0.5
@@ -278,7 +279,8 @@ _TYPE_CACHE: dict[str, CompanyType] = {}
 
 def _probe(code: str, market: str, ct: CompanyType,
            session: requests.Session | None = None) -> bool:
-    """该模板下是否有数据。有 = 该公司属于这个行业类别。"""
+    """该模板下是否有数据。有 = 该公司属于这个行业类别。取数出错抛 `SourceError` —— 当成「没有」会把
+    银行一路判成通用工商企业。"""
     s = session or requests
     params = {
         "reportName": report_name("balance", ct),
@@ -287,21 +289,23 @@ def _probe(code: str, market: str, ct: CompanyType,
         "pageSize": 1, "sortColumns": "REPORT_DATE", "sortTypes": "-1",
         "source": "HSF10", "client": "PC",
     }
-    try:
-        r = with_retry(lambda: s.get(API, params=params, headers=_HEADERS,
-                                     timeout=TIMEOUT))
-        payload = r.json()
-    except Exception:                               # noqa: BLE001
-        return False
-    return bool((payload.get("result") or {}).get("data"))
+    return bool(em_rows(_query(s, params, "东财公司类型"), "东财公司类型"))
+
+
+def _query(s, params: dict, source: str) -> dict:
+    def call():
+        r = s.get(API, params=params, headers=_HEADERS, timeout=TIMEOUT)
+        r.raise_for_status()
+        return r.json()
+    return guard(source, HOST, call)
 
 
 def detect_company_type(code: str, market: str,
                         session: requests.Session | None = None) -> CompanyType:
     """依次试探四套模板。通用型最常见，放在最前。
 
-    探测不到时退回 GENERAL —— 宁可用通用模板拿到部分字段，
-    也好过因为无法归类而完全没有数据。
+    四套都确实没有时退回 GENERAL —— 宁可用通用模板拿到部分字段，
+    也好过因为无法归类而完全没有数据。取数出错则抛出，不猜。
     """
     if code in _TYPE_CACHE:
         return _TYPE_CACHE[code]
@@ -396,13 +400,8 @@ def fetch_statements_em(
             "client": "PC",
         }
         fetched_at = datetime.now()
-        def _get():
-            r = s.get(API, params=params, headers=_HEADERS, timeout=TIMEOUT)
-            r.raise_for_status()
-            return r.json()
-
-        payload = with_retry(_get)
-        rows = (payload.get("result") or {}).get("data") or []
+        payload = _query(s, params, "东财财报")
+        rows = em_rows(payload, "东财财报")
 
         sid = (store.save(source=f"em_{ct.value.lower()}_{name}", payload=payload, url=API,
                           fetched_at=fetched_at, params=params)

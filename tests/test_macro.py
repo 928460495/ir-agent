@@ -108,7 +108,7 @@ def test_百分数归一为_ratio(monkeypatch):
     monkeypatch.setattr(macro, "_get", lambda rep, size: (
         [_row("2026年07月份", "2026-07-01", NATIONAL_SAME=0.5)]
         if "CPI" in rep else [_row("2026年07月份", "2026-07-01", BASE_SAME=3.5)]))
-    facts = {f.key: f for f in macro.fetch_cpi_ppi()}
+    facts = {f.key: f for f in macro.fetch_cpi() + macro.fetch_ppi()}
     assert facts["macro.cpi_yoy"].value == Decimal("0.005")
     assert facts["macro.ppi_yoy"].value == Decimal("0.035")
     assert all(f.unit == "ratio" for f in facts.values())
@@ -127,7 +127,7 @@ def test_账本在披露日之前拒绝给出宏观事实(monkeypatch):
                         [_row("2026年07月份", "2026-07-01", NATIONAL_SAME=0.5)]
                         if "CPI" in rep else [])
     led = FactLedger()
-    for f in macro.fetch_cpi_ppi():
+    for f in macro.fetch_cpi() + macro.fetch_ppi():
         led.put(f)
 
     with pytest.raises(LookAheadError):
@@ -146,7 +146,7 @@ def test_单项失败不拖垮其余(monkeypatch):
                      NATIONAL_SAME=0.5, BASE_SAME=3.5)]
 
     monkeypatch.setattr(macro, "_get", fake)
-    keys = {f.key for f in macro.fetch_macro()}
+    keys = {f.key for f in macro.fetch_macro()[0]}
     assert keys == {"macro.cpi_yoy", "macro.ppi_yoy"}
 
 
@@ -166,7 +166,7 @@ def test_快照只看时点内可见的最新一期(monkeypatch):
         [_row("2026年07月份", "2026-07-01", NATIONAL_SAME=0.5),
          _row("2026年06月份", "2026-06-01", NATIONAL_SAME=1.0)]
         if "CPI" in rep else []))
-    facts = macro.fetch_cpi_ppi()
+    facts = macro.fetch_cpi() + macro.fetch_ppi()
 
     早 = macro.MacroSnapshot(facts, as_of=date(2026, 8, 1))
     assert 早.latest("macro.cpi_yoy").period == "2026-06"

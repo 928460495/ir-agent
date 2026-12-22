@@ -117,12 +117,15 @@ def _eastmoney(code: str, beg: str, end: str) -> dict[str, Decimal]:
 
 
 def _closes(code: str, as_of: date, years: int) -> dict[str, Decimal]:
-    """周收盘序列。腾讯优先，失败降级东财；两者都不行才报错。"""
+    """周收盘序列。腾讯优先，失败或只回了几根时降级东财；两者都不行才报错。
+
+    两个来源都不足（新股、长期停牌）时给较长的那份，由 `estimate` 说明观测不足。"""
     weeks = years * WEEKS_PER_YEAR + 8          # 留冗余，边界按日期再裁
     if code == BENCHMARK and (BENCHMARK, weeks) in _BENCH_CACHE:
         return _BENCH_CACHE[(BENCHMARK, weeks)]
 
     errors = []
+    best: dict[str, Decimal] = {}
     for name, fetch in (
         ("tencent", lambda: _tencent(code, weeks)),
         ("eastmoney", lambda: _eastmoney(
@@ -134,11 +137,14 @@ def _closes(code: str, as_of: date, years: int) -> dict[str, Decimal]:
         except Exception as e:                           # noqa: BLE001
             errors.append(f"{name}: {e.__class__.__name__}: {str(e)[:60]}")
             continue
-        if out:
+        if len(out) > MIN_OBS:
             if code == BENCHMARK:
                 _BENCH_CACHE[(BENCHMARK, weeks)] = out
             return out
-        errors.append(f"{name}: 返回空序列")
+        best = max(best, out, key=len)
+        errors.append(f"{name}: 只有 {len(out)} 根周线")
+    if best:
+        return best
     raise BetaUnavailable(f"{code}: 行情取不到 —— " + "；".join(errors))
 
 

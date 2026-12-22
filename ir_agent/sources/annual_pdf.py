@@ -203,12 +203,21 @@ def _download(url: str, cache_dir: Path | str | None = None) -> bytes:
     if cache_dir is not None:
         cache = Path(cache_dir) / (url.rsplit("/", 1)[-1] or "report.pdf")
         if cache.exists():
-            return cache.read_bytes()
+            data = cache.read_bytes()
+            if _is_pdf(data):
+                return data
+            cache.unlink()                  # 旧缓存存的是错误网页
     data = with_retry(lambda: _get(url))
+    if not _is_pdf(data):
+        raise ExtractionFailed("下载到的不是 PDF（可能是限流或错误网页），未存")
     if cache_dir is not None:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_bytes(data)
     return data
+
+
+def _is_pdf(data: bytes) -> bool:
+    return b"%PDF" in data[:1024]
 
 
 def _get(url: str) -> bytes:

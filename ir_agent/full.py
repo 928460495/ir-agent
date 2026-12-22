@@ -54,7 +54,7 @@ def _load_macro(r, as_of: date) -> tuple[str, str, str]:
     from ir_agent.sources.macro import MacroSnapshot, MacroUnavailable, fetch_macro
 
     try:
-        facts = fetch_macro()
+        facts, missing = fetch_macro()
     except MacroUnavailable as e:
         return "", "", f"宏观事实（{e}）"
     for f in facts:
@@ -64,7 +64,7 @@ def _load_macro(r, as_of: date) -> tuple[str, str, str]:
     # 周期定位需要利率曲线（期限利差是政策维度的信号），而利率在
     # _load_capm 里加载 —— 那一步在本函数之后。因此这里只出指标，
     # 周期定位交给 _load_cycle 在两者都就绪后再做。
-    return snap.describe(), snap.for_prompt(), ""
+    return snap.describe(), snap.for_prompt(), f"宏观事实（部分指标没取到：{'；'.join(missing)}）" if missing else ""
 
 
 def _external_md(corpus, consensus) -> str:
@@ -158,8 +158,8 @@ def _dcf_kw(r) -> dict:
 def _company_name(code: str) -> str:
     """公司简称。取不到就退回代码 —— 搜索提示词里写代码也能用。"""
     try:
-        from ir_agent.sources.taxonomy import fetch_all
-        rows = fetch_all()
+        from ir_agent.sources.taxonomy import Taxonomy
+        rows = Taxonomy.load().entries
     except Exception:                                       # noqa: BLE001
         return code
     me = next((e for e in rows if e.code == code), None)
@@ -792,8 +792,8 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
     """A 股分部收入 / 成本 / 毛利率与产销量进账本（spec 2026-12-05 6.1）。只对标的公司、只在 FY 运行。
 
     东财主营构成为主、年报兜底并比对（`seg_facts.build`）。**第一次取到就落盘**（`_cache/segments_*`），
-    之后各阶段 `_analyse_facts` 读回放进账本、不再联网 —— 与 `industry.*` 一样每阶段重建。两源都取不到
-    不落盘（下一阶段还能再试），也不抛：只少了分部数据。说明进 `r.warnings`，前缀「分部收入：」。"""
+    之后各阶段 `_analyse_facts` 读回放进账本、不再联网 —— 与 `industry.*` 一样每阶段重建。两源都取不到、
+    或东财取数出错时不落盘（下一阶段还能再试），也不抛：只少了分部数据。说明进 `r.warnings`，前缀「分部收入：」。"""
     from datetime import datetime
 
     from ir_agent import seg_facts
@@ -822,7 +822,7 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
         except Exception:                                   # noqa: BLE001
             as_of_prev = None
         notes: list[str] = []
-        em, em_sid = {}, None
+        em, em_sid, em_failed = {}, None, False
         try:
             rows, em_sid = em_mainop.fetch(code, r.store)
             em, em_notes = em_mainop.parse(rows, year)
@@ -830,7 +830,8 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
             if not em:
                 notes.append(f"东财主营构成没有 {year} 年报期数据，全部取自年报")
         except Exception as e:                              # noqa: BLE001
-            notes.append(f"东财主营构成取数失败（{e.__class__.__name__}），全部取自年报")
+            em_failed = True
+            notes.append(f"⚠ 东财主营构成取数失败（{getattr(e, 'detail', e.__class__.__name__)}），全部取自年报；重跑时会再取")
         pdf, vols, pdf_sid = {}, [], None
         if getattr(r, "annual_url", ""):
             try:
@@ -848,11 +849,12 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
         facts, more = seg_facts.build(em, pdf, vols, revenue=rev.value, year=year, as_of=rev.as_of,
                                       as_of_prev=as_of_prev, em_sid=em_sid, pdf_sid=pdf_sid)
         notes += more
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps({"facts": [
-            {**{k: getattr(f, k) for k in _FACT_FIELDS}, "value": str(f.value), "as_of": f.as_of.isoformat(),
-             "method": f.method.value, "derived_from": list(f.derived_from)} for f in facts],
-            "notes": notes}, ensure_ascii=False, indent=1), encoding="utf-8")
+        if not em_failed:                                   # 只含年报的结果不落盘，否则东财恢复后也不再取
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"facts": [
+                {**{k: getattr(f, k) for k in _FACT_FIELDS}, "value": str(f.value), "as_of": f.as_of.isoformat(),
+                 "method": f.method.value, "derived_from": list(f.derived_from)} for f in facts],
+                "notes": notes}, ensure_ascii=False, indent=1), encoding="utf-8")
     for f in facts:
         r.ledger.put(f)
     if getattr(r, "warnings", None) is not None:
@@ -1281,6 +1283,7 @@ def _load_comps(code: str, r, as_of: date, snapshot_dir) -> tuple[str, str, str]
     r.comps_codes = [p.code for p in sel.chosen]
 
     from ir_agent.sources.eastmoney import detect_company_type
+    from ir_agent.sources.fetch_status import SourceError
 
     def fetch(c: str, period: str, when: date):
         pr = run_pipeline(c, year=int(period[:4]), as_of=when,
@@ -1300,7 +1303,10 @@ def _load_comps(code: str, r, as_of: date, snapshot_dir) -> tuple[str, str, str]
                  if f.key == "market_cap"), None)
     # 标的自身直接用主流程已有的账本，不重复取数
     from ir_agent.comps import CompsRow
-    target_ct = detect_company_type(code, market_of(code))
+    try:
+        target_ct = detect_company_type(code, market_of(code))
+    except SourceError as e:
+        return "", "", f"可比分析（{e}）"
     rows.append(CompsRow(code=code, name=code, period=r.period,
                          company_type=target_ct,
                          metrics=peer_metrics_from_ledger(
@@ -1373,11 +1379,11 @@ def _industry_path(code: str) -> str:
     此前这个值从 `meth.industry` 取，于是「开放网络检索」隐式依赖了方法论
     预研先跑完。预研挪到辩论① 之后以后，那条依赖会让 `industry=` 恒为
     空串。它本来就不该经过模型 —— `_research_methodology` 自己也是这么
-    拿的（`taxonomy.fetch_all()` 的 `me.path`）。
+    拿的（`Taxonomy.load()` 的 `me.path`）。
     """
     try:
-        from ir_agent.sources.taxonomy import fetch_all
-        rows = fetch_all()
+        from ir_agent.sources.taxonomy import Taxonomy
+        rows = Taxonomy.load().entries
     except Exception:                                       # noqa: BLE001
         return ""
     me = next((e for e in rows if e.code == code), None)
@@ -1391,8 +1397,8 @@ def _peer_names(code: str) -> tuple[str, ...]:
     若因为语料库里没有中信证券的研报就判它捏造出处，那是把正当用法误伤。
     """
     try:
-        from ir_agent.sources.taxonomy import fetch_all
-        rows = fetch_all()
+        from ir_agent.sources.taxonomy import Taxonomy
+        rows = Taxonomy.load().entries
     except Exception:                                       # noqa: BLE001
         return ()
     me = next((e for e in rows if e.code == code), None)

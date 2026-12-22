@@ -23,9 +23,10 @@ import requests
 
 from ir_agent.ledger import Fact, Method
 from ir_agent.periods import sort_key as period_sort_key
-from ir_agent.sources.retry import with_retry
+from ir_agent.sources.fetch_status import SourceError, em_rows, guard
 
-API = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+HOST = "datacenter-web.eastmoney.com"
+API = f"https://{HOST}/api/data/v1/get"
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 TIMEOUT = 20
 
@@ -85,12 +86,11 @@ def _get(report: str, size: int) -> list[dict]:
         return r.json()
 
     try:
-        payload = with_retry(call)
-    except Exception as e:                                   # noqa: BLE001
-        raise MacroUnavailable(f"{report}: {e.__class__.__name__}: {e}") from e
-    rows = ((payload.get("result") or {}).get("data")) or []
+        rows = em_rows(guard("东财宏观", HOST, call), "东财宏观")
+    except SourceError as e:
+        raise MacroUnavailable(e.detail) from e
     if not rows:
-        raise MacroUnavailable(f"{report}: 返回空结果（{payload.get('message')}）")
+        raise MacroUnavailable("接口返回空结果")
     return rows
 
 
@@ -104,21 +104,25 @@ def _report_date(row: dict) -> date:
     return date.fromisoformat(str(row["REPORT_DATE"])[:10])
 
 
-def fetch_cpi_ppi(size: int = 24) -> list[Fact]:
-    """CPI / PPI 同比。单位 ratio —— 接口给的是百分数，这里除以 100 归一。"""
+def _price_index(report: str, col: str, key: str, size: int) -> list[Fact]:
+    """物价同比。单位 ratio —— 接口给的是百分数，这里除以 100 归一。"""
     facts: list[Fact] = []
-    for report, col, key in (("RPT_ECONOMY_CPI", "NATIONAL_SAME", "macro.cpi_yoy"),
-                             ("RPT_ECONOMY_PPI", "BASE_SAME", "macro.ppi_yoy")):
-        for row in _get(report, size):
-            v = _dec(row.get(col))
-            if v is None:
-                continue
-            period, as_of = _month_period(str(row.get("TIME") or ""),
-                                          _report_date(row))
-            facts.append(Fact(key=key, value=v / 100, unit="ratio",
-                              period=period, as_of=as_of,
-                              source_id=SOURCE_ID, method=Method.REPORTED))
+    for row in _get(report, size):
+        v = _dec(row.get(col))
+        if v is None:
+            continue
+        period, as_of = _month_period(str(row.get("TIME") or ""), _report_date(row))
+        facts.append(Fact(key=key, value=v / 100, unit="ratio", period=period, as_of=as_of,
+                          source_id=SOURCE_ID, method=Method.REPORTED))
     return facts
+
+
+def fetch_cpi(size: int = 24) -> list[Fact]:
+    return _price_index("RPT_ECONOMY_CPI", "NATIONAL_SAME", "macro.cpi_yoy", size)
+
+
+def fetch_ppi(size: int = 24) -> list[Fact]:
+    return _price_index("RPT_ECONOMY_PPI", "BASE_SAME", "macro.ppi_yoy", size)
 
 
 def fetch_gdp(size: int = 24) -> list[Fact]:
@@ -287,18 +291,19 @@ def fetch_money(size: int = 24) -> list[Fact]:
     return facts
 
 
-def fetch_macro(size: int = 24) -> list[Fact]:
-    """全部宏观事实。任一子项失败不影响其余 —— 宏观是背景信息，缺一项不该阻断研究。"""
+def fetch_macro(size: int = 24) -> tuple[list[Fact], list[str]]:
+    """全部宏观事实，与没取到的指标及原因。任一子项失败不影响其余 —— 宏观是背景信息，缺一项不该阻断研究，
+    但缺了哪个要说出来。全部失败才抛。"""
     facts: list[Fact] = []
     errors: list[str] = []
-    for fn in (fetch_gdp, fetch_cpi_ppi, fetch_pmi, fetch_money):
+    for name, fn in (("GDP", fetch_gdp), ("CPI", fetch_cpi), ("PPI", fetch_ppi), ("PMI", fetch_pmi), ("货币供应量", fetch_money)):
         try:
             facts.extend(fn(size))
         except MacroUnavailable as e:
-            errors.append(str(e))
+            errors.append(f"{name}（{e}）")
     if not facts:
         raise MacroUnavailable("；".join(errors) or "无宏观数据")
-    return facts
+    return facts, errors
 
 
 @dataclass(frozen=True)

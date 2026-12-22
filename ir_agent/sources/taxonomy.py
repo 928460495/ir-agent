@@ -20,9 +20,10 @@ from pathlib import Path
 import requests
 
 from ir_agent.market import UnsupportedMarket, market_of
-from ir_agent.sources.retry import with_retry
+from ir_agent.sources.fetch_status import SourceError, em_rows, guard
 
-API = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+HOST = "datacenter.eastmoney.com"
+API = f"https://{HOST}/securities/api/data/v1/get"
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 TIMEOUT = 30
 PAGE = 500
@@ -63,24 +64,24 @@ def _fetch_page(page: int) -> tuple[list[dict], int]:
         return r.json()
 
     try:
-        payload = with_retry(call)
-    except Exception as e:                                   # noqa: BLE001
-        raise TaxonomyUnavailable(f"第 {page} 页: {e.__class__.__name__}: {e}") from e
-    result = payload.get("result")
-    if not result:
-        raise TaxonomyUnavailable(f"第 {page} 页返回空: {payload.get('message')}")
-    return result.get("data") or [], int(result.get("pages") or 0)
+        payload = guard("行业分类表", HOST, call)
+        rows = em_rows(payload, "行业分类表")
+    except SourceError as e:
+        raise TaxonomyUnavailable(f"第 {page} 页: {e}") from e
+    return rows, int((payload.get("result") or {}).get("pages") or 0)
 
 
 def fetch_all() -> list[Entry]:
-    """整张分类表。只保留本项目支持的 A 股代码段。"""
+    """整张分类表。只保留本项目支持的 A 股代码段。取到的页数不等于接口声明的页数就报错 ——
+    残缺的表会缓存一周，期间同业与行业分类都是错的。"""
     out: list[Entry] = []
     seen: set[str] = set()
     page, total = 1, 1
-    while page <= total and page <= MAX_PAGES:
-        rows, total = _fetch_page(page)
-        if not rows:
-            break
+    while page <= total:
+        rows, pages = _fetch_page(page)
+        total = max(total, pages)
+        if not rows or total > MAX_PAGES:
+            raise TaxonomyUnavailable(f"分类表不完整：声明 {total} 页，第 {page} 页{'为空' if not rows else '时超过上限'}")
         for row in rows:
             code = str(row.get("SECURITY_CODE") or "").strip()
             path = row.get("BOARD_NAME_LEVEL")
@@ -124,9 +125,9 @@ class Taxonomy:
         return cls(entries, fetched) if entries else None
 
     @classmethod
-    def load(cls, path: Path | str = DEFAULT_CACHE,
+    def load(cls, path: Path | str | None = None,
              today: date | None = None, refresh: bool = False) -> "Taxonomy":
-        path = Path(path)
+        path = Path(path or DEFAULT_CACHE)
         today = today or date.today()
         if not refresh:
             cached = cls.read(path)
