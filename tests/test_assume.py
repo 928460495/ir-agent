@@ -1459,6 +1459,27 @@ def test_引用该因子采集到的Finding代码自动补上真实出处():
     assert basis.retrieved == AS_OF
 
 
+@pytest.mark.parametrize("quote,want", [
+    ("Grow 32.2 percent this year", "https://news.example/2"),      # 只有第 2 篇写了
+    ("more than 28%", "https://research.example/1"),
+    ("2026 年出货增长 32.2%", "https://research.example/1"),          # 模型的转述，哪篇都没有原话 → 退回第一篇
+    ("AI server shipments", "https://research.example/1"),          # 两篇都有 → 来源等级高的那篇
+])
+def test_引文挂到真正出自的那篇(quote, want):
+    """NVDA-1221：一条结论引了三篇文章，「grow 32.2 percent」出自第 3 篇，依据却挂了第 1 篇的链接。"""
+    from ir_agent.sources.conclusions import Article, Conclusion
+    f = _one_factor_decomp().factors[0]
+    arts = [Article("1", "https://research.example/1", "研究机构", date(2026, 1, 20), tier=Tier.OFFICIAL,
+                    opened=True, text="AI server shipments to rise more than 28% in 2026."),
+            Article("2", "https://news.example/2", "媒体", date(2026, 10, 20), tier=Tier.MEDIA,
+                    opened=True, text="AI server shipments are expected to grow 32.2\npercent this year.")]
+    c = Conclusion(f.key, "预测「more than 28%」；媒体转述「Grow 32.2 percent this year」，AI server shipments；"
+                          "2026 年出货增长 32.2%", arts)
+    fd = gaps.FactorData(factor=f, status=gaps.EXTERNAL, findings=[c])
+    bases, why = assume._factor_basis(f"理由：略。依据：「{quote}」", fd, AS_OF)
+    assert why == "" and bases[0].ref == want and bases[0].quote == quote
+
+
 def test_引用不存在的发现会掉回正文核验并被标注():
     """模型编一句看起来像证据、但不在任何 Finding.claim 里的话——不能
     因为"看起来像因子证据"就绕过核验，应当掉回"当作正文引用"这条老

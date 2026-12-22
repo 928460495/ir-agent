@@ -1632,7 +1632,8 @@ def _factor_basis(raw: str, fd: FactorData | None,
         quote = q.group(1)
         finding = _match_finding(fd, quote)
         if finding is not None:
-            return [Basis.external(url=finding.url, quote=quote.strip(),
+            url_for = getattr(finding, "url_for", None)      # 一条结论引多篇文章时，挂引文真正出自的那篇
+            return [Basis.external(url=url_for(quote) if url_for else finding.url, quote=quote.strip(),
                                    retrieved=as_of)], ""
         if _match_excerpt(fd, quote):
             if not fd.source_url:

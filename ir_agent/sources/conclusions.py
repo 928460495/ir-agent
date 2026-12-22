@@ -28,7 +28,7 @@ from ir_agent import numcheck
 from ir_agent import review_prompts as RP
 from ir_agent.lineparse import keyed
 from ir_agent.sources import web
-from ir_agent.sources.external import Tier
+from ir_agent.sources.external import Tier, norm
 from ir_agent.sources.openweb import fetch, tier_of_url
 
 _ART = keyed("文章")
@@ -136,6 +136,13 @@ class Conclusion:
     @property
     def url(self) -> str:
         return self._primary().link
+
+    def url_for(self, quote: str) -> str:
+        """这段引文真正出自的那篇文章的链接：正文里有原话的已打开文章，多篇都有取来源等级高的；
+        都没有（引的是模型的转述）退回 `url`。此前一律挂第一篇（NVDA-1221）。"""
+        q = norm(quote).casefold()
+        hit = [a for a in self.articles if a.opened and q and q in norm(a.text).casefold()]
+        return web.by_tier(hit)[0].link if hit else self.url
 
     @property
     def publisher(self) -> str:
