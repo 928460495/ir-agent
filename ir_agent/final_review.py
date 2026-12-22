@@ -217,9 +217,9 @@ def _sha(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def report_step(cat, body: str, *, final, model: str, judge, patch, materials: str, facts: str, handled: list[str],
+def report_step(cat, body: str, *, final, model: str, judge, writer, materials: str, facts: str, handled: list[str],
                 out, resume: dict, save_step) -> tuple[str, Record]:
-    """研报终审 + 有致命时改一轮 → (正文, 记录)。`final` 为 None = 关闭。
+    """研报终审 + 有致命时改一轮 → (正文, 记录)。`final` 为 None = 关闭。`writer` 改稿、`judge` 复查。
 
     检查点（`resume` 是阶段④ 的步骤表，`save_step` 就地写它）：`final` 存模型名与原始回答，**一拿到就存**；
     `final_revised` 存改完的正文，凭 `of`（回答的指纹）认自己属于哪次终审。回写没存档（降级）时两步都不存 ——
@@ -273,7 +273,7 @@ def report_step(cat, body: str, *, final, model: str, judge, patch, materials: s
                            objection=v.why, verdict="成立", rationale=v.why, sentences=v.sentences) for v in todo]
         try:
             new, disputes, rounds, notes = revision.revise_in_loop(
-                cat, body, items, patch if patch is not None else judge, judge=judge, materials=materials, out=out,
+                cat, body, items, writer, judge=judge, materials=materials, out=out,
                 max_rounds=1, module=REPORT_MODULE, loop_json=REPORT_LOOP_JSON, reminders=rec.reminders)
         except (ClaudeCliError, revision.RevisionFailed) as e:
             rec.note = "；".join(x for x in (rec.note, f"改稿没完成（{e.__class__.__name__}: {str(e)[:120]}）") if x)

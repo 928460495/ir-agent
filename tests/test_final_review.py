@@ -255,7 +255,7 @@ REMIND = _finding(2, "提醒", 4, "风险可控。", "说轻了")
 
 
 def _step(tmp_path, final, *, judge=None, patch=None, body=TR.DRAFT, resume=None, save=None, model="opus"):
-    return FR.report_step(TR.catalog(), body, final=final, model=model, judge=judge or Judge(), patch=patch,
+    return FR.report_step(TR.catalog(), body, final=final, model=model, judge=(j := judge or Judge()), writer=patch or j,
                           materials="M-PACK", facts="F-CAT", handled=["旧挑战原句"], out=tmp_path,
                           resume=resume if resume is not None else {}, save_step=save)
 
@@ -321,14 +321,14 @@ def test_研报_读不出补答一次_仍读不出跳过(tmp_path):
     assert body == TR.DRAFT and rec.status == "skipped" and len(fin.prompts) == 2 and "格式" in fin.prompts[1][-200:]
 
 
-def test_研报_没有patch客户端时由审核客户端改():
+def test_研报_改稿与复查可以是同一个客户端():
     j = Judge()
     seen = []
 
     def both(p):
         seen.append(p)
         return j(p) if "**必须逐条作答的条目**" in p else "改 S3: " + TR.FIXED_S3
-    body, _ = FR.report_step(TR.catalog(), TR.DRAFT, final=TR.Script(FATAL), model="opus", judge=both, patch=None,
+    body, _ = FR.report_step(TR.catalog(), TR.DRAFT, final=TR.Script(FATAL), model="opus", judge=both, writer=both,
                              materials="", facts="", handled=[], out=None, resume={}, save_step=None)
     assert TR.FIXED_S3 in body and len(seen) == 2
 

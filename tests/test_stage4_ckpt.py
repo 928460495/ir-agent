@@ -254,11 +254,12 @@ class _Final:
             go.total_cost_usd = 1.0
             return go
         monkeypatch.setattr(full, "make_client", lambda model=None, stage="", **_: (
-            client(model) if stage == "value-final" else SimpleNamespace(total_cost_usd=0.0)))
+            client(model) if stage == "value-final" else SimpleNamespace(total_cost_usd=0.0, m=model)))
 
         def fix(cat, body, ch, c, *, out=None, module="", **k):
             self.fix += 1
             assert module == "研报终审" and k["max_rounds"] == 1
+            self.by = (c.m, k["judge"].m)
             if self.fix_fail:
                 self.fix_fail -= 1
                 raise ClaudeCliError("额度用尽")
@@ -362,3 +363,11 @@ def test_终审步骤坏了只重做终审(fin, tmp_path, mutate, want):
     assert (fin.n, fin.fix) == want and fin.calls.write == 1 and res[0] == "终审改后稿。"
     assert any("不完整" in n for n in notes)
 
+
+@pytest.mark.real_finals
+def test_终审后的改稿与复查都用默认模型_不用patch(fin, tmp_path):
+    """用户 2026-12-22：终审查出的致命由 sonnet 改、sonnet 复查；haiku 只改辩论回写那几轮。"""
+    from ir_agent import models
+    assert models.resolve(None, "patch") == "haiku"
+    _runf(tmp_path)
+    assert fin.fix == 1 and fin.by == ("sonnet", "sonnet")

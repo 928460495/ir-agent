@@ -4321,7 +4321,8 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
             resume=steps, save_step=save_step, patch=patch)
         # 终审（2026-12-22）：之后只剩人看。它自己的失败都在里面兜住，不影响已写好的正文
         full, rec = final_review.report_step(
-            cat, full, final=final, model=final_model, judge=talk, patch=patch, materials=dmat, facts=facts,
+            # 终审查出的致命由默认模型改、默认模型复查（用户 2026-12-22）；便宜的 `patch` 只管辩论回写
+            cat, full, final=final, model=final_model, judge=talk, writer=talk, materials=dmat, facts=facts,
             handled=[c.get("passage", "") for c in (steps.get("debate") or {}).get("challenges", [])],
             out=out, resume=steps, save_step=save_step)
         if out is not None:
