@@ -437,3 +437,45 @@ def test_只有事实无整稿问题_不多出致命_M3():
     orig = "营收同比 [[revenue.yoy@2025FY]]。\n风险可控。\n"
     out = revision._issues("营收同比 [[revenue.yoy@2025FY]]，增长 15%。\n风险可控。\n", catalog(), original=orig)
     assert [(v.subject, v.level) for v in out] == [("S1 数字核对", "事实")]
+
+
+# ── 2026-12-22：终审复用回写（一轮、自己的记录文件、提醒搭车） ──
+def _remind(n, why="措辞偏强"):
+    from ir_agent.review_loop import Verdict
+    return Verdict("终审", "问题 2", "提醒", why, suggest="改弱", sentences=(n,))
+
+
+def test_另一module用自己的文件_不清掉前一份(tmp_path):
+    (tmp_path / "争议记录_研报正文.md").write_text("前一份", encoding="utf-8")
+    (tmp_path / "report_loop.json").write_text("前一份", encoding="utf-8")
+    w = Script("改 S3: 净利润降幅与营收降幅相当，净利润同比 [[net_profit.yoy@2025FY]]。")
+    out, disputes, rounds, notes = revise_in_loop(
+        catalog(), DRAFT, [ch(PASSAGE)], w, judge=Dispatch(), out=tmp_path, max_rounds=1,
+        module="研报终审", loop_json="report_final_loop.json")
+    assert len(rounds) == 1 and len(disputes) == 1 and len(w.prompts) == 1
+    assert (tmp_path / "争议记录_研报正文.md").read_text(encoding="utf-8") == "前一份"
+    assert (tmp_path / "report_loop.json").read_text(encoding="utf-8") == "前一份"
+    assert (tmp_path / "争议记录_研报终审.md").exists() and (tmp_path / "report_final_loop.json").exists()
+    assert "争议记录_研报终审.md" in out and any("争议记录_研报终审.md" in n for n in notes)
+    assert not any("三轮" in n for n in notes) and "三轮" not in (tmp_path / "争议记录_研报终审.md").read_text(encoding="utf-8")
+
+
+def test_reminders放开句子_搭同一轮改():
+    w = Script(f"改 S3: {FIXED_S3}\n改 S4: 风险总体可控，但仍需跟踪。")
+    out, disputes, rounds, _ = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], w, judge=Judge(), max_rounds=1,
+                                              reminders=[_remind(4)])
+    assert FIXED_S3 in out and "风险总体可控，但仍需跟踪。" in out and not rounds[0].rejected
+    assert "措辞偏强" in w.prompts[0]
+
+
+def test_reminders没落实不成争议_也不进必答条目():
+    j = Judge()
+    out, disputes, rounds, _ = revise_in_loop(catalog(), DRAFT, [ch(PASSAGE)], Script("改 S3: " + FIXED_S3),
+                                              judge=j, max_rounds=1, reminders=[_remind(4)])
+    assert disputes == [] and "风险可控。" in out and len(rounds) == 1
+    assert "[终审] 问题 2\n" not in j.prompts[0].split("**撰写者交的稿子")[0]
+
+
+def test_只有reminders_不调用模型():
+    w = Script("不该调用")
+    assert revise_in_loop(catalog(), DRAFT, [], w, reminders=[_remind(4)])[0] == DRAFT and w.prompts == []

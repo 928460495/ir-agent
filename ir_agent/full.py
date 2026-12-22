@@ -1422,7 +1422,7 @@ def _debate_banner(debate_md: str, dnote: str) -> str:
 
 def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
                        material_notes: list[str] | None = None, out=None,
-                       resume: dict | None = None, save_step=None):
+                       resume: dict | None = None, save_step=None, patch=None):
     """辩论 → 回写。返回 (正文, 成立挑战数, 辩论记录, 说明)。
 
     回写走统一审核循环（`revision.revise_in_loop`，spec 5.6a）：成立的挑战按句补丁、裁决者兼审核者。
@@ -1434,6 +1434,8 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
     「这一步失败不该毙掉已经写好的正文」这条保证两处都要有 —— 同一条道理
     写两遍，迟早只有一处被修。本会话已经三次撞上这种缝（规范化的三份副本、
     两处 except 的元组、辩论三方的指令），不再添第四处。
+
+    `patch`：只负责出改稿补丁的客户端（角色 `patch`，2026-12-22）；不给时用 `client`。审核始终是 `client`。
     """
     # 阶段④ 检查点（2026-12-18）：`resume` 里有辩论结果就直接用；只存**真正成功**的步骤 ——
     # 辩论 / 回写失败走下面的降级返回时不存，续跑仍会重做（NVDA-1216 撞额度正是降级路径）。
@@ -1441,7 +1443,7 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
         dj = resume["debate"]
         d = SimpleNamespace(challenges=[Challenge.from_json(x) for x in dj["challenges"]],
                             upheld_count=dj["upheld"], summary=lambda s=dj["summary"]: s)
-        return _revise_step(cat, body, client, d, materials, out, resume, save_step)
+        return _revise_step(cat, body, client, d, materials, out, resume, save_step, patch)
     print("多空辩论…", file=sys.stderr)
     try:
         d = run_debate(cat, draft=body, client=client, period=period, materials=materials)
@@ -1474,10 +1476,10 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
     if save_step is not None:                 # 存追加了材料说明之后的记录；续跑不再追加
         save_step("debate", {"challenges": [c.to_json() for c in d.challenges],
                              "upheld": d.upheld_count, "summary": d.summary()})
-    return _revise_step(cat, body, client, d, materials, out, resume, save_step)
+    return _revise_step(cat, body, client, d, materials, out, resume, save_step, patch)
 
 
-def _revise_step(cat, body, client, d, materials, out, resume, save_step):
+def _revise_step(cat, body, client, d, materials, out, resume, save_step, patch=None):
     """回写成立的挑战（`_debate_and_revise` 的后半段）；命中检查点的 revised 时直接用存档。"""
     if resume and "revised" in resume:
         rv = resume["revised"]
@@ -1490,7 +1492,8 @@ def _revise_step(cat, body, client, d, materials, out, resume, save_step):
         print(f"回写 {d.upheld_count} 项成立的挑战…", file=sys.stderr)
         try:
             body, _disputes, _rounds, rnotes = revise_in_loop(
-                cat, body, d.challenges, client, materials=materials, out=out)
+                cat, body, d.challenges, patch if patch is not None else client, materials=materials, out=out,
+                **({"judge": client} if patch is not None else {}))
             if rnotes:
                 note = "\n".join(rnotes)
                 if not note.startswith("辩论回写："):
@@ -4243,6 +4246,12 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     facts = getattr(cat, "render_for_prompt", lambda: "")()
     # 撰写者、辩论三方、改稿各轮都带同一份材料包与事实目录：放进一个材料会话（默认关闭，2026-12-21）
     talk = shared.wrap(client, [pack, facts])
+    # 改稿单独一个角色；与默认模型相同时直接用 talk（保住材料会话）
+    patch = (_client_for(out, "value-patch", role="patch", model=model)
+             if models.resolve(model, "patch") != models.resolve(model, "default") else None)
+
+    def cost() -> float:
+        return sum(c.total_cost_usd for c in (client, patch) if c is not None)
     # 阶段④ 检查点（2026-12-18，NVDA-1216 回写撞额度）：指纹覆盖撰写与辩论的全部输入
     steps, save_step = _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes,
                                       catalog=facts,
@@ -4268,12 +4277,12 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         full, _upheld, debate_md, dnote = _debate_and_revise(
             cat, full, talk, r.period, materials=dmat,
             material_notes=None if "debate" in steps else dnotes, out=out,
-            resume=steps, save_step=save_step)
-        return full, client.total_cost_usd, "", debate_md, dnote
+            resume=steps, save_step=save_step, patch=patch)
+        return full, cost(), "", debate_md, dnote
     except (AnalystRefused, ClaudeCliError) as e:
         dumped = _dump_refused(out, getattr(e, "raw", ""), WRITE_FAILED_REPORT) if out else ""
         tail = f"（最后一稿已落盘：{dumped}）" if dumped else ""
-        return None, client.total_cost_usd, \
+        return None, cost(), \
             f"完整研报（{e.__class__.__name__}: {str(e)[:160]}）{tail}", "", "\n".join(dnotes)
 
 

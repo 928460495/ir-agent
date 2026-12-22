@@ -205,3 +205,27 @@ def test_断句版本变了不复用(monkeypatch, tmp_path):
     monkeypatch.setattr(sentences, "SPLIT_VERSION", sentences.SPLIT_VERSION + 1)
     _run(tmp_path)
     assert calls.write == 2
+
+
+# ── 2026-12-22：研报改稿单独一个角色 ──
+def test_改稿用patch客户端_其余仍用默认客户端_花费都计入(monkeypatch, tmp_path):
+    from ir_agent import models
+    calls = _Calls(); _wire(monkeypatch, calls)
+    got = {}
+    monkeypatch.setattr(full, "make_client", lambda model=None, stage="", **_: SimpleNamespace(total_cost_usd=1.0, m=model, stage=stage))
+    monkeypatch.setattr(full, "revise_in_loop", lambda cat, body, ch, client, judge=None, **k: (
+        got.update(w=client, j=judge) or ("修订稿。", [], [], [])))
+    r = SimpleNamespace(ledger=FactLedger(), period="2026FY", as_of=AS_OF)
+    res = full._write_full_report("NVDA", r, "简报", models.parse(None, ["patch=haiku"]),
+                                  SimpleNamespace(summary=lambda: "DCF"), out=tmp_path)
+    assert (got["w"].m, got["w"].stage, got["j"].m) == ("haiku", "value-patch", "sonnet") and res[1] == 2.0
+
+
+def test_patch模型不进检查点指纹(monkeypatch, tmp_path):
+    from ir_agent import models
+    calls = _Calls(); _wire(monkeypatch, calls)
+    _run(tmp_path)
+    r = SimpleNamespace(ledger=FactLedger(), period="2026FY", as_of=AS_OF)
+    full._write_full_report("NVDA", r, "简报", models.parse(None, ["patch=haiku"]),
+                            SimpleNamespace(summary=lambda: "DCF"), out=tmp_path)
+    assert (calls.write, calls.debate, calls.revise) == (1, 1, 1)

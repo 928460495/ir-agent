@@ -198,15 +198,21 @@ def _strip_preamble_lines(raw: str) -> str:
 
 
 def revise_in_loop(catalog: FactCatalog, draft: str, challenges: list[Challenge], client: Client,
-                   *, materials: str = "", judge: Client | None = None, out: Path | None = None):
+                   *, materials: str = "", judge: Client | None = None, out: Path | None = None,
+                   max_rounds: int = RL.MAX_ROUNDS, module: str = MODULE, loop_json: str = LOOP_JSON,
+                   reminders: list[Verdict] = ()):
     """按成立的挑战回写正文。返回 (正文, 争议, 各轮, 说明)。
 
     `judge` 缺省为 `client`（同一个客户端；每次调用都是无历史的新会话，第二审核者亦然）。
     `out` 给定时写 `争议记录_研报正文.md`（有争议才写，过期的旧文件会删）与 `report_loop.json`。
     成立的挑战原文对不上任何一句（`locate` 与裁决者补写的句号都没有）→ 不进循环，
-    在说明里写「挑战第 i 项无法定位原句，未回写」。"""
+    在说明里写「挑战第 i 项无法定位原句，未回写」。
+
+    研报终审也走这里（2026-12-22）：`max_rounds=1`，`module` / `loop_json` 给自己的文件名（只清自己的旧文件）。
+    `reminders`：带句号的提醒，搭这一轮一起改 —— 交给撰写者、放开对应句子，但不进审核者的必答条目，没落实
+    不算争议；没有成立的挑战时不为它们开改稿轮。"""
     judge = judge if judge is not None else client
-    record = None if out is None else Path(out) / f"争议记录_{MODULE}.md"
+    record = None if out is None else Path(out) / f"争议记录_{module}.md"
     if record is not None:
         record.unlink(missing_ok=True)       # 上一次运行留下的，与这次无关
     notes: list[str] = []
@@ -226,6 +232,7 @@ def revise_in_loop(catalog: FactCatalog, draft: str, challenges: list[Challenge]
                             sentences=sents, origin="judge"))
     if not seed:
         return draft, [], [], notes
+    seed += [v for v in reminders if v.sentences]
 
     facts = catalog.render_for_prompt()
     state = {"items": items}
@@ -254,19 +261,20 @@ def revise_in_loop(catalog: FactCatalog, draft: str, challenges: list[Challenge]
     try:
         loop = RL.run(writer, judge, stage, judge2=judge,
                       ledger=getattr(catalog, "ledger", None), as_of=getattr(catalog, "as_of", None),
-                      start_draft=draft, start_fatal=seed)
+                      start_draft=draft, start_fatal=seed, max_rounds=max_rounds)
     except MR.ReviewStop as e:
         raise RevisionFailed(str(e)) from e
 
     body = loop.draft
     disputes = list(loop.disputes)
     if disputes:
-        body = escalation.mark(body, disputes, MODULE)
-        notes.append(f"辩论回写：{len(disputes)} 项挑战经三轮审核与升级仍有争议，相关句子带"
-                     f"「待人工裁决」标记，详见 {record.name if record else f'争议记录_{MODULE}.md'}")
-    notes += escalation.disclosure_lines(loop.escalation)
+        body = escalation.mark(body, disputes, module)
+        notes.append(f"{'辩论回写' if module == MODULE else module}：{len(disputes)} 项{'挑战' if module == MODULE else '意见'}经"
+                     f"{escalation._ROUNDS[max_rounds]}轮审核与升级仍有争议，相关句子带"
+                     f"「待人工裁决」标记，详见 {record.name if record else f'争议记录_{module}.md'}")
+    notes += escalation.disclosure_lines(loop.escalation, rounds=max_rounds)
     if out is not None:
         if disputes:
-            escalation.write_record(Path(out), MODULE, disputes, howto=HOWTO)
-        (Path(out) / LOOP_JSON).write_text(RL.dump(loop), encoding="utf-8")
+            escalation.write_record(Path(out), module, disputes, howto=HOWTO, rounds=max_rounds)
+        (Path(out) / loop_json).write_text(RL.dump(loop), encoding="utf-8")
     return body, disputes, list(loop.rounds), notes

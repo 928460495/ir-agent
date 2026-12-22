@@ -464,14 +464,18 @@ def mark(draft: str, disputes: list, module: str) -> str:
     return "".join(s.text + "".join(add.get(k, [])) + s.sep for k, s in enumerate(sents, 1))
 
 
-def disclosure_lines(record: dict) -> list[str]:
+_ROUNDS = {1: "一", 2: "两", 3: "三"}      # 撰写者改了几轮之后才升级（终审后的改稿只有一轮）
+
+
+def disclosure_lines(record: dict, rounds: int = 3) -> list[str]:
     """升级把致命项解决了、稿子判过之后，给签字人看的一节（判断项清单、drivers.md、各轮记录共用）：
     哪些条目是审核者亲改解决的、哪些是第二审核者判不成立撤销的。"""
     items = [(k, v) for k, v in (record or {}).items() if isinstance(v, dict)]
     if not items:
         return []
-    lines = ["## 升级处理（三轮后仍致命，经审核者亲改与第二审核者复核）", "",
-             "下列条目撰写者三轮未能解决。**审核者改写了稿子里的句子**（亲改）或经第二审核者"
+    n = _ROUNDS[rounds]
+    lines = [f"## 升级处理（{n}轮后仍致命，经审核者亲改与第二审核者复核）", "",
+             f"下列条目撰写者{n}轮未能解决。**审核者改写了稿子里的句子**（亲改）或经第二审核者"
              "判定原致命意见不成立；签字前请核对：", ""]
     for label, e in items:
         lines.append(f"- {label}：{e.get('final', '')}")
@@ -523,7 +527,7 @@ def settle(res, record: dict):
 HOWTO_QUAL = "处理后删掉稿子里对应的标记，再重跑 --analyse（不调模型）刷新门①清单；修改并签名即为确认。"
 
 
-def write_record(out: Path, module: str, disputes: list, *, howto: str, render=None) -> Path:
+def write_record(out: Path, module: str, disputes: list, *, howto: str, render=None, rounds: int = 3) -> Path:
     """`howto`：记录页脚的处理办法 —— 各模块不同，要与该模块的停下 / 拒签消息说同一件事。
 
     `render`（text → text）：人读前的渲染，如把资料编号换回标题（spec 2026-12-06）。程序读回本文件只认
@@ -533,8 +537,8 @@ def write_record(out: Path, module: str, disputes: list, *, howto: str, render=N
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"争议记录_{module}.md"
     parts = [f"# 争议记录：{module}\n",
-             "以下条目经「撰写者三轮 → 审核者亲改 → 第二审核者复核」仍未解决，交人工裁决。"
-             "稿子里对应句子保留撰写者第 3 轮的版本，并加了标记。\n"]
+             f"以下条目经「撰写者{_ROUNDS[rounds]}轮 → 审核者亲改 → 第二审核者复核」仍未解决，交人工裁决。"
+             f"稿子里对应句子保留撰写者第 {rounds} 轮的版本，并加了标记。\n"]
     for d in disputes:
         sent = "、".join(f"S{n}" for n in d.sentences) or "（无句号，标记在全稿末尾）"
         parts.append(f"## [{d.kind}] {d.item}　#{d.anchor}\n")

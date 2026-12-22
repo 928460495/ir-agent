@@ -109,7 +109,7 @@ def test_各阶段客户端的角色():
                 got[n.args[1].value] = (role, "tools" in kw)
     assert got == {"analyse": ("default", False), "analyse-web": ("collect", True), "brief": ("default", False),
                    "brief-method": ("default", True), "brief-web": ("collect", True),
-                   "assume": ("judgment", False), "value": ("default", False)}
+                   "assume": ("judgment", False), "value": ("default", False), "value-patch": ("patch", False)}
 
 
 def test_阶段二_预研用默认模型_因子采集用采集模型_花费都计入(tmp_path, monkeypatch):
@@ -184,3 +184,9 @@ def test_因子采集拿到补采客户端_花费计入(tmp_path, monkeypatch):
     o = full.run_brief("600183", T._PhaseR(), date(2026, 10, 12), tmp_path, "xhl",
                        model=models.parse(None, ["collect=haiku"]))
     assert seen["fallback"].stage == "brief-web-refill" and o.cost_usd == 4
+
+
+@pytest.mark.parametrize("line", ["因子采集：1 项 Haiku 漏采、已由 Sonnet 补采：甲", "宏观跟踪指标：1 项 Haiku 漏采、已由 Sonnet 补采：甲"])
+def test_补采说明不渲染成未生成(line):
+    from ir_agent import research
+    assert "未生成" not in research._mark(line)
