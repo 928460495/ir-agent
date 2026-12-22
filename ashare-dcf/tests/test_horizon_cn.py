@@ -158,3 +158,11 @@ def test_健全性检查拿终值ROIC与终值WACC比(built):
     dv = dict(dv, roic=0.090, wacc=0.099, wacc_term=0.075)
     assert not any("终值 ROIC" in w for w in V.sanity(dv, rows))
     assert any("终值 ROIC" in w and "终值 WACC" in w for w in V.sanity(dict(dv, roic=0.070), rows))
+
+
+def test_永续增长率不是3时_敏感性表中心格仍等于基准(tmp_path):
+    """永续增长率改成跟国债利率走之后（约 1.5%），列写死 2%–4% 的那张表中心格对不上（2026-12-22 格力实算）。"""
+    cal = cal10()
+    cal["dcf"]["g"] = 0.0152
+    fails, _ = V.verify(_build(tmp_path, cal), quiet=True)
+    assert fails == []

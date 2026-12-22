@@ -1133,9 +1133,8 @@ def _dcf_sheet(wb, cal, path):
             "过渡期跟着 g 变的完整重算见引擎各表）")
     SHROW=r
     w.cell(r,1,"WACC \\ g").font=F_COL; w.cell(r,1).fill=P_B
-    GS=[.020,.025,.030,.035,.040]
-    for i,g in enumerate(GS):
-        cc=w.cell(r,2+i,g); cc.font=F_COL; cc.fill=P_B; cc.number_format=PCT2
+    for i,off in enumerate((-.01,-.005,0.0,.005,.01)):      # 等距，中间档 = 生效 g（公式引用；g 随国债利率变，不能写死）
+        cc=w.cell(r,2+i,f"=$B${GTr}+{off}"); cc.font=F_COL; cc.fill=P_B; cc.number_format=PCT2
     r+=1
     for off in (-0.02,-0.01,0.0,0.01,0.02):     # 等距，且中间档 = 生效 WACC（公式引用，非硬编码）
         cc=w.cell(r,1,f"=$B${WCr}+{off}"); cc.font=F_COL; cc.fill=P_G; cc.number_format=PCT2
