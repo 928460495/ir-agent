@@ -267,6 +267,9 @@ def _row_guard(k: int, old: str, new: str, at_line_start: bool = True) -> str:
     return f"S{k} 是「{head[0]}：」格式行，要整行重写，行头和各栏都保留{hint}{other}"
 
 
+_SOFT_END = tuple("：:；;")
+
+
 def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: bool) -> Applied:
     sents = split(text)
     n = len(sents)
@@ -316,7 +319,10 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
         elif p.op == "改":
             touched.add(k)
             at_start = k == 1 or "\n" in sents[k - 2].sep
-            new = fix(p.text, at_start)
+            # 原句就以冒号、分号收尾（列表引语、分号列举）而改后同样收尾：切句边界本来就成立，不补「。」
+            # （2026-12-22 试跑：「差异有两点：。」）
+            same_tail = p.text.rstrip()[-1:] in _SOFT_END and s.text.rstrip()[-1:] in _SOFT_END
+            new = p.text if same_tail else fix(p.text, at_start)
             lost = [m for m in _MARK.findall(s.text) if m not in new]
             sep = s.sep
             if at_start and k < n and "\n" not in sep and _row_kind(new.lstrip("\n")):

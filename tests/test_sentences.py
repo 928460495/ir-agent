@@ -508,3 +508,21 @@ def test_行首句改成标题_同一行后面的句子另起一行():
     assert r.old_to_new[2] == [2] and r.old_to_new[3] == [3]
     assert _hp("甲。乙。", "改 S1: 假设: 增速 | 第1年 | 5%", {1}).text == "假设: 增速 | 第1年 | 5%\n乙。"
     assert _hp("甲。", "改 S1: ## 标题", {1}).text == "## 标题"
+
+
+# ── 2026-12-22 Haiku 改稿试跑：「差异有两点：。」「……收敛判断；。」 ──
+@pytest.mark.parametrize("old,new", [
+    ("差异有三点：", "差异有两点："),
+    ("- 更信 DCF 与蒙特卡洛；", "- 更信 DCF，蒙特卡洛只反映历史波动；"),
+])
+def test_原句以冒号分号收尾_改后同样收尾_不再补句号(old, new):
+    t = f"第一句。\n{old}\n- 后一条。\n"
+    k = next(i for i, s in enumerate(S.split(t), 1) if s.text.strip() == old)
+    got = S.apply(t, [S.Patch("改", k, new)], named={k}, allow_append=False).text
+    assert got == t.replace(old, new)
+    assert len(S.split(got)) == len(S.split(t))                 # 切句边界没变，后面的句号不错位
+
+
+def test_原句以句号收尾_改成分号收尾_仍补句号():
+    got = S.apply("甲。乙。", [S.Patch("改", 1, "甲变了；")], named={1}, allow_append=False).text
+    assert got == "甲变了；。乙。" and len(S.split(got)) == 2     # 同一行里不补就会和下一句粘成一句
