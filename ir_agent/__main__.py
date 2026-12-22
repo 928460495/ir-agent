@@ -31,8 +31,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="正文写完后进行多空辩论（需配合 --write）")
     p.add_argument("--model", default=None, help="指定模型，如 claude-opus-5")
     p.add_argument("--model-for", metavar="角色=模型", action="append", default=None,
-                   help="只给某个角色换模型，可重复：collect（联网采集）、judgment（阶段③ 判断项）、default（其余）；"
-                        "优先于 --model")
+                   help="只给某个角色换模型，可重复：collect（联网采集）、judgment（阶段③ 判断项）、patch（研报改稿）、"
+                        "final_judgment（判断项终审）、final_report（研报终审）、default（其余）；优先于 --model。"
+                        "终审可写 none 关闭；--model 不影响终审")
     p.add_argument("--share-materials", action=argparse.BooleanOptionalAction, default=None,
                    help="同组各角色的材料放进一个会话、按缓存价读回（内容不变，只是材料移到前面）")
     p.add_argument("--html", metavar="PATH", default=None,

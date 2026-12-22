@@ -39,3 +39,12 @@ def _no_network(request, monkeypatch):
     if attempts:
         pytest.fail(f"本测试试图联网 {len(attempts)} 次（异常可能被被测代码吞掉了），"
                     f"请给取数环节打桩；首次：{attempts[0]}", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _finals_off(request, monkeypatch):
+    """两道终审默认开（各多一次模型调用）；测试里默认关，专门测它的用例点名打开，或标 `real_finals`。"""
+    if request.node.get_closest_marker("real_finals") is None:
+        from ir_agent import models
+        for role in ("final_judgment", "final_report"):
+            monkeypatch.setitem(models.DEFAULTS, role, "none")

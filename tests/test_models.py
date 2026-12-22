@@ -16,9 +16,44 @@ from ir_agent import cost_log, full, models  # noqa: E402
 BASE = ["NVDA", "--year", "2026"]
 
 
-def test_默认表三个角色都是sonnet():
-    assert models.DEFAULTS == {"collect": "sonnet", "judgment": "sonnet", "default": "sonnet"}
-    assert {models.resolve(None, r) for r in models.DEFAULTS} == {"sonnet"}
+@pytest.mark.real_finals
+def test_默认表():
+    assert models.DEFAULTS == {"collect": "sonnet", "judgment": "sonnet", "patch": "sonnet",
+                               "default": "sonnet", "final_judgment": "opus", "final_report": "opus"}
+    assert models.resolve(None, "patch") == "sonnet" and models.resolve(None, "final_report") == "opus"
+
+
+@pytest.mark.real_finals
+@pytest.mark.parametrize("m", ["sonnet", "haiku"])
+def test_总模型不降级终审_点名才换(m):
+    for c in (m, models.parse(m, ["collect=haiku"])):
+        assert models.resolve(c, "final_judgment") == models.resolve(c, "final_report") == "opus"
+        assert models.resolve(c, "patch") == m
+    c = models.parse(m, ["final_report=sonnet"])
+    assert models.resolve(c, "final_report") == "sonnet" and models.resolve(c, "final_judgment") == "opus"
+
+
+@pytest.mark.real_finals
+def test_none关闭单道终审():
+    c = models.parse(None, ["final_judgment=none"])
+    assert not models.enabled(c, "final_judgment") and models.enabled(c, "final_report")
+    assert models.resolve(c, "final_judgment") == models.OFF == "none"
+
+
+@pytest.mark.parametrize("role", ["collect", "judgment", "patch", "default"])
+def test_none只对终审有效(role):
+    with pytest.raises(ValueError, match="final_judgment、final_report"):
+        models.parse(None, [f"{role}=none"])
+
+
+def test_weak_只认haiku():
+    assert models.weak(models.parse(None, ["collect=claude-haiku-5-5"]), "collect")
+    assert models.weak("Haiku", "collect") and not models.weak(None, "collect")
+    assert not models.weak(models.parse(None, ["collect=opus"]), "collect")
+
+
+def test_测试里终审默认关闭():
+    assert not models.enabled(None, "final_judgment") and not models.enabled(None, "final_report")
 
 
 def test_优先级_角色覆盖大于总覆盖大于默认():

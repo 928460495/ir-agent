@@ -1,14 +1,17 @@
-"""角色 → 模型（2026-12-21，spec cost-and-nvda1221-fixes）。
+"""角色 → 模型（2026-12-21，spec cost-and-nvda1221-fixes；2026-12-22，spec model-roles-final-review）。
 
-只分三个角色，因为只有这两处值得和其余不同：
+只有这几处值得和其余不同：
 - `collect`：联网采集。文章由代码重新打开、数字由代码在原文里核对、因子结论还有不联网的审核者 —— 错了
   抓得住，适合便宜模型。**方法论预研也联网，但它是分析，归 `default`。**
 - `judgment`：阶段③ 判断项的撰写与审核。稳态毛利率、成本涨幅这类取值直接决定每股价值，适合更强的模型。
-- `default`：其余（定性撰写与审核、辩论、简报、研报）。审核是质量来源，不降档。
+- `patch`：阶段④ 研报按意见改句子。每次重读十几万 token、只写几句，且有审核者复查，适合便宜模型。
+- `final_judgment` / `final_report`：判断项、研报的终审，各跑一次、之后只剩人看，用最强的模型。写 `none` 关闭。
+- `default`：其余（定性撰写与审核、辩论、简报、研报首稿）。审核是质量来源，不降档。
 
-**默认表现在全是 sonnet**：改表之前要先试跑达标（spec 第四节）。
+`collect`、`patch` 要先试跑达标才改默认；终审用 opus 已对照过（同一份提示词，Sonnet 查不出 Opus 那几条）。
 
-优先级：`--model-for 角色=模型` > `--model` > 默认表。
+优先级：`--model-for 角色=模型` > `--model` > 默认表。**`--model` 不影响终审** ——「整体换成 sonnet」不该把最后一关
+悄悄降级，要换只能点名。
 """
 from __future__ import annotations
 
@@ -17,7 +20,10 @@ from dataclasses import dataclass, field
 # 材料复用缓存（`shared`，2026-12-21）默认开不开；对照试跑达标后再改成 True
 SHARE_DEFAULT = False
 
-DEFAULTS = {"collect": "sonnet", "judgment": "sonnet", "default": "sonnet"}
+DEFAULTS = {"collect": "sonnet", "judgment": "sonnet", "patch": "sonnet", "default": "sonnet",
+            "final_judgment": "opus", "final_report": "opus"}
+FINAL_ROLES = ("final_judgment", "final_report")
+OFF = "none"                             # 只对终审角色有效：这一道不跑
 
 
 @dataclass(frozen=True)
@@ -37,6 +43,10 @@ def parse(model: str | None, items: list[str] | None, share: bool | None = None)
         role, eq, name = (s.strip() for s in x.partition("="))
         if not eq or not name or role not in DEFAULTS:
             raise ValueError(f"「{x}」读不懂：要写成 角色=模型，角色只能是 {'、'.join(DEFAULTS)}（如 collect=haiku）")
+        if name.lower() == OFF:
+            if role not in FINAL_ROLES:
+                raise ValueError(f"「{x}」：只有终审能关闭（{'、'.join(FINAL_ROLES)}），{role} 不能写 {OFF}")
+            name = OFF
         out[role] = name
     return Plan(model, out, share)
 
@@ -48,8 +58,20 @@ def shares(choice) -> bool:
 
 
 def resolve(choice, role: str) -> str:
-    """某角色本次实际用的模型名。未知角色抛 KeyError —— 拼错了不能悄悄落到默认模型。"""
+    """某角色本次实际用的模型名（终审关闭时是 `none`）。未知角色抛 KeyError —— 拼错了不能悄悄落到默认模型。"""
     base = DEFAULTS[role]
+    if role in FINAL_ROLES:
+        return (choice.overrides.get(role) if isinstance(choice, Plan) else None) or base
     if isinstance(choice, Plan):
         return choice.overrides.get(role) or choice.all_ or base
     return choice or base
+
+
+def enabled(choice, role: str) -> bool:
+    """这一道终审跑不跑。"""
+    return resolve(choice, role) != OFF
+
+
+def weak(choice, role: str) -> bool:
+    """该角色用的是便宜模型（haiku）吗 —— 是的话，代码发现没采到的部分由强模型补采。"""
+    return "haiku" in resolve(choice, role).lower()
