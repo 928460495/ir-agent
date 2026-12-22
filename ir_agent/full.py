@@ -3396,7 +3396,7 @@ def _sign_header(path: Path, out: Path) -> None:
         return
     body = path.read_text(encoding="utf-8")
     line = "> " + "；".join(parts) + "\n\n"
-    if not body.startswith("> "):
+    if line.strip() not in body.splitlines()[:3]:        # 上面可能有折现率 / 锚定横幅，不能据此当作已签过
         path.write_text(line + body, encoding="utf-8")
 
 
@@ -3750,6 +3750,12 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
         cal = dcf.calibrate_only(code, as_of=as_of, ledger=r.ledger, **_dcf_kw(r))
     except dcf.DcfUnavailable as e:
         return f"DCF 判断项（校准失败：{e}）"
+    # 校准完就算：后面不论通过、有争议停下还是接口出错，签名的人都要看到
+    from ir_agent import rate_inputs
+    r_alerts, r_infos = dcf.rate_alerts(cal, r.ledger, as_of, False)
+    rate_head = rate_inputs.banner(r_alerts, r_infos)
+    if notes is not None:
+        notes += r_alerts + r_infos
 
     labels = _judged_labels(cal)
     ctx = _with_dispute_note("\n\n".join(f"【{k}】\n{v}" for k, v in md.items() if v))
@@ -3790,7 +3796,7 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                           year_frame=assume.year_frame_note(cal, us=False) + "\n" + assume.balance_year_note(cal, role="fill"))
     except assume_review.ReviewStop as e:
         _write_final_record(getattr(e, "final", None), out, arts, notes)
-        return _stop_for_assume_review(out, arts, e, code=code)
+        return _stop_for_assume_review(out, arts, e, code=code, head=rate_head)
     except ClaudeCliError as e:
         # 模型接口本身失败（额度用尽、超时、CLI 报错）：**记进 skipped、让整轮
         # 继续**，写明是接口问题、重跑即可。实测 600584 第三次实跑：辩论已完成
@@ -3798,13 +3804,9 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
         return (f"DCF 判断项（{e.__class__.__name__}: {str(e)[:160]}）"
                 "—— 模型接口问题，原样重跑 --assume 即可")
 
-    from ir_agent import rate_inputs
-    r_alerts, r_infos = dcf.rate_alerts(cal, r.ledger, as_of, False)      # 放在最上面：签名的人先看到
-    if notes is not None:
-        notes += r_alerts + r_infos
     from ir_agent.numcheck import strip_number_tags          # 门③ 批准清单是人读产物（终审 I5）
     (out / ASSUMPTIONS_MD).write_text(strip_number_tags(
-        rate_inputs.banner(r_alerts, r_infos)
+        rate_head
         + _anchor_banner(cal, labels, rebased=a.margin_rebased()) + a.describe()
         + _APPROVE_NOTE.format(js=ASSUMPTIONS_JSON)),
         encoding="utf-8")
@@ -3842,7 +3844,7 @@ def _write_final_record(rec, out: Path, arts: dict, notes: list | None) -> None:
         notes.append(final_review.summary_line(rec))
 
 
-def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
+def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str, head: str = "") -> str:
     """判断项审核停下交人工：落各轮记录、最后一稿的原文与可改的 JSON 底稿。
 
     底稿写 `assumptions_failed.json` 而不是 `assumptions.json` —— 后者是门③ 批准的
@@ -3855,8 +3857,9 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
     未通过审核的稿子既不能冒充门③ 批准的对象，也不能留下会被读回时认作「已审核」的指纹。"""
     from ir_agent import assume, assume_review, escalation, review_loop
 
+    # `head`：折现率告警。这条路不产出 assumptions.md，人改完底稿就签名，得在他会看的两份记录顶上说
     (out / ASSUMPTIONS_ROUNDS_MD).write_text(
-        assume_review.rounds_markdown(
+        head + assume_review.rounds_markdown(
             e.rounds, escalation=getattr(getattr(e, "loop", None), "escalation", None),
             final=getattr(e, "final", None)),
         encoding="utf-8")
@@ -3883,6 +3886,7 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str) -> str:
             howto="逐项裁决后，" + _ASSUME_HOWTO.format(failed=ASSUMPTIONS_FAILED_JSON, kind=kind,
                                                       final=ASSUMPTIONS_JSON) + "。",
             rounds=1 if getattr(e, "final", None) is not None else 3)
+        record.write_text(head + record.read_text(encoding="utf-8"), encoding="utf-8")
         arts["判断项争议记录"] = str(record)
         return (f"{e} —— 请按争议记录 {record} 逐项裁决，"
                 + _ASSUME_HOWTO.format(failed=out / ASSUMPTIONS_FAILED_JSON, kind=kind,

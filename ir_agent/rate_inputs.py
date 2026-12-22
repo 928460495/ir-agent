@@ -45,8 +45,17 @@ def banner(alert_lines: list[str], info_lines: list[str]) -> str:
 
 def prompt_line(items: list[dict]) -> str:
     """给撰写者的要求。**不带阿拉伯数字**：进提示词的数字会被当成裸数字驳回。"""
-    bad = [x["name"] for x in items or [] if x["status"] in ("constant", "degraded")]
-    if not bad:
-        return ""
-    return (f"**注意：折现率的{'、'.join(bad)}没有取到市场值，用的是固定常量或默认口径。** "
-            "估值一节必须写明这一点，并说明估值结果待核对、不能直接采用。")
+    bad = [x["name"] for x in items or [] if x["status"] == "constant"]
+    out = []
+    if bad:
+        out.append(f"**注意：折现率的{'、'.join(bad)}没有取到市场值，用的是固定常量。** "
+                   "估值一节必须写明这一点，并说明估值结果待核对、不能直接采用。")
+    if any(x["status"] == "degraded" for x in items or []):
+        out.append("**地区风险溢价没有取到，折现率按纯美国股权风险溢价计。** 估值一节须写明海外收入的国别风险未计入。")
+    return "\n".join(out)
+
+
+def strip_banner(text: str) -> str:
+    """去掉 `banner` 写的那几行。阶段三的清单会作为材料交给阶段四的撰写者，而两次取数的结果可能不同 ——
+    本次用没用常量由 `prompt_line` 说，不能让旧告警混进来。"""
+    return "".join(x for x in text.splitlines(keepends=True) if not x.startswith(("> ⚠ **折现率", "> ℹ 折现率")))

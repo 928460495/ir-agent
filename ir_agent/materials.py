@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from ir_agent.rate_inputs import strip_banner
 from ir_agent import macro_track, review_prompts, round_digest
 from ir_agent.citation import REF_RE
 from ir_agent.labels import fact_label
@@ -223,6 +224,8 @@ def _collect(out: Path, stage: str, flags: _Flags) -> list[_Item]:
 
     def md_item(row: ManifestRow, fname: str, *, fresh: bool = False):
         t = _read(out / fname)
+        if t is not None and fname == "assumptions.md":
+            t = strip_banner(t)
         items.append(_Item(row, fname, t.rstrip() if t is not None else None, fresh and brief))
 
     # ── 第一层 ──

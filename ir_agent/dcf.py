@@ -250,7 +250,7 @@ class DcfResult:
             lines.append(f"  · {x}")
         for x in self.crosscheck:
             lines.append(f"  ⚠ 与账本对不上：{x}")
-        for x in self.warnings:
+        for x in prompt_warnings(self.warnings, self.rate_alerts):
             lines.append(f"  ⚠ {x}")
         return "\n".join(lines)
 
@@ -288,7 +288,10 @@ def _asof_note(as_of: date, meta: dict | None = None) -> list[str]:
     否则撰写者会把一句已不成立的话写进研报风险一节。"""
     today = date.today()
     if as_of >= today or (meta or {}).get("asof") == as_of.isoformat():
-        return []
+        # 美股回看较早的时点：这两项来源不提供历史版本，取的仍是最新一期
+        old = (today - as_of).days > 31 and any(x["name"].startswith("股权风险溢价") and "Damodaran" in x["source"]
+                                               for x in (meta or {}).get("rate_inputs") or [])
+        return ["国别风险溢价表与公司的分地域收入取的是最新一期，不是分析时点当时的版本"] if old else []
     gap = (today - as_of).days
     return [f"本模型取的是**今日（{today}）**的行情与最新报表，"
             f"而本报告的分析时点是 {as_of}（相差 {gap} 天）。"
@@ -475,7 +478,7 @@ RATE_KEY = {True: ("rate.ust_10y", "FRED DGS10（账本）"), False: ("rate.cgb_
 RATE_MAX_AGE = 14               # 账本里的利率超过这么多天没有新值就不用，让引擎自己取
 
 
-def ledger_rate(ledger, key: str, as_of: date, source: str) -> dict | None:
+def ledger_rate(ledger, key: str, as_of: date, source: str, max_age: int | None = RATE_MAX_AGE) -> dict | None:
     """账本里分析时点看得到的最新一条利率 → 引擎的 `rf` 入参；没有或过旧给 None。
 
     研报正文引用的就是这一条 —— 估值必须用同一个数（NVDA-1221：正文 4.99%，估值 4.25%）。"""
@@ -484,16 +487,22 @@ def ledger_rate(ledger, key: str, as_of: date, source: str) -> dict | None:
     if not seen:
         return None
     f = max(seen, key=lambda x: x.period)
-    if (as_of - date.fromisoformat(f.period)).days > RATE_MAX_AGE:
+    if max_age is not None and (as_of - date.fromisoformat(f.period)).days > max_age:
         return None
     return dict(value=float(f.value), date=f.period, source=source)
+
+
+def prompt_warnings(warnings: list[str], alerts: list[str]) -> list[str]:
+    """进估值摘要（给撰写者看）的警告：折现率告警带阿拉伯数字，照抄会被裸数字检查驳回；那件事由 `rate_prompt` 说。"""
+    return [x for x in warnings if x not in alerts]
 
 
 def rate_alerts(cal: dict, ledger, as_of: date, us: bool) -> tuple[list[str], list[str]]:
     """校准结果 → (告警, 说明)。旧的校准结果没有来源记录时都为空。"""
     from ir_agent import rate_inputs as RI
     items = (cal.get("meta") or {}).get("rate_inputs") or []
-    led = ledger_rate(ledger, *(RATE_KEY[us][0], as_of, "")) if items else None
+    # 不限新旧：过旧的那条不会注入引擎，但研报正文照样引用它 —— 分叉正是这样来的
+    led = ledger_rate(ledger, RATE_KEY[us][0], as_of, "", max_age=None) if items else None
     odd = RI.mismatch(items, led["value"] if led else None)
     return RI.alerts(items) + ([odd] if odd else []), RI.infos(items)
 

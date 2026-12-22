@@ -32,6 +32,9 @@ def main() -> int:
     m=cal["meta"]
     print(f"      {m['name']}  现价 ¥{m['price']}  总股本 {m['shares']:.2f} 亿股  行情源 {m['quote_source']}")
     print(f"[2/4] 校准假设 … beta {m['beta_raw']}→{m['beta']}  Rf {m['rf']*100:.3f}%  期初平衡 {cal['open']['_check']:.1e}")
+    for x in m.get("rate_inputs") or []:
+        if x["status"] == "constant":
+            print(f"      ⚠ {x['name']} 用的不是市场值：{x['value']:.3%}（{x['why']}）")
     xc = cal.get("xcheck") or {}
     if xc.get("ok") is None:
         print(f"      ⚠ 交叉校验 {xc.get('note','不可用')}")
