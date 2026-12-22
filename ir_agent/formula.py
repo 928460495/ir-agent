@@ -344,11 +344,18 @@ def evaluate(fm: Formula, cur: dict, prev: dict | None, base: dict | None,
                  where or TARGET_CN.get(fm.target, fm.target))
 
 
+def chains_revenue(model: FormulaModel) -> bool:
+    """营收公式读不读 `上期(营收)`（读，才有「首年锚定后从哪个水平接着走」的问题）。"""
+    f = model.formulas.get("revenue")
+    return f is not None and ("prev", "营收") in [tuple(t) for t in f.tokens()]
+
+
 def simulate(model: FormulaModel, values: dict[str, list], *,
              base_factors: dict | None = None,
              base_revenue: Decimal | None = None,
              base_margin: Decimal | None = None,
-             anchor_y1: Decimal | None = None) -> Path:
+             anchor_y1: Decimal | None = None,
+             anchor_g1: Decimal | None = None) -> Path:
     """一档的逐年推演。`values[短名]` 是第 1..N 年的取值（已按单位换算）。
 
     第 0 年：变化模式取 `base_revenue`/`base_margin`（账本）；水平模式用
@@ -358,6 +365,10 @@ def simulate(model: FormulaModel, values: dict[str, list], *,
     取锚定值；`基期(毛利率)` 平移为 `基期 + (锚定值 − 第 1 年公式值)` —— 与旧
     `assume.margin_bases` 的平移逐位一致（spec「写计划时的补充」2）。第 1 年的
     合成值本身不被锚定替换（工作簿另行锚定覆盖）。
+
+    `anchor_g1`（首年锚定后的营收增速）给定且营收公式读 `上期(营收)` 时，第 2 年的 `上期(营收)` 与增速
+    分母取 `基期营收 × (1 + 锚定增速)`：公式里有绝对金额因子（如「中国增量」）时，除以锚定前的合成营收
+    会算错它的贡献（NVDA-1221）。纯乘法链不受影响；水平模式各年水平独立算出，不换。
 
     **有哪条公式就算哪条。** 新写法两条都必须给（`FormulaModel.validate`），但由
     旧文件翻译来的分解式可能只分解了一项 —— 与改动前的 `synthesize` 一致，缺的
@@ -404,6 +415,8 @@ def simulate(model: FormulaModel, values: dict[str, list], *,
             prev["毛利率"] = Decimal(anchor_y1)
             base = dict(base)
             base["毛利率"] = m0 + (Decimal(anchor_y1) - m)
+        if t == 1 and anchor_g1 is not None and chains_revenue(model):
+            prev["营收"] = r0 * (1 + Decimal(anchor_g1))
     return Path(revenue0=r0, margin0=m0, revenue=revenue, growth=growth,
                 margin=margin)
 

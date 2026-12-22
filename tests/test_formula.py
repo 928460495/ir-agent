@@ -124,6 +124,24 @@ class TestSimulate:
                       base_revenue=D(1), base_margin=D("0.1415"))
         assert p2.margin == p.margin, "逐年 −1 与相对基期累计 −1/−2/−3 等价"
 
+    def test_锚定后第2年绝对金额按锚定营收折算(self):
+        """NVDA-1221：首年营收已换成季报锚定值，第 2 年的「中国增量」却仍除以锚定前的合成营收。"""
+        m = _model("变化", [_f("x"), _f("d", unit="百万美元")],
+                   "上期(营收) * (1 + x) + d", "上期(毛利率) * 1")
+        v = {"x": [D("0.1"), D("0.1")], "d": [D(10), D(10)]}
+        kw = dict(base_revenue=D(100), base_margin=D("0.5"))
+        assert simulate(m, v, **kw).growth[1] == D(142) / D(120) - 1          # 没锚定：不变
+        p = simulate(m, v, anchor_g1=D("0.5"), **kw)
+        assert p.growth[0] == D("0.2")                                         # 首年仍是原样合成
+        assert p.growth[1] == D(175) / D(150) - 1
+
+    def test_锚定不改水平模式的第2年增速(self):
+        """水平模式不读 上期(营收)：各年水平独立算出，换分母会把首年的差额挤进第 2 年。"""
+        m = _model("水平", [_f("q"), _f("p")], "q * p", "1 - 1 / p")
+        v = {"q": [D(11), D(12)], "p": [D(2), D(2)]}
+        kw = dict(base_factors={"q": D(10), "p": D(2)})
+        assert simulate(m, v, anchor_g1=D("0.5"), **kw).growth == simulate(m, v, **kw).growth
+
     def test_常量参与计算(self):
         m = _model("变化", [_f("稼动率变动", unit="pp")],
                    "上期(营收) * (1 + 稼动率变动 / 100 / 上期稼动率)",

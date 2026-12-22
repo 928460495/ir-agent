@@ -70,6 +70,14 @@ CHANGE = parse_meth("""模式: 变化
 """).model
 CHANGE_ROWS = {"稼动率变动": ("-2", "1", "3"), "价增": ("-3%", "1%", "4%"),
                "提价": ("-0.5", "0.3", "0.8"), "原料": ("-0.6", "-0.2", "0.1")}
+CHANGE_ABS = parse_meth("""模式: 变化
+因子: 价增 | 平均单价同比变化率 | 变化率 | 研报 | 平均单价
+因子: 增量 | 新增业务收入增量 | 亿元 | 年报 | 新增业务
+因子: 提价 | 提价对毛利率的逐年贡献 | pp | 调价函 | 调价
+公式: 营收 = 上期(营收) × (1 + 价增) + 增量
+公式: 毛利率 = 上期(毛利率) + 提价 / 100
+""").model
+CHANGE_ABS_ROWS = {"价增": ("-3%", "1%", "4%"), "增量": ("-20", "15", "60"), "提价": ("-0.5", "0.3", "0.8")}
 
 LEGACY = [Decomposition("revenue", Op.MULTIPLY, [Factor("cap", "产能", "变化率"),
                                                   Factor("asp", "单价", "变化率")]),
@@ -119,7 +127,8 @@ def _engine(a, cal):
     (LEVEL, LEVEL_ROWS, LEVEL_BASE),
     (CHANGE, CHANGE_ROWS, ""),
     (LEGACY, LEGACY_ROWS, ""),
-], ids=["水平模式", "变化模式_常量与上期毛利率", "旧乘加分解式"])
+    (CHANGE_ABS, CHANGE_ABS_ROWS, ""),
+], ids=["水平模式", "变化模式_常量与上期毛利率", "旧乘加分解式", "变化模式_绝对金额"])
 def test_工作簿合成格与ir_agent引擎逐档逐年一致(model, rows, extra, tmp_path):
     a, cal, path = _build(model, rows, extra, tmp_path)
     want = _engine(a, cal)
@@ -146,3 +155,21 @@ def test_常量区与基期区存在_改一个因子合成格随之变化(tmp_pa
     V_ = _MODS[3]
     after = D(str(V_._cell_value(wb, ds, f"C{rowmap[f'{y1} 营收增速（合成）']}")))
     assert after != before["base"][0]
+
+
+def test_锚定时驱动块带首年锚定营收_只在公式读上期营收时(tmp_path):
+    a, cal, _ = _build(CHANGE_ABS, CHANGE_ABS_ROWS, "", tmp_path)
+    assert assume.anchor_from_cal(cal) is not None          # 夹具必须带锚定，否则这条测不到东西
+    block = assume.to_driver_block(a, cal)
+    assert block["anchor_rev_y1"] == pytest.approx(block["base"]["revenue"] * (1 + float(a.anchor_y1[0])))
+    a, cal, _ = _build(LEVEL, LEVEL_ROWS, LEVEL_BASE, tmp_path)
+    assert assume.to_driver_block(a, cal)["anchor_rev_y1"] is None
+
+
+def test_生效增速等于驱动页合成增速_绝对金额(tmp_path):
+    """DCF 用的是假设页（引用驱动页），ir-agent 给人看的是 synthesize：两边第 2 年起必须同一个数。"""
+    a, cal, path = _build(CHANGE_ABS, CHANGE_ABS_ROWS, "", tmp_path)
+    growth, *_ = _sheet_values(path, "营收增速（合成）", cal)
+    shown = assume.apply_to(cal, a)["judg"]["growth_scen"]
+    for case in ("bull", "base", "bear"):
+        assert [float(x) for x in growth[case][1:]] == pytest.approx(shown[case][1:], abs=1e-9)

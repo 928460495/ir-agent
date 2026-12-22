@@ -32,7 +32,7 @@ from enum import Enum
 
 from ir_agent import gaps
 from ir_agent.basis import Basis, BasisKind, InvalidBasis, validate
-from ir_agent.formula import (FormulaError, FormulaInvalid, FormulaModel,
+from ir_agent.formula import (chains_revenue, FormulaError, FormulaInvalid, FormulaModel,
                               as_model, evaluate, flat_factors, from_decomps,
                               parse_formula, simulate, Constant as _Constant,
                               parse_constant)
@@ -1333,7 +1333,8 @@ def _simulate(a: AssumptionSet, case: Case, base_margin: Decimal | None,
         return simulate(m, _values_for(a, case),
                         base_factors={k: v.value for k, v in a.base_values.items()},
                         base_revenue=base_rev, base_margin=base_margin,
-                        anchor_y1=anchor_y1)
+                        anchor_y1=anchor_y1,
+                        anchor_g1=a.anchor_y1[0] if a.anchor_y1 is not None else None)
     except FormulaError as e:
         raise AssumeFailed(f"合成算不下去：{e}") from e
 
@@ -2921,6 +2922,11 @@ def to_driver_block(a: AssumptionSet, cal: dict) -> dict:
         # 工作簿三档列与 apply_to 写进 judg 的数就对不上。
         block["base_levels"] = {k: [float(x) for x in v] for k, v in bases.items()}
         block["anchor_y1"] = {k: float(v) for k, v in _anchor_values(anchor).items()}
+    # 首年锚定后的营收水平（三档相同）：第 2 年的 `上期(营收)` 与增速分母取它，与 `formula.simulate` 的
+    # `anchor_g1` 同一条规则
+    y1 = anchor_y1_of(anchor)
+    block["anchor_rev_y1"] = (float(base_rev * (1 + y1[0]))
+                              if y1 is not None and base_rev is not None and chains_revenue(m) else None)
     return block
 
 

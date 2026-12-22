@@ -626,6 +626,14 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
         ds.cell(r, 5, f["unit"]).font = Font(size=9, color="808080")
         base_row[f["short"]] = r; r += 1
 
+    def prev_rev(yi, col, rows):
+        """第 yi 年的 上期(营收)：首年锚定时第 2 年取锚定后的营收水平（三档相同），与增速分母同一个数。"""
+        if yi == 0:
+            return f"$B${rows['rev0']}"
+        if yi == 1 and drv.get("anchor_rev_y1"):
+            return repr(float(drv["anchor_rev_y1"]))
+        return f"{col}{rows['rev'][yi - 1]}"
+
     def ref(tokens, yi, col, case, rows):
         """记号 → Excel 公式文本。yi 为第几年（0 起），-1 表示基期。"""
         out = []
@@ -647,8 +655,7 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
                 if yi < 0:
                     raise ValueError(f"第 0 年取不到 上期({val})")
                 if val == "营收":
-                    out.append(f"$B${rows['rev0']}" if yi == 0
-                               else f"{col}{rows['rev'][yi - 1]}")
+                    out.append(prev_rev(yi, col, rows))
                 elif val == "毛利率":
                     anc = drv.get("anchor_y1")
                     if yi == 0:
@@ -714,9 +721,7 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
             if key == "rev":
                 ds.cell(r, 1, f"{y} 营收增速（合成）").font = Font(size=10, bold=True)
                 for ci, col in enumerate(_SCEN_COLS):
-                    prev = (f"$B${rows['rev0']}" if yi == 0
-                            else f"{col}{rows['rev'][yi - 1]}")
-                    cc = ds.cell(r, 2 + ci, f"={col}{rows['rev'][yi]}/{prev}-1")
+                    cc = ds.cell(r, 2 + ci, f"={col}{rows['rev'][yi]}/{prev_rev(yi, col, rows)}-1")
                     cc.font = F_FX; cc.number_format = PCT
                 rows["growth"].append(r); r += 1
         r += 1
