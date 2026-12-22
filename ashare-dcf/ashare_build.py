@@ -34,6 +34,13 @@ JUDGED_YEARS = 5
 OPEX_ITEMS = (("销售费用率", "sell"), ("管理费用率", "admin"), ("研发费用率", "rd"))
 
 
+def _rf_note(meta: dict) -> str:
+    """无风险利率的来源备注；旧的校准结果没有 `rate_inputs`，照旧写法。"""
+    from ashare_data import rate_label
+    x = next((i for i in meta.get("rate_inputs") or [] if i["name"] == "无风险利率"), None)
+    return rate_label(x) if x else f"AkShare bond_zh_us_rate，{meta.get('rf_date', '?')}"
+
+
 def build(cal: dict, path: str) -> dict:
     M, PR, O, GEN, JU, DC = cal["meta"], cal["periods"], cal["open"], cal["gen"], cal["judg"], cal["dcf"]
     DA_SRC = cal.get("da_src") or "未标注"
@@ -418,7 +425,7 @@ def build(cal: dict, path: str) -> dict:
         ws.cell(r,6,"不随营收增长、不进营运资本；依据 McKinsey《Valuation》第16章、Damodaran（多余现金按账面加回）").font=Font(size=9,color="808080")
         r+=2
     r=sec(r,"六、DCF 参数")
-    DP=[("无风险利率 Rf（中债10Y）",DC["rf"],PCT2,f"AkShare bond_zh_us_rate，{M['rf_date']}"),
+    DP=[("无风险利率 Rf（中债10Y）",DC["rf"],PCT2,_rf_note(M)),
         ("股权风险溢价 ERP",DC["erp"],PCT2,"中国 A 股常规 6–8%，默认取下限"),
         ("Beta（5年对上证综指回归+Blume）",DC["beta"],"0.000",f"原始 {M['beta_raw']}，样本 {M['beta_n']} 个交易日"),
         ("股权成本 Ke",None,PCT2,"Ke = Rf + Beta × ERP"),
@@ -531,7 +538,7 @@ def build(cal: dict, path: str) -> dict:
     _note("行情来源",f"{M.get('quote_source','?')}｜现价基准日 {M.get('asof','?')}")
     if M.get("beta_src"):      # 取价有腾讯备用；退到不复权价格时带 ⚠，标红（2026-12-08）
         _note("β 行情来源", M["beta_src"], "C00000" if "⚠" in M["beta_src"] else "808080")
-    _note("无风险利率",f"中债10Y {M.get('rf',0)*100:.3f}%（{M.get('rf_date','?')}）")
+    _note("无风险利率",f"中债10Y {M.get('rf',0)*100:.3f}%（{_rf_note(M)}）")
     _note("折旧摊销来源",DA_SRC,"C00000" if "⚠" in DA_SRC else "006400",True)
     # 标签刻意不以「债务成本 Kd」开头 —— 验证器按前缀查行，同前缀会触发歧义报错
     _note("Kd（债务成本）来源",cal.get("kd_src","?"))

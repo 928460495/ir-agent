@@ -506,11 +506,17 @@ def _quote_at(code: str, q: dict, as_of: dt.date) -> dict:
                 source=f"{day.isoformat()} 收盘（不复权，{src}）；股本取 {q.get('source')}")
 
 
+ERP = .060                      # 方法设定的固定值（中国 A 股常规 6–8%，取下限），不是取数
+
+
 def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
               as_of: dt.date | None = None, fin_notes: dict | None = None,
-              rd_life: int | None = None, rd_disclosure: dict | None = None) -> dict:
+              rd_life: int | None = None, rd_disclosure: dict | None = None,
+              rf: dict | None = None) -> dict:
     """as_of：分析时点。早于今天时，价格取当时收盘、β 与无风险利率截至当时，
     折现起点也按当时算 —— 否则内在价值与「现价」比较时掺进了当时看不到的信息。
+
+    rf：上游账本里的十年期国债 {value, date, source}；不给就自己取（见 `ashare_data.riskfree_input`）。
 
     stmts 给定时不再自行取数 —— 供上游（如 ir-agent 的事实账本）注入
     已经过双源交叉验证、带披露日的报表，避免分析层与估值层各取一套数据
@@ -535,7 +541,8 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
     q.setdefault("quote_date", dt.date.today().isoformat())
     if as_of is not None and as_of < dt.date.today():
         q = _quote_at(code, q, as_of)
-    rf, rfd = D.fetch_riskfree(as_of) if as_of is not None else D.fetch_riskfree()
+    rf_in = D.riskfree_input(as_of, rf)
+    rf, rfd = rf_in["value"], rf_in["date"]
     beta, beta_raw, nobs = beta_blume(code, as_of=as_of) if as_of is not None else beta_blume(code)
 
     last_ann = ann[-1]
@@ -785,6 +792,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
         meta=dict(code=code, name=q.get("name") or code, price=q["price"],
                   shares=q.get("shares") if q.get("shares") and np.isfinite(q["shares"]) else np.nan,
                   quote_source=q["source"], quote_date=q["quote_date"], asof=today.isoformat(), rf=rf, rf_date=rfd,
+                  rate_inputs=[rf_in, D.rate_item("股权风险溢价", ERP, "", "中国 A 股常规 6–8%，取下限", "assumption")],
                   beta=round(beta,4), beta_raw=round(beta_raw,4), beta_n=nobs,
                   beta_src=_PRICE_SRC.get("beta", ""),
                   nyears=nyears, last_annual=last),
@@ -827,7 +835,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
         fin=dict(new_shares=0.0, issue_price=round(float(q["price"]), 2), fee=.015,
                  year=1, use_capex=0.0, use_debt=0.0, build_years=min(3, nyears),
                  disc_years=0.0, buyback_rate=0.0, buyback_price=round(float(q["price"]),2)),
-        dcf=dict(rf=rf, erp=.060, beta=round(beta,4), kd=kd,
+        dcf=dict(rf=rf, erp=ERP, beta=round(beta,4), kd=kd,
                  wd=_wd, g=g_term, t_term=.15, midyear=1, roll=roll,
                  nonop=round(_v0(bal,"长期股权投资",last)+_v0(bal,"投资性房地产",last)+_v0(bal,"其他非流动金融资产",last), 4),
                  mi_mode=2,

@@ -399,17 +399,63 @@ def fetch_index(symbol: str = "sh000001") -> pd.DataFrame:
     d.attrs["src"] = f"腾讯指数日线（新浪不可用：{sina}）"
     return d
 
+RF_CONST, RF_MAX_AGE = 0.01681, 14      # 最后退路的常量；日度序列超过这么多天没有新值，当作没取到
+
+
 def fetch_riskfree(as_of: dt.date | None = None) -> tuple[float, str]:
-    """10 年国债收益率，取分析时点当日或之前最近一笔（不给时点即今天）。"""
+    """10 年国债收益率（东财），取分析时点当日或之前最近一笔（不给时点即今天）。取不到抛错，退路见 `riskfree_input`。"""
     import akshare as ak
-    try:
-        end = as_of or dt.date.today()
-        start = (end - dt.timedelta(days=45)).strftime("%Y%m%d")
-        b = ak.bond_zh_us_rate(start_date=start).dropna(subset=["中国国债收益率10年"])
-        b = b[pd.to_datetime(b["日期"]) <= pd.Timestamp(end)].tail(1)
-        return float(b["中国国债收益率10年"].iloc[0]) / 100, str(b["日期"].iloc[0])
-    except Exception:
-        return 0.01681, "取数失败，使用常量 1.681%（请自行核对）"
+    end = as_of or dt.date.today()
+    b = ak.bond_zh_us_rate(start_date=(end - dt.timedelta(days=45)).strftime("%Y%m%d"))
+    return _latest_yield(b.dropna(subset=["中国国债收益率10年"]), "中国国债收益率10年", end)
+
+
+def _chinabond(as_of: dt.date | None) -> tuple[float, str]:
+    """中债国债收益率曲线（备用，与东财不同源）；只用早于分析时点的。"""
+    import akshare as ak
+    end = (as_of or dt.date.today()) - dt.timedelta(days=1)
+    b = ak.bond_china_yield(start_date=(end - dt.timedelta(days=30)).strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"))
+    return _latest_yield(b[b["曲线名称"] == "中债国债收益率曲线"].dropna(subset=["10年"]), "10年", end)
+
+
+def _latest_yield(b, col: str, end: dt.date) -> tuple[float, str]:
+    b = b[pd.to_datetime(b["日期"]) <= pd.Timestamp(end)].sort_values("日期").tail(1)
+    if b.empty:
+        raise DataError("分析时点前没有数据")
+    d = pd.Timestamp(b["日期"].iloc[0]).date()
+    if (end - d).days > RF_MAX_AGE:
+        raise DataError(f"最新一条是 {d}，太旧")
+    return round(float(b[col].iloc[0]) / 100, 8), d.isoformat()
+
+
+def rate_item(name: str, value: float, date: str, source: str, status: str, why: str = "") -> dict:
+    """折现率一个输入的来源记录；字段与 status 的含义同 us-dcf 的 `us_rates.item`。"""
+    return dict(name=name, value=round(float(value), 8), date=date, source=source, status=status, why=why)
+
+
+def riskfree_input(as_of: dt.date | None = None, given: dict | None = None) -> dict:
+    """无风险利率：上游从账本给的（与研报正文同一个数）→ 东财 → 中债曲线 → 常量。用了常量由上层标 ⚠
+    （2026-12-22：此前静默改用常量，只在工作簿备注里写一句）。"""
+    if given:
+        return rate_item("无风险利率", given["value"], given["date"], given["source"], "live")
+    why = []
+    for src, status, fn in (("东财中美国债收益率", "live", lambda: fetch_riskfree(as_of) if as_of is not None else fetch_riskfree()),
+                            ("中债国债收益率曲线", "backup", lambda: _chinabond(as_of))):
+        try:
+            v, d = fn()
+            return rate_item("无风险利率", v, d, src, status, "；".join(why))
+        except DataError as e:
+            why.append(f"{src}：{e}")
+        except Exception as e:                              # noqa: BLE001 —— 上游接口的异常五花八门，只留类型
+            why.append(f"{src}：取数出错（{type(e).__name__}）")
+    return rate_item("无风险利率", RF_CONST, "", "写死的常量", "constant", "；".join(why))
+
+
+def rate_label(x: dict) -> str:
+    """工作簿备注：来源与日期；用了常量时写明原因。"""
+    if x["status"] == "constant":
+        return f"⚠ 用了常量，不是市场值，请核对（{x['why']}）"
+    return x["source"] + (f"，{x['date']}" if x["date"] else "") + (f"（备用来源；{x['why']}）" if x["status"] == "backup" else "")
 
 
 # ============================================================
