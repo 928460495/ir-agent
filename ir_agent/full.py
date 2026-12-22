@@ -198,9 +198,16 @@ def _chain_context(strategy_md: str) -> str:
                      if "供应商议价能力" in x or "买方议价能力" in x)
 
 
-def _track_macro(code: str, r, as_of: date, out: Path, client, md: dict, pr: dict) -> list[str]:
+def _refilled_line(what: str, names: list[str]) -> str:
+    return (f"{what}：" if what else "") + f"{len(names)} 项 Haiku 漏采、已由 Sonnet 补采：{'、'.join(names)}"
+
+
+def _track_macro(code: str, r, as_of: date, out: Path, client, md: dict, pr: dict, fallback=None) -> list[str]:
     """宏观审核通过后按 `跟踪:` 行定向取最新读数（spec 2026-11-21-staged-collection §4），追加到宏观产物、
-    落盘 `macro_track.json`。重跑时沿用已检索的指标，只补搜人工新增的。返回清单条目。"""
+    落盘 `macro_track.json`。重跑时沿用已检索的指标，只补搜人工新增的。返回清单条目。
+
+    `fallback`（采集用便宜模型时才给）：没有一篇已打开出处的指标由它再搜一次。看出处而不看 `failed` ——
+    `failed` 只记接口异常，「没搜到」不进它。"""
     from ir_agent import macro_track as MT
     from ir_agent import macro_view as MV
 
@@ -217,6 +224,18 @@ def _track_macro(code: str, r, as_of: date, out: Path, client, md: dict, pr: dic
     except Exception as e:                                  # noqa: BLE001
         return [f"宏观跟踪指标检索未执行（{e.__class__.__name__}: {str(e)[:120]}）"]
     notes: list[str] = []
+    lost = [i.indicator for i in res.items if not i.sources]
+    if lost and fallback is not None:
+        try:
+            again = MT.track(fallback, view, industry=_industry_path(code), as_of=as_of, corpus=r.corpus,
+                             us=False, done=res)
+            again.removed = res.removed
+            res = again
+        except Exception as e:                              # noqa: BLE001
+            notes.append(f"宏观跟踪指标补采未执行（{e.__class__.__name__}: {str(e)[:120]}）")
+        got = [i.indicator for i in res.items if i.sources and i.indicator in lost]
+        if got:
+            notes.append(_refilled_line("宏观跟踪指标", got))
     try:
         MT.save(res, out / MT.TRACK_JSON)
     except OSError as e:
@@ -229,7 +248,7 @@ def _track_macro(code: str, r, as_of: date, out: Path, client, md: dict, pr: dic
 
 
 def _collect_module(module: str, code: str, r, as_of: date, out: Path | None, client,
-                    context: dict[str, str]) -> list[str]:
+                    context: dict[str, str], fallback=None) -> list[str]:
     """一个定性模块开工前的开放网络采集。`openweb_<模块>.json` 已在 → 读回、不重采（第一次调用重跑时，
     模块看到的资料与首跑相同）；否则检索、入库、落盘。失败只记清单，不阻断模块。返回清单条目。"""
     from ir_agent.sources import openweb
@@ -246,7 +265,7 @@ def _collect_module(module: str, code: str, r, as_of: date, out: Path | None, cl
     try:
         res = openweb.gather_module(client, module, code=code, company=_company_name(code),
                                     industry=_industry_path(code), as_of=as_of, corpus=r.corpus,
-                                    context=context)
+                                    context=context, fallback=fallback)
     except Exception as e:                                  # noqa: BLE001
         return [f"{name}：开放网络采集未执行（{e.__class__.__name__}: {str(e)[:120]}）"]
     notes: list[str] = []
@@ -381,6 +400,8 @@ def _openweb_notes(res, label: str = "") -> list[str]:
         lines.append(f"  · {res.host_check_degraded} 篇入库时主机安全校验"
                      "降级（本机 DNS 被代理劫持，IP 层校验无从进行）"
                      "——内网地址拦截本轮依赖代理侧")
+    if getattr(res, "refilled", None):
+        lines.append("  · " + _refilled_line("", res.refilled))
     for slot in res.missing_slots:
         # 按模块采集时缺口带模块名（spec 2026-11-21-staged-collection §3）：「战略：替代品与新进入者 未取到」
         lines.append(f"  · {label}：{slot} 未取到" if label else f"  · {slot}：未取到")
@@ -1635,6 +1656,14 @@ def _analyse_facts(code: str, r, as_of: date, snapshot_dir):
 
 
 
+def _refill_client(out, stage: str, model):
+    """采集用便宜模型（haiku）时的补采客户端：代码发现没采到的部分由 sonnet 再采一次；否则 None。
+    固定 sonnet，不随 `--model` —— `--model haiku` 时补采也得是强模型。"""
+    if not models.weak(model, "collect"):
+        return None
+    return _client_for(out, stage + "-refill", model="sonnet", tools=["WebSearch", "WebFetch"])
+
+
 def _client_for(out, stage: str, *, role: str = "default", model=None, **kw):
     """本流水线建模型客户端的唯一入口：带上用量日志（`out/cost_log.jsonl`）与阶段名（2026-12-20），
     并按角色定模型（`models.resolve`，2026-12-21）。`out` 为 None（测试、无产物目录）时不记。"""
@@ -1647,7 +1676,7 @@ def _client_for(out, stage: str, *, role: str = "default", model=None, **kw):
 def _analyse_qualitative(code: str, r, as_of: date, model,
                          md: dict, pr: dict, skipped: list[str], *,
                          out: Path | None = None, stops: list | None = None,
-                         statuses: list | None = None, research_client=None):
+                         statuses: list | None = None, research_client=None, refill_client=None):
     """需要模型的定性层（宏观定性 / 战略 / 产业链）。**就地**写入调用方的
     md/pr/skipped，只返回本层用的 client —— 开销要累计到总开销里。
 
@@ -1689,14 +1718,14 @@ def _analyse_qualitative(code: str, r, as_of: date, model,
 
     def collect(module: str, ctx: dict) -> None:
         skipped.extend(_collect_module(module, code, r, as_of, out, research_client,
-                                       {"公司业务": brief, **ctx}))
+                                       {"公司业务": brief, **ctx}, fallback=refill_client))
         _refresh_external_md(r, md)
 
     collect("macro", {"关注的传导渠道": _CHANNELS_HINT, "本行业监管机构": us_ctx.get("regulators", "")})
     take("宏观定性", lambda: _load_macro_view(r, as_of, qual_client, pr["宏观"],
                                               industry=pr.get("行业", ""), **kw))
     if online and out is not None and md.get("宏观定性"):     # 审核没通过（QualStop）时为空 —— 不检索
-        skipped.extend(_track_macro(code, r, as_of, out, research_client, md, pr))
+        skipped.extend(_track_macro(code, r, as_of, out, research_client, md, pr, fallback=refill_client))
     collect("strategy", {"主要对手": _rivals(r)})
     take("战略", lambda: _load_strategy(r, as_of, qual_client, spot, **kw))
     collect("value_chain", {"战略结论（供应商与买方议价）": _chain_context(md.get("战略", ""))})
@@ -2016,7 +2045,7 @@ def _pending_factors(out: Path, meth) -> frozenset[str]:
 
 def _collect_factors(r, as_of: date, client, md: dict, decomps,
                      industry: str, skipped: list[str],
-                     pending: frozenset[str] = frozenset(), judge=None, web_cache=None) -> dict:
+                     pending: frozenset[str] = frozenset(), judge=None, web_cache=None, fallback=None) -> dict:
     """按分解式定向采集因子数据。整段从 `run_analysis` 原样搬出。
 
     **`_refresh_external_md` 必须留在 `finally` 里，不能紧跟在 try 块成功
@@ -2039,7 +2068,9 @@ def _collect_factors(r, as_of: date, client, md: dict, decomps,
             client, decomps, r.ledger, r.corpus or Corpus(as_of=as_of),
             industry, as_of, sections=getattr(r, "sections", None),
             annual_url=getattr(r, "annual_url", ""), pending=pending,
-            base_end=_base_end(r, as_of), judge=judge, web_cache=web_cache)
+            base_end=_base_end(r, as_of), judge=judge, web_cache=web_cache, fallback=fallback)
+        if refilled := [fd.factor.label for fd in factor_data.values() if gaps.REFILLED in fd.note]:
+            skipped.append(_refilled_line("因子采集", refilled))
         md["因子数据"] = gaps.summary(factor_data)
     except Exception as e:                                  # noqa: BLE001
         skipped.append(f"因子数据采集（{e.__class__.__name__}: {e}）")
@@ -3025,6 +3056,7 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
     # 预研已挪到辩论① 之后，旧写法 `meth.industry` 在这里会恒为空。
     # 开放网络采集挪到各定性模块开工前（spec 2026-11-21-staged-collection）：这里只建联网客户端
     research_client = _client_for(out, "analyse-web", role="collect", model=model, tools=["WebSearch", "WebFetch"])
+    refill_client = _refill_client(out, "analyse-web", model)
     # 公告入库**不需要 client**：挑选是确定性的标题分类（`announce.
     # is_substantive`），因子定向挪到消费端由 `gaps._match_announce` 做。
     skipped += _load_announce(code, r, as_of, out, md)
@@ -3034,8 +3066,9 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
     statuses: list[dict] = []
     qual_client = _analyse_qualitative(code, r, as_of, model, md, pr, skipped,
                                        out=out, stops=stops, statuses=statuses,
-                                       research_client=research_client)
-    cost = Decimal(str(research_client.total_cost_usd + qual_client.total_cost_usd))
+                                       research_client=research_client, refill_client=refill_client)
+    cost = Decimal(str(research_client.total_cost_usd + qual_client.total_cost_usd
+                       + (refill_client.total_cost_usd if refill_client is not None else 0)))
     for st in statuses:
         if st["state"] == HUMAN_SIGNED:
             skipped.append(f"定性分析经人工修改：{st['label']}（签名确认）")
@@ -3408,6 +3441,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     # `test_第一阶段之二的预研与因子采集用的是开了联网工具的client`。
     client = _client_for(out, "brief", model=model)
     research_client = _client_for(out, "brief-web", role="collect", model=model, tools=["WebSearch", "WebFetch"])
+    refill_client = _refill_client(out, "brief-web", model)
     # 预研也联网，但它是分析（这家公司该怎么分解），不跟采集一起换便宜模型
     method_client = _client_for(out, "brief-method", model=model, tools=["WebSearch", "WebFetch"])
 
@@ -3423,7 +3457,8 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
 
     def _cost() -> Decimal:
         return Decimal(str(client.total_cost_usd + research_client.total_cost_usd
-                           + method_client.total_cost_usd))
+                           + method_client.total_cost_usd
+                           + (refill_client.total_cost_usd if refill_client is not None else 0)))
 
     # ── 多空辩论①：定方向 ───────────────────────────────────────
     sa = _stance_round(client, out, STANCE_A, "A", list(STANCE_THEMES), ctx,
@@ -3476,7 +3511,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
                                        meth.model, meth.industry,
                                        skipped, pending,
                                        judge=client,             # 审核者用不联网的 client
-                                       web_cache=wc)
+                                       web_cache=wc, fallback=refill_client)
         skipped += wc.notes()
         _write_factor_records(out, factor_data)
         # 落盘给第三次调用。空字典也写 —— 让「采过、一个都没采到」与「没落盘」

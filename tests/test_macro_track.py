@@ -239,3 +239,42 @@ def test_跟踪行带争议标记_读回时去标记_跟踪指标不丢(monkeypa
     assert asked == ["指标甲"], asked
     assert seen == [MV.parse(line).tracks], seen            # 证伪读数里不夹标记
     assert "跟踪指标最新读数" in md["宏观定性"]
+
+
+@pytest.mark.parametrize("miss", ["报错", "没搜到"])
+def test_宏观指标没采到由fallback补_已取到的不重搜(monkeypatch, tmp_path, miss):
+    """没搜到不进 `failed`（只记接口异常），所以看有没有已打开的出处（Haiku 试跑漏的正是这种）。"""
+    asked = []
+    _fake_search(monkeypatch, asked)
+    ok = conclusions.search
+
+    def fake(client, label, key, industry, as_of, us=False):
+        if client == "弱" and label == "指标1":
+            asked.append(label)
+            if miss == "报错":
+                raise RuntimeError("超时")
+            return conclusions.Searched(items=[], dropped=[])
+        got = ok(client, label, key, industry, as_of, us=us)
+        asked[-1] = f"{client}{label}"
+        return got
+    monkeypatch.setattr(conclusions, "search", fake)
+    monkeypatch.setattr(full, "_industry_path", lambda code: "某行业")
+    (tmp_path / "macro_view.md").write_text("跟踪: 指标0 | 事件 | 证伪\n跟踪: 指标1 | 事件 | 证伪", encoding="utf-8")
+    r = SimpleNamespace(code="600519", quotes=None, corpus=Corpus(as_of=AS_OF), as_of=AS_OF)
+    md, pr = {"宏观定性": "x"}, {}
+    notes = full._track_macro("600519", r, AS_OF, tmp_path, "弱", md, pr, fallback="强")
+    assert asked == ["弱指标0", "指标1", "强指标1"]
+    assert all(i.sources for i in MT.load(tmp_path / MT.TRACK_JSON, None).items)
+    assert notes == ["宏观跟踪指标：1 项 Haiku 漏采、已由 Sonnet 补采：指标1"]
+
+
+def test_阶段一_三节采集与跟踪指标都拿到补采客户端(monkeypatch, tmp_path):
+    _stub(monkeypatch)
+    got = []
+    monkeypatch.setattr(full, "_collect_module", lambda m, *a, fallback=None, **k: got.append((m, fallback)) or [])
+    monkeypatch.setattr(full, "_track_macro", lambda *a, fallback=None: got.append(("跟踪", fallback)) or [])
+    monkeypatch.setattr(full, "_load_macro_view", lambda *a, **k: ("宏观", "宏观", ""))
+    r = SimpleNamespace(code="600519", quotes=None, corpus=Corpus(as_of=AS_OF), as_of=AS_OF)
+    full._analyse_qualitative("600519", r, AS_OF, None, {}, {"宏观": ""}, [], out=tmp_path, stops=[],
+                              statuses=[], research_client="弱", refill_client="强")
+    assert got == [("macro", "强"), ("跟踪", "强"), ("strategy", "强"), ("value_chain", "强")]

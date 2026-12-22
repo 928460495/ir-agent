@@ -105,7 +105,8 @@ def test_各阶段客户端的角色():
         if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_client_for":
             kw = {k.arg: k.value for k in n.keywords}
             role = kw["role"].value if "role" in kw else "default"
-            got[n.args[1].value] = (role, "tools" in kw)
+            if isinstance(n.args[1], ast.Constant):           # 补采客户端的阶段名是拼出来的，另测
+                got[n.args[1].value] = (role, "tools" in kw)
     assert got == {"analyse": ("default", False), "analyse-web": ("collect", True), "brief": ("default", False),
                    "brief-method": ("default", True), "brief-web": ("collect", True),
                    "assume": ("judgment", False), "value": ("default", False)}
@@ -127,7 +128,7 @@ def test_阶段二_预研用默认模型_因子采集用采集模型_花费都�
                        model=models.parse(None, ["collect=haiku"]))
     assert got["预研.client"].model == "sonnet" and got["预研.client"].tools
     assert got["因子采集.client"].model == "haiku"
-    assert set(made) == {"brief", "brief-method", "brief-web"} and o.cost_usd == 3
+    assert set(made) == {"brief", "brief-method", "brief-web", "brief-web-refill"} and o.cost_usd == 4
 
 
 def test_换模型后两个检查点都不复用(monkeypatch, tmp_path):
@@ -160,3 +161,26 @@ def test_用量按模型分列(tmp_path):
     line = cost_log.stage_line(log)
     assert "模型：sonnet 1 次 $1.00、haiku 2 次 $0.30" in line
     assert "模型：sonnet 1 次 $1.00、haiku 2 次 $0.30" in cost_log.summarize(log)
+
+
+def test_只有haiku采集才建补采客户端(monkeypatch, tmp_path):
+    made = []
+    monkeypatch.setattr(full, "make_client", lambda **kw: made.append(kw) or SimpleNamespace(total_cost_usd=0.0))
+    assert full._refill_client(tmp_path, "brief-web", None) is None
+    assert full._refill_client(tmp_path, "brief-web", models.parse(None, ["collect=opus"])) is None and made == []
+    for c in (models.parse(None, ["collect=haiku"]), models.parse("haiku", [])):      # --model haiku 时补采也得是强模型
+        assert full._refill_client(tmp_path, "brief-web", c) is not None
+        assert made[-1]["model"] == "sonnet" and made[-1]["stage"] == "brief-web-refill"
+        assert made[-1]["tools"] == ["WebSearch", "WebFetch"]
+
+
+def test_因子采集拿到补采客户端_花费计入(tmp_path, monkeypatch):
+    import test_full_context as T
+    seq = T._offline(monkeypatch, full)
+    T._stub_brief(monkeypatch, full, seq)
+    seen = {}
+    monkeypatch.setattr(full, "make_client", lambda **kw: SimpleNamespace(total_cost_usd=1.0, stage=kw["stage"]))
+    monkeypatch.setattr(full, "_collect_factors", lambda *a, **k: seen.update(k) or {})
+    o = full.run_brief("600183", T._PhaseR(), date(2026, 10, 12), tmp_path, "xhl",
+                       model=models.parse(None, ["collect=haiku"]))
+    assert seen["fallback"].stage == "brief-web-refill" and o.cost_usd == 4

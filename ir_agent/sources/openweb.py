@@ -962,6 +962,7 @@ _REASON_LIMIT = 160
 class OpenWebResult:
     docs: list[Document] = field(default_factory=list)
     missing_slots: list[str] = field(default_factory=list)
+    refilled: list[str] = field(default_factory=list)      # 便宜模型漏采、由强模型补到的主题（2026-12-22）
     extra_slots: list[str] = field(default_factory=list)
     fetch_failed: int = 0
     # 去重后的失败原因，给人看时用来分清「抓取失败」到底是哪一种。
@@ -1212,8 +1213,10 @@ def module_prompt(module: str, *, company: str, code: str, industry: str, as_of:
 
 
 def gather_module(client, module: str, *, code: str, company: str, industry: str, as_of: date,
-                  corpus, context: dict[str, str] | None = None) -> OpenWebResult:
+                  corpus, context: dict[str, str] | None = None, fallback=None) -> OpenWebResult:
     """一个模块的采集：一次检索调用；调用后仍为空的槽位补搜一次（`MODULE_RETRY`）。入库文档带 `module`。
+
+    `fallback`（采集用便宜模型时才给）：补搜后仍空的槽位交给它再搜一次，只问缺的主题；失败只记说明。
 
     **调用方必须传入已显式开启 WebSearch/WebFetch 工具的 client**（同 `gather`）。首次调用失败照常抛出
     （调用方记进清单、模块照常运行）；补搜失败只记进 `search_failed`。"""
@@ -1235,6 +1238,14 @@ def gather_module(client, module: str, *, code: str, company: str, industry: str
             res.search_failed.append(f"{MODULE_NAME[module]}补搜：检索调用失败（{e.__class__.__name__}: {str(e)[:80]}）")
             break
         _ingest(raw, slots, res, corpus, as_of, per_slot, cap, max_docs, module)
+    lost = tuple(s for s in slots if not per_slot.get(s))
+    if lost and fallback is not None:
+        try:
+            _ingest(fallback(module_prompt(module, slots=lost, **kw)), slots, res, corpus, as_of, per_slot, cap,
+                    max_docs, module)
+        except Exception as e:                              # noqa: BLE001
+            res.search_failed.append(f"{MODULE_NAME[module]}补采：检索调用失败（{e.__class__.__name__}: {str(e)[:80]}）")
+        res.refilled = [s for s in lost if per_slot.get(s)]
     res.missing_slots = [s for s in slots if not per_slot.get(s)]
     return res
 
@@ -1394,6 +1405,7 @@ def save(res: OpenWebResult, path: Path | str) -> None:
     Path(path).write_text(json.dumps({
         "docs": [_doc_to_json(d) for d in res.docs],
         "missing_slots": res.missing_slots,
+        "refilled": res.refilled,
         "extra_slots": res.extra_slots,
         "fetch_failed": res.fetch_failed,
         "fetch_failed_reasons": res.fetch_failed_reasons,
@@ -1437,6 +1449,7 @@ def load(path: Path | str, corpus) -> OpenWebResult:
     try:
         res = OpenWebResult(
             missing_slots=_str_list_field(raw, "missing_slots"),
+            refilled=_str_list_field(raw, "refilled"),
             extra_slots=_str_list_field(raw, "extra_slots"),
             fetch_failed=int(raw.get("fetch_failed", 0)),
             fetch_failed_reasons=_str_list_field(raw, "fetch_failed_reasons"),

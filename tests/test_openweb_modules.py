@@ -6,6 +6,7 @@ from datetime import date
 
 import pytest
 
+from ir_agent import full
 from ir_agent.sources import openweb
 from ir_agent.sources.external import Corpus
 
@@ -154,3 +155,41 @@ def test_gather_module_keeps_four_per_slot(monkeypatch):
     assert "最多 4 个" in openweb.module_prompt("strategy", company="X", code="600519", industry="Y",
                                               as_of=AS_OF, context={},
                                               slots=openweb.module_slots("strategy", "600519"))
+
+
+def _gather(client, fallback):
+    return openweb.gather_module(client, "macro", code="600519", company="贵州茅台", industry="白酒",
+                                 as_of=AS_OF, corpus=Corpus(as_of=AS_OF), fallback=fallback)
+
+
+def test_漏采主题由fallback补_只问缺的(monkeypatch, tmp_path):
+    _fake_fetch(monkeypatch)
+    asked = []
+
+    def strong(p):
+        asked.append(p)
+        return _line("需求领先指标", 2)
+    res = _gather(lambda p: _line("政策与监管", 1), strong)
+    assert len(asked) == 1 and "需求领先指标：" in asked[0] and "政策与监管：" not in asked[0]
+    assert res.missing_slots == [] and res.refilled == ["需求领先指标"] and len(res.docs) == 2
+    openweb.save(res, tmp_path / "o.json")
+    assert openweb.load(tmp_path / "o.json", Corpus(as_of=AS_OF)).refilled == ["需求领先指标"]
+    assert any("Haiku 漏采、已由 Sonnet 补采：需求领先指标" in x for x in full._openweb_notes(res, "宏观"))
+
+
+def test_不缺就不调fallback(monkeypatch):
+    _fake_fetch(monkeypatch)
+    raw = "\n".join([_line("政策与监管", 1), _line("需求领先指标", 2)])
+    res = _gather(lambda p: raw, lambda p: pytest.fail("不该补采"))
+    assert res.refilled == []
+
+
+def test_fallback失败不丢已采到的(monkeypatch):
+    from ir_agent.clients.claude_cli import ClaudeCliError
+    _fake_fetch(monkeypatch)
+
+    def boom(p):
+        raise ClaudeCliError("额度用尽")
+    res = _gather(lambda p: _line("政策与监管", 1), boom)
+    assert len(res.docs) == 1 and res.missing_slots == ["需求领先指标"] and res.refilled == []
+    assert any("ClaudeCliError" in x for x in res.search_failed)

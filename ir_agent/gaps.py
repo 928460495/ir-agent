@@ -510,6 +510,9 @@ def _from_web(client, f: Factor, corpus, industry: str, as_of: date,
                       host_check_degraded=degraded, web_done=True, **keep)
 
 
+REFILLED = "Haiku 漏采，由 Sonnet 补采"
+
+
 def _from_web_or_missing(client, f: Factor, *args) -> FactorData:
     """逐因子包一层：某个因子的审核循环里模型接口出错（ClaudeCliError 一族），只这个因子记缺失，
     其余因子照常采集 —— 不让一次出错丢掉全部因子数据（终审 I4）。"""
@@ -525,7 +528,7 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
             corpus, industry: str, as_of: date,
             sections=None, annual_url: str = "",
             pending: frozenset[str] = frozenset(),
-            base_end: date | None = None, judge=None, web_cache=None) -> dict[str, FactorData]:
+            base_end: date | None = None, judge=None, web_cache=None, fallback=None) -> dict[str, FactorData]:
     """逐因子采集。已在账本的跳过；缺的依次尝试②年报、③研报、④外部网络。
 
     ②或③命中就不再往下走——先近后远，同时省一次联网调用。`sections`/
@@ -537,6 +540,8 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
     在模型逐字引用这段原文时补上真实、可点开核验的出处。不传（默认
     空串）时行为不变，只是②命中的因子将来引用不到这条出口，不影响
     现有调用方。
+
+    `fallback`（采集用便宜模型时才给的强模型联网客户端）：联网后仍缺的因子由它重采一次，采到才采用。
     """
     out: dict[str, FactorData] = {}
 
@@ -551,6 +556,11 @@ def collect(client, decomps: list[Decomposition], ledger: FactLedger,
                 return hit
         n0 = len(corpus.docs) if corpus is not None else 0
         got = _from_web_or_missing(client, f, corpus, industry, as_of, base_end, judge)
+        if got.status == MISSING and fallback is not None:
+            again = _from_web_or_missing(fallback, f, corpus, industry, as_of, base_end, judge)
+            if again.status != MISSING:
+                again.note += f"；{REFILLED}"
+                got = again
         if web_cache is not None:
             web_cache.put(f, got, list(corpus.docs[n0:]) if corpus is not None else [], prompt)
         return got
