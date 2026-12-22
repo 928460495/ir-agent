@@ -496,24 +496,30 @@ def beta_blume(code: str, years: int = 5, as_of: dt.date | None = None) -> tuple
     raw = float(np.polyfit(r["close_i"], r["close_s"], 1)[0])
     return 0.67*raw + 0.33, raw, len(r)
 
-def _quote_at(code: str, q: dict, as_of: dt.date) -> dict:
-    """实时报价换成分析时点收盘：股本沿用实时口径，市值/PE/PB 按价格同比缩放。"""
+def _quote_at(code: str, q: dict, as_of: dt.date, shares: float | None = None) -> dict:
+    """实时报价换成分析时点收盘；市值/PE/PB 按市值同比缩放。`shares`：上游核对过的当时总股本（亿股），
+    不给就沿用今天的 —— 之后有过送转或增发就不准，来源里写明。"""
     day, px, src = D.close_asof(code, as_of)
     k = px / q["price"] if q.get("price") else np.nan
+    if shares and q.get("shares"):
+        k *= shares / q["shares"]
     scale = lambda v: v * k if v is not None and v == v else v
     return dict(q, price=px, mktcap=scale(q.get("mktcap")), pe=scale(q.get("pe")), pb=scale(q.get("pb")),
-                quote_date=day.isoformat(),
-                source=f"{day.isoformat()} 收盘（不复权，{src}）；股本取 {q.get('source')}")
+                quote_date=day.isoformat(), shares=shares or q.get("shares"),
+                source=f"{day.isoformat()} 收盘（不复权，{src}）；股本取"
+                       + ("当时的（上游账本）" if shares else f"今天的股本（{q.get('source')}），之后有过送转就不准"))
 
 
 def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
               as_of: dt.date | None = None, fin_notes: dict | None = None,
               rd_life: int | None = None, rd_disclosure: dict | None = None,
-              rf: dict | None = None) -> dict:
+              rf: dict | None = None, shares: float | None = None) -> dict:
     """as_of：分析时点。早于今天时，价格取当时收盘、β 与无风险利率截至当时，
     折现起点也按当时算 —— 否则内在价值与「现价」比较时掺进了当时看不到的信息。
 
     rf：上游账本里的十年期国债 {value, date, source}；不给就自己取（见 `ashare_data.riskfree_input`）。
+
+    shares：分析时点早于今天时，当时的总股本（亿股）；今天的分析不用它。
 
     stmts 给定时不再自行取数 —— 供上游（如 ir-agent 的事实账本）注入
     已经过双源交叉验证、带披露日的报表，避免分析层与估值层各取一套数据
@@ -537,7 +543,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
     q = D.fetch_quote(code)
     q.setdefault("quote_date", dt.date.today().isoformat())
     if as_of is not None and as_of < dt.date.today():
-        q = _quote_at(code, q, as_of)
+        q = _quote_at(code, q, as_of, shares)
     rf_in = D.riskfree_input(as_of, rf)
     rf, rfd = rf_in["value"], rf_in["date"]
     erp_in = D.erp_input(rf, as_of)

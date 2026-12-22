@@ -157,3 +157,20 @@ def test_工作簿注记写β行情来源_不复权标红(tmp_path, cal_dict):
            for ws in load_workbook(p).worksheets for r in range(1, ws.max_row + 1)
            if ws.cell(r, 1).value == "β 行情来源"]
     assert len(hit) == 1 and "⚠ 腾讯不复权" in hit[0][0] and hit[0][1].endswith("C00000")
+
+
+# ── 2026-12-22 第二批：股本也截至分析时点 ──
+def test_给了当时股本就用它_市值与倍数同步(monkeypatch, cal_dict):
+    """之后 10 送 10：现价是送转前的，股本却是送转后的，每股价值会差一半。"""
+    _offline(monkeypatch, cal_dict, {})
+    a = C.calibrate("600183", 10, stmts=cal_dict["stmts"], as_of=AS_OF)["meta"]
+    b = C.calibrate("600183", 10, stmts=cal_dict["stmts"], as_of=AS_OF, shares=12.145)["meta"]
+    assert a["shares"] == 24.29 and "今天的股本" in a["quote_source"]
+    assert b["shares"] == 12.145 and "今天的股本" not in b["quote_source"]
+    q = C._quote_at("600183", dict(price=58.61, shares=24.29, mktcap=58.61 * 24.29, pe=40.0), AS_OF, 12.145)
+    assert q["mktcap"] == pytest.approx(118.99 * 12.145) and q["pe"] == pytest.approx(40 * 118.99 / 58.61 / 2)
+
+
+def test_分析时点就是今天时不理会传入的股本(monkeypatch, cal_dict):
+    _offline(monkeypatch, cal_dict, {})
+    assert C.calibrate("600183", 10, stmts=cal_dict["stmts"], as_of=dt.date.today(), shares=1.0)["meta"]["shares"] == 24.29

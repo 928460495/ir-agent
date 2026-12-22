@@ -7,11 +7,23 @@ import json
 from datetime import date, datetime
 from decimal import Decimal as D
 
+import pytest
+
 from ir_agent import relval_data
 from ir_agent.relval_data import gather
 from tests.test_relval_data import AS_OF, facts_years, fake_r
 
 LIVE = datetime(2026, 11, 17, 15, 0)
+
+
+@pytest.fixture(autouse=True)
+def _no_em_shares(monkeypatch):
+    """东财当日股本取不到时沿用今天的股本；核对股本的用例在 test_shares_asof。"""
+    from ir_agent.sources import fetch_status, shares_cn
+
+    def boom(codes, day):
+        raise fetch_status.SourceError("东财股本", "error", "桩")
+    monkeypatch.setattr(shares_cn, "em_shares", boom)
 
 
 def _live(mc, last="50"):

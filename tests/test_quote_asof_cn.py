@@ -41,6 +41,16 @@ def test_分析时点收盘取当日或之前最近一笔_不复权():
         quotes.close_asof("sh600183", date(2026, 11, 30), session=s)   # 距最近收盘太久
 
 
+@pytest.fixture(autouse=True)
+def _no_em_shares(monkeypatch):
+    """东财当日股本取不到时沿用今天的股本；核对股本的用例在 test_shares_asof。"""
+    from ir_agent.sources import fetch_status, shares_cn
+
+    def boom(codes, day):
+        raise fetch_status.SourceError("东财股本", "error", "桩")
+    monkeypatch.setattr(shares_cn, "em_shares", boom)
+
+
 def _live():
     return {"code": "600183", "as_of": datetime(2026, 11, 17, 15, 0), "last": Decimal("58.61"),
             "market_cap": Decimal("58.61") * Decimal("2429000000")}

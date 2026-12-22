@@ -24,7 +24,8 @@ from ir_agent.ledger import Fact, FactLedger, LookAheadError, Method
 from ir_agent.market import market_of, quote_symbol
 from ir_agent.periods_spot import spot_period
 from ir_agent.operators import dupont, growth, margins, multiples, periods, ttm
-from ir_agent.sources import cninfo, eastmoney, financials, quotes, resolve
+from ir_agent.sources import cninfo, eastmoney, financials, quotes, resolve, shares_cn
+from ir_agent.sources.fetch_status import SourceError
 from ir_agent.sources.financials import Statement
 from ir_agent.sources.snapshot import SnapshotStore
 from ir_agent.skips import SkipLog, SkipReason
@@ -160,11 +161,14 @@ def statement_sources(eastmoney_fetch, sina_fetch):
 
 
 def _quote_facts(code: str, store: SnapshotStore,
-                 cross_check: bool = True, as_of: date | None = None):
+                 cross_check: bool = True, as_of: date | None = None,
+                 capital: Decimal | None = None, warnings: list[str] | None = None):
     """腾讯为 Tier-1（含市值/PE/PB），新浪为 Tier-2（仅价格）。
 
     新浪缺市值，降级后估值章节会缺失 —— 这是有意的:
     谎称有市值比没有市值更危险。
+
+    `capital`：账本里分析时点前最近一期的股本（元），回看历史时点时用来定当时的总股本；没核对上的写进 `warnings`。
     """
     symbol = quote_symbol(code)
 
@@ -178,14 +182,15 @@ def _quote_facts(code: str, store: SnapshotStore,
                              params={"symbol": symbol})
             q_day = q["as_of"].date()
             if as_of is not None and q_day > as_of:
-                # 分析时点早于报价日：价格换成当时收盘，市值按价格同比缩放（股本沿用实时口径）。
+                # 分析时点早于报价日：价格换成当时收盘，市值 = 当时收盘 × 当时股本。
                 # 否则账本里只有「将来」的行情，as_of 守卫下取不到，相对估值缺本司市值。
                 day, px = quotes.close_asof(symbol, as_of)
-                k = px / q["last"] if q.get("last") else None
-                cap = q.get("market_cap")
-                q = dict(q, last=px, market_cap=(cap * k if cap is not None and k is not None else None))
+                shares, cap = None, q.get("market_cap")
+                if cap is not None and q.get("last"):
+                    shares = _shares_then(code, day, capital, cap / q["last"], warnings)
+                q = dict(q, last=px, market_cap=px * shares if shares else None)
                 sid = store.save(source=source + "_close", payload={"date": day.isoformat(), "close": str(px),
-                                                                     "live_quote_sid": sid},
+                                                                     "shares": str(shares or ""), "live_quote_sid": sid},
                                  url=quotes.KLINE_URL, fetched_at=fetched_at,
                                  params={"symbol": symbol, "as_of": as_of.isoformat()})
                 q_day = day
@@ -207,6 +212,18 @@ def _quote_facts(code: str, store: SnapshotStore,
         ("sina_hq", _mk("sina_hq", quotes.fetch_quote_sina,
                         quotes.SINA_URL.format(symbol=symbol))),
     ], cross_check=cross_check)
+
+
+def _shares_then(code: str, day: date, capital: Decimal | None, live: Decimal, warnings: list[str] | None) -> Decimal:
+    """当时的总股本；没核对上时往 `warnings` 写一条。"""
+    try:
+        em = shares_cn.em_shares([code], day).get(code)
+    except SourceError:
+        em = None
+    shares, why = shares_cn.settle(capital, em, live)
+    if why and warnings is not None:
+        warnings.append(f"{day} 的总股本{why}；市值与每股估值据此计算，请核对")
+    return shares
 
 
 def _compose(period: str, prior: str | None, led: FactLedger, as_of: date,
@@ -367,7 +384,9 @@ def run(
                                 f"沿用 Tier-1 取值: {str(e)[:80]}")
 
     # 3) 行情。Tier-1 腾讯（含市值/PE/PB）/ Tier-2 新浪（仅价格）。
-    quote_res = _quote_facts(code, store, cross_check=cross_check, as_of=as_of)
+    quote_res = _quote_facts(code, store, cross_check=cross_check, as_of=as_of,
+                             capital=shares_cn.capital_at((f for fs in led._facts.values() for f in fs), as_of),   # noqa: SLF001
+                             warnings=warnings)
     for f in quote_res.facts:
         led.put(f)
     spot = next((f.period for f in quote_res.facts if f.key == "market_cap"), None)

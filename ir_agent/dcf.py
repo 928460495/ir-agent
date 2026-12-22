@@ -492,6 +492,20 @@ def ledger_rate(ledger, key: str, as_of: date, source: str, max_age: int | None 
     return dict(value=float(f.value), date=f.period, source=source)
 
 
+def ledger_shares(ledger, as_of: date) -> float | None:
+    """账本里分析时点当日或之前最近一次报价推出的总股本（亿股）：市值 ÷ 现价，与研报正文的市值同一口径。"""
+    caps = {f.period: f for (k, _p), fs in (ledger._facts.items() if ledger is not None else ()) if k == "market_cap"   # noqa: SLF001
+            for f in fs if f.as_of <= as_of}
+    if not caps:
+        return None
+    cap = caps[max(caps)]
+    try:
+        px = ledger.get("last_price", cap.period, as_of=as_of).value
+    except (KeyError, LookAheadError):
+        return None
+    return float(cap.value / px) / 1e8 if px else None
+
+
 def prompt_warnings(warnings: list[str], alerts: list[str]) -> list[str]:
     """进估值摘要（给撰写者看）的警告：折现率告警带阿拉伯数字，照抄会被裸数字检查驳回；那件事由 `rate_prompt` 说。"""
     return [x for x in warnings if x not in alerts]
@@ -543,6 +557,8 @@ def _calibrate(D, C, code: str, as_of: date, ledger, years: int, annual_url: str
                 kw["rd_disclosure"] = disc
         if (rf := ledger_rate(ledger, RATE_KEY[False][0], as_of, RATE_KEY[False][1])) is not None:
             kw["rf"] = rf
+        if as_of < date.today() and (sh := ledger_shares(ledger, as_of)):
+            kw["shares"] = sh
         cal = C.calibrate(code, years, stmts=stmts, as_of=as_of, **kw)
     except getattr(D, "DataError", Exception) as e:
         raise DcfUnavailable(f"{code} 无法建模：{e}") from e

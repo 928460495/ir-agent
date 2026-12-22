@@ -19,6 +19,8 @@ from pathlib import Path
 from ir_agent.ledger import FactLedger, LookAheadError
 from ir_agent.market import quote_symbol
 from ir_agent.relval import PeerObs
+from ir_agent.sources import shares_cn
+from ir_agent.sources.fetch_status import SourceError
 from ir_agent.sources.quotes import close_asof, fetch_quotes
 
 
@@ -329,6 +331,26 @@ def _close_on(symbol: str, day: date, cache: dict) -> tuple[date, Decimal]:
     return date.fromisoformat(d), Decimal(px)
 
 
+def _peer_shares(codes: list[str], day: date, snapshot_dir) -> dict[str, Decimal]:
+    """同业在 `day` 的东财总股本，按日落盘（只存取到的）；出错给已有的，不落盘。"""
+    import json
+    from pathlib import Path
+
+    path = Path(snapshot_dir) / f"peer_shares_{day.isoformat()}.json"
+    try:
+        saved = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    if ask := [c for c in codes if c not in saved]:
+        try:
+            saved.update({c: str(v) for c, v in shares_cn.em_shares(ask, day).items()})
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(saved, indent=1), "utf-8")
+        except (SourceError, OSError):
+            pass
+    return {c: Decimal(saved[c]) for c in codes if c in saved}
+
+
 def _build_sample(codes, names, paths, cache, ctx, notes) -> list[PeerObs]:
     """批量行情 → 逐家观测（与本司同一报价日、同一截止期）。没进样本的每一家都在 notes 留一条。"""
     from ir_agent.sources.snapshot import SnapshotStore
@@ -348,6 +370,9 @@ def _build_sample(codes, names, paths, cache, ctx, notes) -> list[PeerObs]:
     sample: list[PeerObs] = []
     closes, close_path = _peer_closes(snapshot_dir, quote_day)
     n_cached = len(closes)
+    then = _peer_shares([c for c in codes if (q := got.get(c)) and q.get("as_of") is not None
+                         and q["as_of"].date() > quote_day], quote_day, snapshot_dir)
+    odd: dict[str, list[str]] = {}                          # 股本没核对上的原因 → 公司
     for c in codes:
         name = names.get(c, c)
         q = got.get(c)
@@ -356,7 +381,7 @@ def _build_sample(codes, names, paths, cache, ctx, notes) -> list[PeerObs]:
             continue
         if q.get("as_of") is not None and q["as_of"].date() > quote_day and q.get("last"):
             # 本司报价日早于同业实时行情日（分析时点早于今天）：同业也换成本司报价日的收盘，
-            # 市值按价格同比缩放（股本沿用实时口径）。否则两边不是同一天的价格。
+            # 市值 = 当时收盘 × 当时股本。否则两边不是同一天的价格。
             try:
                 d, px = _close_on(quote_symbol(c), quote_day, closes)
             except Exception as e:                          # noqa: BLE001
@@ -365,7 +390,11 @@ def _build_sample(codes, names, paths, cache, ctx, notes) -> list[PeerObs]:
             if d != quote_day:
                 notes.append(f"{c} {name}：{quote_day} 无成交（最近收盘 {d}，可能停牌），剔除")
                 continue
-            q = dict(q, market_cap=q["market_cap"] * px / q["last"], last=px,
+            shares, why = shares_cn.settle(shares_cn.capital_at(cache[c].values(), as_of), then.get(c),
+                                           q["market_cap"] / q["last"])
+            if why:
+                odd.setdefault("与东财当日股本对不上，按账本取" if "对不上" in why else why, []).append(c)
+            q = dict(q, market_cap=px * shares, last=px,
                      as_of=datetime(d.year, d.month, d.day))
         if q.get("as_of") is not None and q["as_of"].date() != quote_day:
             notes.append(f"{c} {name}：行情停在 {q['as_of'].date()}，与本司报价日 "
@@ -379,6 +408,8 @@ def _build_sample(codes, names, paths, cache, ctx, notes) -> list[PeerObs]:
         o.path = paths.get(c, ())
         o.price = q.get("last")                 # PE(NTM) 用每股口径（与本司报价日同一天）
         sample.append(o)
+    notes += [f"⚠ {len(cs)} 家同业 {quote_day} 的股本{why}（{'、'.join(cs[:8])}{' 等' if len(cs) > 8 else ''}），"
+              "市值倍数可能有偏" for why, cs in odd.items()]
 
     if len(closes) != n_cached:
         import json
