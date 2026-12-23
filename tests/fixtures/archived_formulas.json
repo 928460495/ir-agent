@@ -1,0 +1,1478 @@
+{
+ "公式01": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子7",
+    "label": "因子7",
+    "short": "因子7",
+    "unit": "百分点",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子8",
+    "label": "因子8",
+    "short": "因子8",
+    "unit": "小数（0.01=1pp）",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.7425",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.06",
+    "source": ""
+   },
+   {
+    "name": "常量3",
+    "value": "0.38",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (常量1 × (1 + 因子1) × (1 + 因子2) × (1 + 因子3) × (1 + 因子4) + (1 - 常量1) × (1 + 因子5))",
+   "gross_margin": "1 - ((1 - 上期(毛利率)) + 常量2 × 因子6) / (1 + 常量1 × 因子3) + 因子7 / 100 + 因子8 × 常量3"
+  }
+ },
+ "公式02": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子7",
+    "label": "因子7",
+    "short": "因子7",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子8",
+    "label": "因子8",
+    "short": "因子8",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.5036",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.2341",
+    "source": ""
+   },
+   {
+    "name": "常量3",
+    "value": "0.2623",
+    "source": ""
+   },
+   {
+    "name": "常量4",
+    "value": "0.7377",
+    "source": ""
+   },
+   {
+    "name": "常量5",
+    "value": "0.754",
+    "source": ""
+   },
+   {
+    "name": "常量6",
+    "value": "0.368",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "基期(营收) × (常量1 × (1 + 因子1) × (1 + 因子2) × (1 + 因子3) + 常量2 × (1 + 因子4) + 常量3 × (1 + 因子5))",
+   "gross_margin": "基期(毛利率) + (常量4 - 因子8 / 100) × (因子6 + 因子7) / 100 + 因子8 / 100 × (常量5 - 常量6)"
+  }
+ },
+ "公式03": {
+  "mode": "水平",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "百万美元",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "百万美元",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "百万美元",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "百万美元",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "百万美元",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "256000000",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "因子1 + 因子2 + 因子3 + 常量1 / 1000000",
+   "gross_margin": "1 - (因子4 + 因子5) / (因子1 + 因子2 + 因子3 + 常量1 / 1000000)"
+  }
+ },
+ "公式04": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.3837",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.0219",
+    "source": ""
+   },
+   {
+    "name": "常量3",
+    "value": "0",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 因子1 + 因子2 + 因子3 + 常量1 × 因子4 × 因子5)",
+   "gross_margin": "1 - (1 - 上期(毛利率) + 常量1 × 因子4) / (1 + 因子2 + 常量1 × 因子4 × 因子5) + 常量2 × 因子1 / (1 + 因子1) + 因子6 / 100 × 常量3"
+  }
+ },
+ "公式05": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子7",
+    "label": "因子7",
+    "short": "因子7",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.897",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 常量1 × (因子1 + 因子2) + (1 - 常量1) × 因子3 + 因子4)",
+   "gross_margin": "1 - (1 - 上期(毛利率)) × (1 + 因子6 + 因子7) / (1 + 因子5)"
+  }
+ },
+ "公式06": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "比率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "比率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.8972",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.013",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 常量1 × (因子1 - 因子2) + (1 - 常量1) × 因子3 + 因子5 × 因子6)",
+   "gross_margin": "上期(毛利率) + 因子4 / 100 - 因子5 × (1 - 因子6) + 常量2 × (因子1 - 因子2) / (1 + 因子1 - 因子2)"
+  }
+ },
+ "公式07": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "小数",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子7",
+    "label": "因子7",
+    "short": "因子7",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.0132",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 因子1 × 因子2 + (1 - 因子1) × 因子3 + 因子4 / 100)",
+   "gross_margin": "上期(毛利率) + 因子7 / 100 - 因子5 / 100 / (1 + 因子2) × (1 - 因子6 + 上期(毛利率) × 因子6) + 常量1 × 因子2 / (1 + 因子2)"
+  }
+ },
+ "公式08": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.897",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.103",
+    "source": ""
+   },
+   {
+    "name": "常量3",
+    "value": "0.09",
+    "source": ""
+   },
+   {
+    "name": "常量4",
+    "value": "0.289",
+    "source": ""
+   },
+   {
+    "name": "常量5",
+    "value": "0.013",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 常量1 × 因子1 + 常量2 × 因子2 + 因子3 + 常量3 × 因子4 × 因子5)",
+   "gross_margin": "上期(毛利率) - 常量3 × 因子4 × (1 - 常量4 × 因子5) + 因子6 / 100 + 常量5 × 因子1 / (1 + 因子1)"
+  }
+ },
+ "公式09": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.8972",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.0132",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 常量1 × ((1 + 因子1) × (1 + 因子2) × (1 + 因子5) - 1) + (1 - 常量1) × 因子3 + 因子4)",
+   "gross_margin": "1 - (1 - 上期(毛利率)) × (1 + 因子6) / (1 + 因子5) + 常量2 × ((1 + 因子1) × (1 + 因子2) - 1) / ((1 + 因子1) × (1 + 因子2))"
+  }
+ },
+ "公式10": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "百万美元",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.8972",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.0132",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 常量1 × ((1 + 因子1) × (1 + 因子2) × (1 + 因子3) × (1 + 因子4) - 1)) + 因子5",
+   "gross_margin": "1 - (1 - 上期(毛利率)) × (1 + 因子6) / ((1 + 因子3) × (1 + 因子4)) + 常量2 × ((1 + 因子1) × (1 + 因子2) - 1) / ((1 + 因子1) × (1 + 因子2))"
+  }
+ },
+ "公式11": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.1763",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 上期(因子3) × 因子1 + (1 - 上期(因子3)) × 因子2)",
+   "gross_margin": "基期(毛利率) + (因子4 + 因子5) / 100"
+  }
+ },
+ "公式12": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.694",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.150",
+    "source": ""
+   },
+   {
+    "name": "常量3",
+    "value": "0.30",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 常量1 × ((1 + 因子1) × (1 + 因子2) - 1) + 常量2 × 因子1 + 因子4 + 因子5)",
+   "gross_margin": "上期(毛利率) + 常量1 × (1 - 上期(毛利率)) × (因子2 - 因子3) / (1 + 因子2) + 因子4 × (1 - 上期(毛利率)) + 因子5 × (常量3 - 上期(毛利率))"
+  }
+ },
+ "公式13": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "1704.47",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "1264.07",
+    "source": ""
+   },
+   {
+    "name": "常量3",
+    "value": "273.75",
+    "source": ""
+   },
+   {
+    "name": "常量4",
+    "value": "50.55",
+    "source": ""
+   },
+   {
+    "name": "常量5",
+    "value": "0.3452",
+    "source": ""
+   },
+   {
+    "name": "常量6",
+    "value": "0.2454",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 常量2 / 常量1 × ((1 + 因子1) × (1 + 因子3) - 1) + 常量3 / 常量1 × ((1 + 因子2) × (1 + 因子3) - 1))",
+   "gross_margin": "1 - ((1 - 上期(毛利率) - 常量4 / 常量1) × (1 + 因子4) + 常量4 / 常量1 / (1 + (常量2 × 因子1 + 常量3 × 因子2) / 常量1)) / (1 + 因子3) + 常量2 × 常量3 / 常量1 / 常量1 × (因子2 - 因子1) × (常量6 - 常量5)"
+  }
+ },
+ "公式14": {
+  "mode": "水平",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "万头",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "公斤/头",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "元/公斤",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "倍数",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "公斤饲料/公斤活重",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子7",
+    "label": "因子7",
+    "short": "因子7",
+    "unit": "元/公斤饲料",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子8",
+    "label": "因子8",
+    "short": "因子8",
+    "unit": "元/公斤活重",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [],
+  "formulas": {
+   "revenue": "因子1 × 因子2 × 因子3 × 因子4 × 因子5 / 10000",
+   "gross_margin": "(因子4 - 因子6 × 因子7 - 因子8) / (因子4 × 因子5)"
+  }
+ },
+ "公式15": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子7",
+    "label": "因子7",
+    "short": "因子7",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子8",
+    "label": "因子8",
+    "short": "因子8",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.0740",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.1376",
+    "source": ""
+   },
+   {
+    "name": "常量3",
+    "value": "0.85",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "基期(营收) × ((1 - 常量1) × (1 + 因子1) × (1 + 因子2) × (1 + 因子3) × (1 + 因子4) + 常量1 × (1 + 因子5))",
+   "gross_margin": "基期(毛利率) + 因子3 × (1 - 常量1) × (1 - 基期(毛利率)) - 因子6 × 常量3 × (1 - 基期(毛利率)) + (因子7 × 常量2 + 因子8) / 100"
+  }
+ },
+ "公式16": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.6",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 因子1 + 因子2)",
+   "gross_margin": "上期(毛利率) + 因子3 / 100 − 因子4 × 常量1 × (1 − 上期(毛利率))"
+  }
+ },
+ "公式17": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率（小数）",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率（小数）",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率（小数）",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率（小数）",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "变化率（小数）",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子6",
+    "label": "因子6",
+    "short": "因子6",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.6252",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.3216",
+    "source": ""
+   },
+   {
+    "name": "常量3",
+    "value": "0.0532",
+    "source": ""
+   },
+   {
+    "name": "常量4",
+    "value": "0.2391",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (常量1 × (1 + 因子1) × (1 + 因子2) × (1 + 因子3) + 常量2 × (1 + 因子4) + 常量3)",
+   "gross_margin": "上期(毛利率) + 常量1 × (1 − 常量4) × (1 − (1 + 因子5) / (1 + 因子3)) + 常量2 × 因子6 / 100"
+  }
+ },
+ "公式18": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.0802",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 因子1) × (1 + 因子2 / 常量1)",
+   "gross_margin": "基期(毛利率) + (因子3 + 因子4) / 100"
+  }
+ },
+ "公式19": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 因子1) × (1 + 因子2) × (1 + 因子3) × (1 + 因子4)",
+   "gross_margin": "1 - (1 - 上期(毛利率)) × (1 + 因子5) / ((1 + 因子2) × (1 + 因子3) × (1 + 因子4))"
+  }
+ },
+ "公式20": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "pp",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.3895",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 因子1) × (1 + 因子2/100/常量1)",
+   "gross_margin": "基期(毛利率) + (因子3 + 因子4 + 因子5)/100"
+  }
+ },
+ "公式21": {
+  "mode": "变化",
+  "factors": [
+   {
+    "key": "因子1",
+    "label": "因子1",
+    "short": "因子1",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子2",
+    "label": "因子2",
+    "short": "因子2",
+    "unit": "变化率",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子3",
+    "label": "因子3",
+    "short": "因子3",
+    "unit": "百分点",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子4",
+    "label": "因子4",
+    "short": "因子4",
+    "unit": "比例",
+    "source_hint": "",
+    "search_term": ""
+   },
+   {
+    "key": "因子5",
+    "label": "因子5",
+    "short": "因子5",
+    "unit": "百分点",
+    "source_hint": "",
+    "search_term": ""
+   }
+  ],
+  "constants": [
+   {
+    "name": "常量1",
+    "value": "0.2",
+    "source": ""
+   },
+   {
+    "name": "常量2",
+    "value": "0.4",
+    "source": ""
+   },
+   {
+    "name": "常量3",
+    "value": "0.35",
+    "source": ""
+   },
+   {
+    "name": "常量4",
+    "value": "0.18",
+    "source": ""
+   },
+   {
+    "name": "常量5",
+    "value": "0.011",
+    "source": ""
+   }
+  ],
+  "formulas": {
+   "revenue": "上期(营收) × (1 + 因子1) × (1 + 因子2) × (1 + 因子3 / 100 × 因子4 / (1 + 常量3 × 因子4) + 因子5 / 100 × (常量1 - 1) / (1 + 常量2 × (常量1 - 1)))",
+   "gross_margin": "上期(毛利率) + (1 - 上期(毛利率)) × 因子2 / (1 + 因子2) - 因子5 / 100 × 常量1 / ((1 + 常量2 × (常量1 - 1)) × (1 + 常量2 × (常量1 - 1))) × 常量4 + 常量5 × 因子1 / (1 + 因子1)"
+  }
+ }
+}

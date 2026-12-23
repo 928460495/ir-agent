@@ -2909,6 +2909,7 @@ def test_本分支新增的清单生产者逐个断言渲染标记(monkeypatch, 
                             "的「年报叙述章节（…）」—— 那是真缺口，落默认分支渲染"
                             "成未生成是对的"),
         "_load_openweb": "本分支未改动其清单措辞；共用 _openweb_notes",
+        "_unread_lines": "不是清单生产者：读不进去的行进门① 拒签消息与争议清单，不进 skipped",
         "_judged_labels": "不是清单生产者：返回第③步要判断的年份标签（前五年）",
         "_refill_notes": ("前缀「判断项基期「」已登记（⚠），断言在 tests/test_assume_formula.py 的 "
                           "test_基期重填说明不被渲染成未生成"),
@@ -4722,6 +4723,14 @@ def test_定性审核_端到端_战略三轮不过_带标记继续_产业链照�
     (tmp_path / "strategy.md").write_text(
         re.sub(r"【待人工裁决：[^】]*】", "", raw), encoding="utf-8")
     calls.update(战略=0, 产业链=0)
+    # 只删标记、没改也没写理由：拒绝；写明理由后才算处理
+    with pytest.raises(SystemExit, match="没有写明理由"):
+        full.run_brief("600176", _QualR(), date(2026, 10, 17), tmp_path, "xhl")
+    from ir_agent import rulings
+    d = json.loads((tmp_path / rulings.FILE).read_text(encoding="utf-8"))
+    for x in d["items"]:
+        x.update(decision=rulings.OVERRULE, reason="理由")
+    (tmp_path / rulings.FILE).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     # 文件里的标记删了、没重跑 --analyse：state.json 里还留着旧争议，--brief 照样拒绝
     with pytest.raises(SystemExit) as e2:
         full.run_brief("600176", _QualR(), date(2026, 10, 17), tmp_path, "xhl")

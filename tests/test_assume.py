@@ -1041,7 +1041,7 @@ def test_因子模式填不出也不退回两标量模式():
         assume.decide(_c, {"g_stats": (), "gm_stats": ()}, ["2026E"], "",
                       judge=Judge(), ledger=FactLedger(), body=BODY, as_of=AS_OF,
                       decomps=_decomps())
-    assert e.value.disputed and [d.item for d in e.value.disputes] == ["合成失败"]
+    assert e.value.disputed and [d.item for d in e.value.disputes] == ["合成失败", "S1 没读进来"]
     assert e.value.last._m() is not None, "仍是因子模式"
 
 

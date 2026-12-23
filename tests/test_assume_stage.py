@@ -34,6 +34,16 @@ class _Client:
         return self.rows
 
 
+def _overrule(out, reason="测试：审核意见不成立的理由"):
+    """人在 审核裁决.json 里写明理由（第二批第 7 项：原样存回必须写理由）。"""
+    from ir_agent import rulings
+    p = out / rulings.FILE
+    d = json.loads(p.read_text(encoding="utf-8"))
+    for x in d["items"]:
+        x.update(decision=rulings.OVERRULE, reason=reason)
+    p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+
+
 def _setup(monkeypatch):
     from ir_agent import dcf
     monkeypatch.setattr(
@@ -82,6 +92,7 @@ def test_争议后按消息操作可续跑_底稿存成assumptions_json读回得
     msg, _ = _propose(tmp_path, client)
     n_calls = len(client.writer_prompts)
     shutil.copy(tmp_path / full.ASSUMPTIONS_FAILED_JSON, tmp_path / full.ASSUMPTIONS_JSON)
+    _overrule(tmp_path)
     a, edits = assume.from_json(json.loads(
         (tmp_path / full.ASSUMPTIONS_JSON).read_text(encoding="utf-8")), code="600584")
     assert len(a.rows) == 2 and a.labels == LABELS and edits == []
@@ -196,6 +207,7 @@ def test_争议稿按消息存成assumptions_json_走第二阶段_不送审不�
     msg, _ = _propose(tmp_path, _Client(judge, _full_rows()))
     assert (tmp_path / "争议记录_DCF判断项.md").exists(), msg
     shutil.copy(tmp_path / full.ASSUMPTIONS_FAILED_JSON, tmp_path / full.ASSUMPTIONS_JSON)
+    _overrule(tmp_path)
     assert not (tmp_path / full.ASSUMPTIONS_REVIEW_JSON).exists()
     (tmp_path / full.BRIEF).write_text("## 一、结论\n正文。", encoding="utf-8")
 
@@ -273,6 +285,7 @@ def test_研报撰写失败_旧的研报正文争议记录不进产物清单(tmp
     judge = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
     _propose(tmp_path, _Client(judge, _full_rows()))
     shutil.copy(tmp_path / full.ASSUMPTIONS_FAILED_JSON, tmp_path / full.ASSUMPTIONS_JSON)
+    _overrule(tmp_path)
     (tmp_path / full.BRIEF).write_text("## 一、结论\n正文。", encoding="utf-8")
     (tmp_path / "争议记录_研报正文.md").write_text("旧的", encoding="utf-8")
 
@@ -341,6 +354,7 @@ def _value_with_debate(tmp_path, monkeypatch, *, debate_md: str, dnote: str, ext
     judge = Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)})
     _propose(tmp_path, _Client(judge, _full_rows()))
     shutil.copy(tmp_path / full.ASSUMPTIONS_FAILED_JSON, tmp_path / full.ASSUMPTIONS_JSON)
+    _overrule(tmp_path)
     (tmp_path / full.BRIEF).write_text("## 一、结论\n正文。", encoding="utf-8")
 
     def boom(*a, **k):

@@ -1580,6 +1580,7 @@ DISPUTED = "待人工裁决"
 GATE1_FILES = ("macro_view.md", "strategy.md", "value_chain.md")
 # 门① 定性三段在 state.json（md / pr）里的键
 GATE1_KEYS = ("宏观定性", "战略", "产业链")
+GATE1_LABELS = {"macro_view.md": "宏观定性", "strategy.md": "战略分析", "value_chain.md": "产业链"}
 
 
 class MethodologyStop(Exception):
@@ -1819,10 +1820,19 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
     review_f, failed_f = out / f"{prefix}_review.json", out / f"{prefix}_failed_raw.md"
     status = {"label": label, "state": "", "rounds": 0, "flagged": [], "note": "",
               "disputes": [], "dispute_lines": [], "escalation": {}}
+    from ir_agent import rulings
     if res_f.exists():
+        rulings.strip_overruled(out, label, res_f)          # 写明理由判定不成立的：标记由代码删
         raw = res_f.read_text(encoding="utf-8")
         view = parse(escalation.MARKER_RE.sub("", raw))     # 标记只留在文件里，不进解析
         left = escalation.MARKER_RE.findall(raw)
+        todo = ([] if left else
+                [f"{x['item']}：{x['why_open']}" for x in
+                 rulings.open_items(out, label, lambda x: rulings.text_changed(x, raw))]
+                + _unread_lines(out, prefix, raw, lambda line: getattr(parse(line), "read_notes", None) or []))
+        if todo:                      # 标记删了，但没改也没写理由；或改完仍读不进去
+            status.update(state=DISPUTED, disputes=todo, dispute_lines=todo)
+            return view, status
         if left:                      # 稿子里还有标记：人还没裁决完，不能读作「审核通过」
             status.update(state=DISPUTED, disputes=[_marker_anchor(m) for m in left],
                           dispute_lines=[m for m in left])
@@ -1852,6 +1862,7 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
     # 重新生成：上一轮的争议记录与循环记录与这次无关，先清掉（读回路径不动人裁决过的记录）
     (out / f"争议记录_{label}.md").unlink(missing_ok=True)
     (out / f"{prefix}_loop.json").unlink(missing_ok=True)
+    rulings.clear(out, label)
     try:
         view = run()
     except Q.ReviewStop as e:
@@ -1871,6 +1882,7 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
     raw = view.rounds[-1].raw
     if disputes:
         # 争议句保留撰写者第 3 轮的版本并加标记；下游读到的是带标记的稿子（spec 5.5）。
+        rulings.record(out, label, disputes, raw)
         raw = escalation.mark(raw, disputes, label)
         try:
             marked = parse(escalation.MARKER_RE.sub("", raw))
@@ -1908,6 +1920,41 @@ def _qual_module(out: Path, *, prefix: str, label: str, corpus, parse, facts, ru
                               + escalation.MARKER.format(module=label, anchor=d.anchor)
                               for d in disputes]
     return view, status
+
+
+def _unread_lines(out: Path, prefix: str, raw: str, notes) -> list[str]:
+    """人改完的定性稿还有没有读不进去的格式行（与审核时同一个解析器）。旧存档（循环记录没有 `rules`）不查。"""
+    from ir_agent import review_loop
+
+    try:
+        if json.loads((out / f"{prefix}_loop.json").read_text(encoding="utf-8")).get("rules", 0) < 2:
+            return []
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+    stage = review_loop.Stage(name=prefix, prompt="", read=None, facts=None, checklist=None, code_issues=None,
+                              rules="", kinds=(), materials="",
+                              unread=lambda line: [n for n in notes(line) if "须回应的清单" not in str(n)])
+    # 「不在须回应的清单里」取决于当时有哪些公告，不是写法问题：签字、沿用时都不查
+    return [f"{v.why}　怎么改：{v.suggest}" for v in review_loop.unread_verdicts(stage, escalation.MARKER_RE.sub("", raw))]
+
+
+def _gate1_open(out: Path) -> str:
+    """门① 三份定性稿里还没落实的审核意见与读不进去的行；没有返回空串。"""
+    from ir_agent import macro_view, rulings, strategy
+    from ir_agent import value_chain as VC
+
+    parsers = {"macro_view.md": macro_view.parse, "strategy.md": strategy.parse, "value_chain.md": VC.parse}
+    items, unread = [], []
+    for name, label in GATE1_LABELS.items():
+        if not (out / name).exists():
+            continue
+        rulings.strip_overruled(out, label, out / name)
+        raw = (out / name).read_text(encoding="utf-8")
+        got = rulings.open_items(out, label, lambda x: rulings.text_changed(x, raw))
+        if got:
+            items.append(rulings.describe(got, name))
+        unread += [f"- {name} {x}" for x in _unread_lines(out, name[:-3], raw, lambda line: parsers[name](line).read_notes)]
+    return "\n".join(items + (["以下几行代码读不进去，改好后再签（写理由不能放行）：", *unread] if unread else []))
 
 
 def _qual_section(statuses: list, r=None) -> str:
@@ -2057,6 +2104,33 @@ def _read_drivers(out: Path):
                       "退回不分解模式，判断项仍按营收增速/毛利率两项填写")
 
 
+def _drivers_gate(out: Path) -> str:
+    """drivers.md 是争议稿改来的：点名的那几行改过没有、或写明理由没有。都处理了返回空串。"""
+    from ir_agent import methodology, rulings
+
+    def rows(name: str) -> dict:
+        got: dict = {}
+        for line in methodology._to_dsl(methodology.from_markdown((out / name).read_text(encoding="utf-8"))).splitlines():
+            got.setdefault(_dsl_key(line), []).append(line.strip())
+        return got
+    try:
+        now, then = rows(DRIVERS_MD), rows(DRIVERS_DISPUTED_MD)
+    except (OSError, methodology.MethodologyFailed):         # 读不回另有提示；没有争议稿可比 = 人重写的
+        return ""
+
+    def changed(x) -> bool:
+        keys = [k for s in x.get("sentences") or [] if (k := _dsl_key(s)) in then]
+        return any(now.get(k) != then[k] for k in keys) if keys else now != then
+    left = rulings.open_items(out, "驱动因子分解", changed)
+    return rulings.describe(left, DRIVERS_MD) if left else ""
+
+
+def _dsl_key(line: str) -> tuple:
+    """分解式一行的身份：「因子: 提价 | …」→ (因子, 提价)；「公式: 营收 = …」→ (公式, 营收)。"""
+    head, _, rest = re.sub(r"^[\s\-*•·`\d.、]+", "", line).replace("：", ":").replace("＝", "=").partition(":")
+    return head.strip(" *＊"), re.split(r"[|=]", rest)[0].strip(" *＊`")
+
+
 def _pending_factors(out: Path, meth) -> frozenset[str]:
     """方法论审核判「待采集」的因子键。读不到审核记录、或审核指纹与当前 drivers.md 不符
     （人在审核之后改过分解式），给空集（按原来的阶梯采集）—— 过期审核不该触发联网（#12）。"""
@@ -2158,6 +2232,38 @@ def _factor_marks(out: Path) -> list[tuple[str, str, str, list[str]]]:
         raise SystemExit(f"{f} 读不回（{e.__class__.__name__}: {str(e)[:100]}），无法确认还有没有待人工裁决的"
                          "因子结论 —— 修好 factors.json（或重跑 --brief）再签名") from e
     return rows
+
+
+def _record_factor_rulings(out: Path, factor_data: dict) -> None:
+    """因子结论的争议写进 审核裁决.json（要排在 factors.json 落盘之后：原句从那里取）。"""
+    from ir_agent import rulings
+    from ir_agent.sources import conclusions_review as CR
+
+    disputes = [d for fd in factor_data.values() for d in getattr(fd, "disputes", None) or []]
+    if not disputes:
+        return
+    texts: dict = {}
+    for _k, _w, text, ms in _factor_marks(out):
+        for m in ms:
+            texts.setdefault(_marker_anchor(m), []).append(escalation.MARKER_RE.sub("", text).strip())
+    rulings.record(out, CR.MODULE, disputes, texts=texts)
+
+
+def _factor_gate(out: Path) -> str:
+    """门② 签名前：因子结论的审核意见改了没有、或写明理由没有。都处理了返回空串。"""
+    from ir_agent import rulings
+    from ir_agent.sources import conclusions_review as CR
+
+    f = out / FACTORS_JSON
+    if not f.exists():
+        return ""
+    rulings.strip_overruled(out, CR.MODULE, f)
+    left = _unresolved_factor_marks(out)
+    raw = json.loads(f.read_text(encoding="utf-8"))
+    text = "\n".join(str(t) for fd in (raw.get("factors") or {}).values()
+                     for t in [(fd or {}).get("note", ""), *[(c or {}).get("claim", "") for c in (fd or {}).get("conclusions") or []]])
+    todo = rulings.open_items(out, CR.MODULE, lambda x: rulings.text_changed(x, text))
+    return "\n".join([*(f"- {m}" for m in left), *([rulings.describe(todo, FACTORS_JSON)] if todo else [])])
 
 
 def _unresolved_factor_marks(out: Path) -> list[str]:
@@ -2342,8 +2448,11 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
     path = out / DRIVERS_MD
     from ir_agent import methodology_review as MR
 
+    from ir_agent import rulings
     m, derr = _read_drivers(out)
     if m is not None:
+        if (todo := _drivers_gate(out)):
+            raise MethodologyStop(f"驱动因子分解还有没处理的审核意见，处理后重跑 --brief：\n{todo}", disputed=True)
         # 重跑读回：指纹一致沿用审核结论；不一致或没有审核记录 = 人改过，不送审，
         # 只标注（子项目二决定 8）。
         return m, _unreviewed_note(out, m)
@@ -2375,6 +2484,7 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
     # 文件，不删，改名为 .prev.md 备份（覆盖更早的备份）
     for stale in ("争议记录_驱动因子分解.md", "drivers_loop.json"):
         (out / stale).unlink(missing_ok=True)
+    rulings.clear(out, "驱动因子分解")
     _old_disputed = out / DRIVERS_DISPUTED_MD
     if _old_disputed.exists():
         _prev = _old_disputed.with_name(_old_disputed.stem + ".prev.md")
@@ -2414,6 +2524,7 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
             howto="逐项裁决后，" + _DRIVERS_HOWTO.format(disputed=DRIVERS_DISPUTED_MD,
                                                        drivers=DRIVERS_MD) + "。",
             render=lambda t: _render_ids(r, t))
+        rulings.record(out, "驱动因子分解", disputes, m.loop.draft)
         disputed = out / DRIVERS_DISPUTED_MD
         disputed.write_text(methodology.to_markdown(m), encoding="utf-8")
         raise MethodologyStop(
@@ -2503,7 +2614,10 @@ def _gate2_method_lines(out: Path, m):
     """门② 待核清单的方法论一节：未核实常量在前（spec：用户 2026-11-23 折中方案），审核遗留在后。"""
     from ir_agent.formula import unverified_lines
 
-    return unverified_lines(m) + _method_review_lines(out, m)
+    from ir_agent import unit_checks
+    model = getattr(m, "model", None)
+    hints = [i.why for i in unit_checks.formula_issues(model)] + unit_checks.shared_source_hints(model)
+    return unverified_lines(m) + [f"- ⚠ 单位提示：{x}" for x in hints] + _method_review_lines(out, m)
 
 
 def _stop_for_methodology(code: str, r, as_of: date, out: Path, arts: dict,
@@ -3364,6 +3478,9 @@ def _write_review(out: Path, sa, sb, missing=(), factor_data=None,
             lines += [f"### {name}（{len(ns)} 条）—— {why}", ""]
             lines += [f"- {n.display or '—'}　`{n.key}@{n.period}`"
                       for n in ns] + [""]
+    from ir_agent import rulings
+    if (ruled := rulings.lines(out)):
+        lines += ["## 审核意见的处理记录", ""] + ruled + [""]
     if len(lines) == 2:
         lines.append("本轮没有需要人工复核的标注项。")
     (out / REVIEW_MD).write_text(_render_ids(r, "\n".join(lines)), encoding="utf-8")
@@ -3445,10 +3562,12 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     out.mkdir(parents=True, exist_ok=True)
     arts: dict[str, str] = {}
     skipped: list[str] = []
+    from ir_agent import rulings
+    todo = _gate1_open(out)                       # 先删掉已写明理由的标记，再看还剩哪些
     left = escalation.unresolved([out / f for f in GATE1_FILES])
-    if left:
+    if left or todo:
         raise SystemExit("仍有待人工裁决的条目，处理后再签名：\n"
-                         + "\n".join(f"- {m}" for m in left)
+                         + "\n".join([*(f"- {m}" for m in left), *([todo] if todo else [])])
                          + "\n（见各 争议记录_*.md；采用哪一版、或自行修改后，删掉稿子里对应的标记，"
                          "再重跑 --analyse（不调模型）刷新门①清单）")
     md, pr = _restore_state(out)
@@ -3458,6 +3577,8 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     if stale:
         raise SystemExit("已处理标记，请先重跑 --analyse（不调模型）刷新门①清单；"
                          "state.json 里还留着旧的争议条目：\n" + "\n".join(f"- {m}" for m in stale))
+    for label in GATE1_LABELS.values():
+        rulings.stamp(out, label, verified_by)
     _sign_sources(out, verified_by)
 
     # **两个 client，不能合成一个。** 预研要联网补方法论、`gaps.collect` 的
@@ -3523,6 +3644,8 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     # `_write_factor_records` 只在本轮有内容时再写（终审 I1(c)）
     (out / "factor_conclusions_loop.json").unlink(missing_ok=True)
     (out / "争议记录_因子联网结论.md").unlink(missing_ok=True)
+    rulings.clear(out, "因子联网结论")
+    rulings.stamp(out, "驱动因子分解", verified_by)
     factor_data: dict = {}
     if meth is not None:
         from ir_agent.factor_ckpt import WebCache
@@ -3546,6 +3669,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         (out / FACTORS_JSON).write_text(
             json.dumps(gaps.to_json(factor_data), ensure_ascii=False, indent=2),
             encoding="utf-8")
+        _record_factor_rulings(out, factor_data)
 
     # ── 多空辩论②：定取值 ─────────────────────────────────────
     subjects = ([f.label for f in meth.factors()]
@@ -3629,11 +3753,12 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
                 f"--brief {out} --verified-by <名字>")
     if not reviewed_by.strip():
         raise SystemExit("必须署名审阅人 —— 简报结论要有人审过才谈得上可据以建模。")
-    left = _unresolved_factor_marks(out)
-    if left:
+    from ir_agent import rulings
+    if (left := _factor_gate(out)):
         raise SystemExit("仍有待人工裁决的因子结论，改 factors.json 后再签名：\n"
-                         + "\n".join(f"- {m}" for m in left)
+                         + left
                          + f"\n（见 争议记录_因子联网结论.md；{_FACTOR_HOWTO}）")
+    rulings.stamp(out, "因子联网结论", reviewed_by)
 
     arts: dict[str, str] = {}
     skipped: list[str] = []
@@ -3793,6 +3918,8 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
         catalog = ""
     # 重新填判断项：上一轮的争议记录与循环记录与这次无关，先清掉
     (out / "争议记录_DCF判断项.md").unlink(missing_ok=True)
+    from ir_agent import rulings
+    rulings.clear(out, "DCF判断项")
     (out / ASSUMPTIONS_LOOP_JSON).unlink(missing_ok=True)
     (out / final_review.file_name(final_review.ASSUME)).unlink(missing_ok=True)
     try:
@@ -3897,6 +4024,7 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str, head: str = 
         arts["判断项最后一稿（可改的底稿）"] = str(out / ASSUMPTIONS_FAILED_JSON)
     if getattr(e, "loop", None) is not None:
         (out / ASSUMPTIONS_LOOP_JSON).write_text(review_loop.dump(e.loop), encoding="utf-8")
+    _record_assume_rulings(out, e, text)
     if getattr(e, "disputed", False):
         record = escalation.write_record(
             out, "DCF判断项", e.disputes,
@@ -3910,6 +4038,69 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str, head: str = 
                                        final=out / ASSUMPTIONS_JSON)
                 + f"；各轮记录：{out / ASSUMPTIONS_ROUNDS_MD}")
     return f"{e} —— 各轮记录：{out / ASSUMPTIONS_ROUNDS_MD}"
+
+
+def _record_assume_rulings(out: Path, e, text: str) -> None:
+    """判断项停下时的待裁决条目：争议，以及终审查出却没改掉的致命。"""
+    from ir_agent import rulings
+
+    from ir_agent import sentences as S
+
+    items = list(getattr(e, "disputes", None) or [])
+    late: list = []
+    rec = getattr(e, "final", None)
+    have = {(d.kind, d.item) for d in items}
+    for i in (getattr(rec, "unresolved", None) or []):
+        v = rec.verdicts[i]
+        if (v.kind, v.subject) not in have:
+            late.append(escalation.Dispute(v.kind, v.subject, v.sentences, anchor=escalation.anchor_of(v.subject),
+                                           finding=v.why, nature=getattr(v, "nature", ""), suggest=v.suggest))
+    items += late
+    if items:
+        loop = getattr(e, "loop", None)
+        n = len(items) - len(late)
+        draft = getattr(loop, "draft", "") or text
+        at = S.split(getattr(rec, "draft", "") or draft)      # 终审意见的句号按终审时的稿算
+        rulings.record(out, "DCF判断项", items, draft, unread_ok=True, texts={
+            d.anchor: [at[k - 1].text.strip() for k in d.sentences if 1 <= k <= len(at)] for d in items[n:]})
+
+
+def _assume_gate(out: Path) -> str:
+    """门③ 签名前：停下时点名的判断项改过没有、或写明理由没有。与停下时的底稿逐行比。都处理了返回空串。"""
+    from ir_agent import assume, rulings
+
+    def rows(name: str):
+        a, _ = assume.from_json(json.loads((out / name).read_text(encoding="utf-8")))
+        got = {(r.factor_key or r.driver.split(":")[-1], r.year): (r.bear, r.base, r.bull, r.note, str(r.bases))
+               for r in a.rows + a.opex_rows + a.steady_rows}
+        got.update({(k, "基期"): (v.value, v.note, str(v.bases)) for k, v in a.base_values.items()})
+        return a, got
+    try:
+        (a, now), (_, then) = rows(ASSUMPTIONS_JSON), rows(ASSUMPTIONS_FAILED_JSON)
+    except (OSError, ValueError, KeyError, TypeError, DecompositionInvalid, assume.AssumeFailed):
+        return ""                       # 没有底稿可比（旧存档、人另写的），或文件本身不合法（后面会停下说明）
+    m = a._m()
+    names = {x: f for f in (m.factors if m is not None else []) for x in (f.short, f.label) if x}
+
+    def key(sentence: str):
+        if (h := assume._LINE.search(sentence)):
+            p = assume._cells(h.group(1))
+            hit = assume.pick(p[0], list(names)) if names else None
+            y = re.search(r"\d+", p[1]) if len(p) > 1 else None
+            items = {r.driver.split(":")[-1] for r in a.opex_rows + a.steady_rows}
+            cn = assume.pick(p[0], list(assume.DRIVERS))
+            name = names[hit].key if hit else assume.DRIVERS[cn] if cn else assume.pick(p[0], items) or p[0]
+            return (name, int(y.group(0)) if y else 0)
+        if (h := assume._BASE_LINE.search(sentence)):
+            hit = assume.pick(assume._cells(h.group(1))[0], list(names)) if names else None
+            return (names[hit].short, "基期") if hit else None
+        return None
+
+    def changed(x) -> bool:
+        keys = [k for s in x.get("sentences") or [] if (k := key(s)) in then]
+        return any(now.get(k) != then[k] for k in keys) if keys else now != then
+    left = rulings.open_items(out, "DCF判断项", changed)
+    return rulings.describe(left, ASSUMPTIONS_JSON) if left else ""
 
 
 def _assumption_caveat_note(a) -> str:
@@ -3935,6 +4126,7 @@ def _assumption_caveat_note(a) -> str:
         notes.append(f"判断项审核第 {res.rounds} 轮通过，提醒 {c['提醒']} 条、"
                      f"待采集 {c['待采集']} 条（逐条见清单顶部）")
     # 引文逐字核验不过只标注、交审核者判断 —— 终端也要露出来。
+    notes += [f"单位提示：{x}" for x in getattr(a, "unit_hints", None) or []]
     unverified = sum(1 for r in a.rows if getattr(r, "basis_unverified", ""))
     if unverified:
         notes.append(f"{unverified} 行依据未能逐字核验（已标注，未阻断，"
@@ -3974,6 +4166,10 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
                 f"  python -m ir_agent {code} --year <年度> --analyse {out}")
     if not approved_by.strip():
         raise SystemExit("必须署名批准人 —— 假设要有人负责才谈得上「已核实」。")
+    from ir_agent import rulings
+    if (todo := _assume_gate(out)):
+        raise SystemExit(f"判断项还有没处理的审核意见，处理后再批准：\n{todo}")
+    rulings.stamp(out, "DCF判断项", approved_by)
 
     arts: dict[str, str] = {}
     body = brief.read_text(encoding="utf-8")
@@ -4009,6 +4205,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     # **人改过的不再送审**（子项目三决定 5），人在门③ 签字即为确认（用户 2026-11-20）：
     # 只留改动记录（谁改了哪几格），不标「未经审核」，研报也不据此打折。
     skipped += _human_edit_lines(edits)
+    skipped += [f"审核裁决：{x[2:]}" for x in rulings.lines(out)]
 
     # **重建派生事实必须排在校验之前。** industry.* / comps.* / macro.*
     # 这些 key 只存在于内存账本，由 _analyse_facts 算出来；第一阶段的
@@ -4076,6 +4273,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
                          decomps=a._m(), base_margin=base_margin,
                          anchor=anchor)
     _stop_if_uncomputable(facts)
+    skipped += [f"单位提示：{x}" for x in a.unit_hints]
 
     # I3（final-fix-D 终审）：`check()` 通过后 `a.margin_bases` 就定了——
     # 非空、且毛利率公式读 上期/基期(毛利率) 时，第 2 年起的基期已从年报基期换成锚定后的

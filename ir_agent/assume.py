@@ -421,6 +421,7 @@ class AssumptionSet:
     implied: object = None
     # 代码读数、计算、核对的事实（`Facts`），由 check() 挂上。派生量，不进 JSON。
     facts: object = None
+    unit_hints: list = field(default_factory=list)      # 单位与重复的提示（unit_checks，不进 JSON）
     # 公式化后的分解式（`formula.FormulaModel`）。新写法直接给；旧的 `decomps`
     # 由 `_m()` 惰性翻译。**合成、清单、落盘一律经它。**
     model: object = None
@@ -1949,6 +1950,9 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     ob, op = OJ.check(a)
     facts.blocking += ob
     facts.problems += op
+    from ir_agent import unit_checks                 # 单位与重复：只提示，第④步读回旧档案也不拦
+    a.unit_hints = [] if facts.blocking else unit_checks.assumption_hints(a)
+    facts.problems += [f"单位提示：{x}" for x in a.unit_hints]
     a.facts = facts
     return facts
 

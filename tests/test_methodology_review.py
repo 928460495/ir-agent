@@ -297,7 +297,7 @@ class TestRounds:
                "- 常量: 上期稼动率 | 8888% | 年报\n"
                "1. 常量: 另一个 | 78% | 年报\n"
                "公式: 营收 = 上期(营收) × (1 + 行业增速) × (1 + 份额增速)\n"
-               "公式: 毛利率 = 基期(毛利率) + 份额增速 / 100\n")
+               "公式: 毛利率 = 基期(毛利率) + 份额增速\n")
         _, _, rounds, _ = _run(_Proposer(raw, raw, raw), Judge(), themes=[])
         assert sorted(v.subject for v in rounds[0].code) == ["S2 数字核对", "S4 数字核对"]
 

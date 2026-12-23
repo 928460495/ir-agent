@@ -309,7 +309,7 @@ def _stale_setup(tmp_path):
     _call(tmp_path, _disputed_view)
     raw = (tmp_path / "strategy.md").read_text(encoding="utf-8")
     import re
-    (tmp_path / "strategy.md").write_text(re.sub(r"【待人工裁决：[^】]*】", "", raw), encoding="utf-8")
+    (tmp_path / "strategy.md").write_text(re.sub(r"【待人工裁决：[^】]*】", "", raw).replace("乙结论存疑", "乙结论已改"), encoding="utf-8")
     (tmp_path / "state.json").write_text(json.dumps(
         {"md": {"战略": "摘要\n- [五力] 买方议价　" + MARK}, "pr": {}}, ensure_ascii=False),
         encoding="utf-8")

@@ -96,6 +96,13 @@ def test_争议后按消息操作可续跑_读回不退回两标量_不调模型
 
     def boom(prompt):
         raise AssertionError("读回路径不得调用模型")
+    with pytest.raises(full.MethodologyStop, match="没有写明理由"):      # 原样存回、没写理由：停下
+        full._research_methodology("600584", _R(), tmp_path, boom, judge=boom)
+    from ir_agent import rulings
+    f = tmp_path / rulings.FILE
+    d = json.loads(f.read_text(encoding="utf-8"))
+    d["items"][0].update(decision=rulings.OVERRULE, reason="该公司按水平值分解更合适")
+    f.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
     m, note = full._research_methodology("600584", _R(), tmp_path, boom, judge=boom)
     assert m is not None and m.model.mode == "水平"
     assert "经人工修改" in note

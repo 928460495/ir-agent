@@ -66,6 +66,8 @@ class Stage:
     # （补丁轮的点名句号是 `named`，整稿重写轮是空集），结果并入本轮代码致命项。
     # 辩论回写的「删句数不得超过点名句数」守卫用它（spec 5.6）；第 1 轮出全稿时不调用。
     round_check: Callable[[str, str, set], list] | None = None
+    # 读一行、返回读数说明：给了它，读不进去的格式行就是代码致命（第二批第 7 项）
+    unread: Callable[[str], list] | None = None
     # 撰写者与审核者都逐字拿到的**资料**段（不含任务指令、输出格式），供 `shared` 复用缓存
     shared: tuple = ()
 
@@ -101,6 +103,68 @@ def _escalate(judge, judge2, stage, rounds, draft, fatal):
 
 def _code_v(subject: str, why: str) -> Verdict:
     return Verdict("代码", subject, "致命", why, origin="code")
+
+
+RULES_VERSION = 2            # 写进 *_loop.json：2 = 意见分事实/看法、读不进去的行要改好；旧存档没有，照旧放行
+UNREAD = "没读进来"
+_UNREAD_RE = re.compile(r"没读进来|读不出")
+
+
+def unread_verdicts(stage: Stage, draft: str) -> list:
+    """格式行读不进去（字段不够、用词不在规定范围）→ 代码致命，写明第几行、原文、原因、可接受的写法。
+
+    逐行交给模块自己的解析器：与正式读数同一套规则，人改完再读也走这里。"""
+    from ir_agent import lineparse
+
+    if stage.unread is None:
+        return []
+    out, first, buf = [], 0, ""
+    sents = S.split(draft)
+    for k, sent in enumerate(sents, 1):
+        first = first or k
+        buf += sent.text + sent.sep
+        if "\n" not in sent.sep and k < len(sents):
+            continue
+        k0, first = first, 0
+        line, buf = buf.strip("\n"), ""
+        text = re.sub(r"。+\s*$", "", line.strip())
+        head = lineparse.row_head(text)
+        if head is None:
+            continue
+        for why in [str(n) for n in stage.unread(text) if _UNREAD_RE.search(str(n))][:1]:
+            no = draft[:draft.find(line)].count("\n") + 1
+            fmt = lineparse.FORMATS.get(head, "")
+            out.append(Verdict("代码", f"S{k0} {UNREAD}", "致命", f"第 {no} 行没读进来：「{text}」。原因：{why}",
+                               suggest="整行改成能读的写法" + (f"：`{fmt}`" if fmt else "") + "；不需要这一行就删掉",
+                               sentences=(k0,), origin="code"))
+    return out
+
+
+_KEEP = re.compile(r"^\s*[-*•·]?\s*`?不改\s*\[?S(\d+)\]?\s*[:：]\s*(.+?)`?\s*$")
+
+
+def split_replies(raw: str) -> tuple[str, dict]:
+    """补丁里「不改 S12: 理由」的行 → (其余补丁, {句号: 理由})。"""
+    rest, got = [], {}
+    for line in raw.splitlines():
+        if (m := _KEEP.match(line)):
+            got[int(m.group(1))] = m.group(2).strip()
+        else:
+            rest.append(line)
+    return "\n".join(rest), got
+
+
+def with_adopted(verdicts: list, draft: str, replies: dict) -> list:
+    """给没改的意见补上「现在采用的写法」与「不改的理由」，签字的人对着看。"""
+    sents = S.split(draft)
+    out = []
+    for v in verdicts:
+        if v.level == "提醒" and v.nature:
+            ks = [n for n in v.sentences if 1 <= n <= len(sents)]
+            v = replace(v, adopted=" ".join(sents[n - 1].text.strip() for n in ks),
+                        reply="；".join(dict.fromkeys(replies[n] for n in ks if n in replies)))
+        out.append(v)
+    return out
 
 
 def _outcome(verdicts: list) -> list:
@@ -199,8 +263,8 @@ def _review(judge, stage: Stage, view, draft: str, facts_txt: str, extra: str,
                             else v for v in verdicts]
         verdicts = [replace(v, fact=fact_of[(v.kind, v.subject)]) if (v.kind, v.subject) in fact_of
                     else v for v in verdicts]
-        return ReviewResult(verdicts=MR.annotate_quotes(verdicts, hay=stage.hay, ledger=ledger,
-                                                        as_of=as_of, draft=draft),
+        noted = MR.annotate_quotes(verdicts, hay=stage.hay, ledger=ledger, as_of=as_of, draft=draft)
+        return ReviewResult(verdicts=MR.grade_facts(noted, hay=stage.hay, ledger=ledger, as_of=as_of, draft=draft),
                             attempts=attempts)
     err = ReviewIncomplete(last)
     err.attempts = attempts
@@ -216,7 +280,7 @@ def audit(judge, stage: Stage, draft: str, *, extra: str = "", tries: int = JUDG
           ledger=None, as_of=None) -> ReviewResult:
     """对定稿单独审一次（终审用）：条目、材料、代码事实与循环里那一轮相同，不改稿、不计轮。"""
     view = stage.read(draft)
-    code = list(stage.code_issues(draft, view))
+    code = list(stage.code_issues(draft, view)) + unread_verdicts(stage, draft)
     return _review(judge, stage, view, draft, _facts_text(stage, view, code), extra, ledger, as_of,
                    facts=[v for v in code if v.level == FACT], tries=tries)
 
@@ -242,6 +306,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
     view = None
     last_ok = None               # (稿, 读数)：最后一次读得出的稿
     res = ReviewResult()
+    replies: dict = {}           # {句号: 撰写者不改的理由}，句号随补丁平移
     seeded = start_draft is not None and bool(start_fatal)
     if seeded:                   # 正文已存在、致命项由调用方给出：第 1 轮撰写者直接出补丁
         draft = start_draft
@@ -290,8 +355,10 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
             if (n == 1 and not seeded) or full:
                 draft = raw
             else:
-                patches, bad = S.parse_patches(S.strip_labels(raw))
+                patch_text, said = split_replies(S.strip_labels(raw))
+                patches, bad = S.parse_patches(patch_text)
                 applied = S.apply(draft, patches, named=named, allow_append=append)
+                replies = {j: why for k, why in {**replies, **said}.items() for j in applied.old_to_new.get(k, ())}
                 draft = applied.text
                 rejected = list(applied.rejected) + bad
                 if not patches and not bad:
@@ -314,7 +381,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
             continue
         prev_unreadable = ""
         last_ok = (draft, view)
-        code += list(stage.code_issues(draft, view))
+        code += list(stage.code_issues(draft, view)) + unread_verdicts(stage, draft)
         facts_txt = _facts_text(stage, view, code)
         extra = ""
         if first_seed and applied is not None:
@@ -325,7 +392,9 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
                      f"**本轮改动（改前 / 改后）**\n{S.before_after(old, applied)}\n")
         elif n > 1 and applied is not None:
             prev_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)
+            kept = "\n".join(f"- S{k}：{why}" for k, why in sorted(replies.items()))
             extra = (f"\n{RP.REVIEW_ROUND2.format(n=n)}\n**你上一轮的结论**\n{prev_lines}\n\n"
+                     + (f"**撰写者没有改、写了理由的句子**\n{kept}\n\n" if kept else "") +
                      f"**本轮改动（改前 / 改后）**\n{S.before_after(old, applied)}\n")
         elif n > 1:
             prev_lines = "\n".join(f"- {v.line()}" for v in prev_verdicts)
@@ -342,7 +411,7 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
         rounds.append(LoopRound(n, raw, draft, patches, rejected, code, review=jr,
                                 attempts=list(jr.attempts)))
         allv = list(jr.verdicts) + [v for v in code if v.level != FACT]
-        res = ReviewResult(verdicts=_outcome(allv), rounds=n, attempts=jr.attempts)
+        res = ReviewResult(verdicts=with_adopted(_outcome(allv), draft, replies), rounds=n, attempts=jr.attempts)
         prev_verdicts = allv
         prev_fatal = [v for v in allv if v.level == "致命"]
         if not prev_fatal:
@@ -351,13 +420,30 @@ def run(writer, judge, stage: Stage, *, max_rounds: int = MAX_ROUNDS, judge2=Non
         raise AR.ReviewStop(f"三轮均读不出：{prev_unreadable}", rounds, last=draft)
     final, disputes = _escalate(judge, judge2, stage, rounds, draft, prev_fatal)
     escalation: dict = dict(getattr(disputes, "record", None) or {})
+    res = replace(res, verdicts=[replace(v, adopted=v.adopted if v.adopted in final else "（升级时改写过，见升级处理）")
+                                 if v.adopted else v for v in res.verdicts])
     try:
         fview = stage.read(final)
     except Unreadable as e:       # 合成稿读不出：弃用升级的改动，退回最后可读稿
         escalation["合成稿读不出"] = str(e)
         final, fview = last_ok
         disputes = _unresolved_to_disputes(list(disputes), escalation, prev_fatal, str(e))
+    _explain(disputes, prev_fatal + unread_verdicts(stage, final))
     return LoopResult(fview, final, res, rounds, list(disputes), True, escalation)
+
+
+def _explain(disputes: list, verdicts: list) -> None:
+    """争议条目带上意见原文、分类、是不是读不进去的行 —— 停下时原样给人看（第二批第 7 项）。"""
+    by: dict = {}
+    for v in verdicts:
+        by.setdefault((v.kind, v.subject), v)
+    for d in disputes:
+        if (v := by.get((getattr(d, "kind", None), getattr(d, "item", None)))) is not None:
+            d.finding, d.suggest = v.why, v.suggest
+            d.nature = v.nature or ("事实" if v.origin == "code" else "")
+            d.unread = v.origin == "code" and v.subject.endswith(UNREAD)
+        elif not getattr(d, "finding", "") and getattr(d, "history", None):
+            d.finding = d.history[-1]
 
 
 UNREADABLE_REASON = "审核者亲改稿读不出，退回第 3 稿，原致命仍在：{why}"
@@ -400,13 +486,15 @@ def _vj(v: Verdict) -> dict:
     """结论的存档形式：不含建议。"""
     return {"kind": v.kind, "subject": v.subject, "level": v.level, "why": v.why,
             "sentences": list(v.sentences), "new": v.new, "origin": v.origin,
-            "fact": getattr(v, "fact", "")}
+            "fact": getattr(v, "fact", ""), "nature": getattr(v, "nature", ""), "was": getattr(v, "was", ""),
+            "reply": getattr(v, "reply", ""), "adopted": getattr(v, "adopted", "")}
 
 
 def _dispute_json(d) -> dict:
     """交人工条目的存档形式：不含 history（其中有审核者的建议）。"""
     return {"kind": d.kind, "item": d.item, "sentences": list(d.sentences),
-            "anchor": d.anchor, "second": d.second}
+            "anchor": d.anchor, "second": d.second, "finding": getattr(d, "finding", ""),
+            "nature": getattr(d, "nature", ""), "unread": bool(getattr(d, "unread", False))}
 
 
 def dump(result: LoopResult) -> str:
@@ -431,7 +519,7 @@ def dump(result: LoopResult) -> str:
                                  "sentences": list(v.sentences), "new": v.new}
                                 for v in fatal],
         })
-    return json.dumps({"rounds": out_rounds, "escalated": result.escalated,
+    return json.dumps({"rules": RULES_VERSION, "rounds": out_rounds, "escalated": result.escalated,
                        "disputes": [_dispute_json(d) for d in result.disputes],
                        "escalation": result.escalation},
                       ensure_ascii=False, indent=2)

@@ -42,6 +42,10 @@ class Dispute:
     self_edit: str = ""
     second: str = ""
     anchor: str = ""
+    finding: str = ""            # 意见原文（停下时原样给人看）
+    suggest: str = ""            # 审核者的建议（只进 审核裁决.json，不进 *_loop.json）
+    nature: str = ""             # 事实 / 看法 / 空
+    unread: bool = False         # 格式行读不进去：只能改或删，不能靠写理由放行
 
 
 class Disputes(list):
@@ -310,7 +314,7 @@ def _read(stage, text: str):
 def _code_all(stage, text: str) -> list:
     """代码核出的全部问题（致命与事实）；稿子读不出时为空。"""
     view = _read(stage, text)
-    return [] if view is None else list(stage.code_issues(text, view))
+    return [] if view is None else list(stage.code_issues(text, view)) + RL.unread_verdicts(stage, text)
 
 
 def _code_issues(stage, text: str) -> list:

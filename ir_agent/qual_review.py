@@ -362,6 +362,7 @@ def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
             draft, corpus=corpus, annual=annual, ledger=ledger, as_of=as_of,
             sections=sections, annual_tag=annual_tag),
         rules=rules, kinds=kinds, materials=materials, catalog=catalog, hay=hay,
+        unread=lambda line: getattr(read(line), "read_notes", None) or [],
         shared=(*shared, catalog))
     loop = RL.run(writer, judge, stage, max_rounds=max_rounds, judge2=judge2,
                   ledger=ledger, as_of=as_of, start_draft=start_draft)

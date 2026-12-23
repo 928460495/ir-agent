@@ -46,6 +46,7 @@ class Record:
     # 没有落实的致命（`verdicts` 的下标）：句子一字未动，又不是第二审核者撤销的。复查者正是先前放过它的那个
     # 模型，它判「通过」不算数（代码终审 I1）
     unresolved: list = field(default_factory=list)
+    draft: str = ""                 # 终审时的稿：`verdicts` 的句号按它算（改稿后句号会平移）
     prior: dict = field(default_factory=dict)      # 终审之前那次循环的升级记录：改稿后仍要给签名人看（I4）
 
     @property

@@ -271,7 +271,8 @@ def test_三轮仍致命_真实升级_争议与标记与dump(monkeypatch):
     assert rec["final"] == E.FINAL_FATAL
     d = json.loads(RL.dump(res))
     assert d["disputes"] == [{"kind": "论点", "item": "甲", "sentences": [1], "anchor": "甲",
-                              "second": "[论点] 甲：原判定 成立　修改稿 仍致命　亲改也不够"}]
+                              "second": "[论点] 甲：原判定 成立　修改稿 仍致命　亲改也不够",
+                              "finding": "理由：论点甲", "nature": "", "unread": False}]
     assert d["escalation"]["[论点] 甲"]["final"] == E.FINAL_FATAL
     assert "改论点甲" not in RL.dump(res)           # 审核者的建议不进 json
 

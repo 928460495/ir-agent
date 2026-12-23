@@ -126,7 +126,8 @@ class TestRounds:
 
     def test_致命即退回_建议交给填写者_第二轮只出补丁通过(self):
         """统一循环：第 2 轮撰写者只按点名的句号出补丁（spec 5.3）。"""
-        f = _Filler(_draft(gm_bull="0.0547"), "改 S3: " + _row(3))
+        # 第 1、2 年都写成了 0.0547（理由写 5.47 个百分点）：第 2 年那行由代码点名（第二批第 4 项）
+        f = _Filler(_draft(gm_bull="0.0547"), "改 S3: " + _row(3) + "\n改 S7: " + _row(7))
         j = Judge({("取值", "提价（提价传导）"): "致命"}, {},
                   sentences={("取值", "提价（提价传导）"): (3,)})
         a, res, rounds = _run(f, j)
@@ -179,7 +180,8 @@ class TestRounds:
     def test_合成失败也走升级_三轮不好就停下带争议(self):
         with pytest.raises(AR.ReviewStop) as e:
             _run(_Filler(_draft(year2=False), "增 末尾: " + _row(5)), Judge())
-        assert e.value.disputed and [d.item for d in e.value.disputes] == ["合成失败"]
+        # 两轮都补同一行：重复行也由代码点名（第二批第 4 项）
+        assert e.value.disputed and [d.item for d in e.value.disputes] == ["行业 第 2 年 重复", "合成失败"]
         assert "已通过，但无法计算" not in str(e.value)
 
     def test_不退回两标量模式(self):

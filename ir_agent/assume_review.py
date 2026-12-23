@@ -121,11 +121,12 @@ def parse(raw: str, expected: list[tuple[str, str]],
                       if tail.startswith(lv)), None)
         if level is None:
             continue
-        why, sug = (_SUGGEST.split(tail[len(level):], 1) + [""])[:2]
+        nature, rest_ = MR.split_nature(tail[len(level):])
+        why, sug = (_SUGGEST.split(rest_, 1) + [""])[:2]
         why, sents, new = MR.split_sentences(why)
         why, sug = (" ".join(x.strip(" 　\t*：:").split()) for x in (why, sug))
         extras.append(Verdict("补充", f"第 {i} 条", level, why, suggest=sug,
-                              sentences=sents, new=new))
+                              sentences=sents, new=new, nature=nature))
     if allow_missing:                    # 最后一次补问：补充缺建议、缺句号照收
         return verdicts + extras
     bad = [v for v in extras if v.level == "致命" and not v.suggest]
@@ -530,9 +531,10 @@ def code_issues(draft: str, *, hay: str, catalog: str = "", history: str = "",
     2. 出处不存在、出处晚于研究时点（`view` 上的 `basis_unverified`）：`S{k} 出处`。
     3. `facts.blocking` 非空：合成失败（算不下去）。**不再是审核通过之后的停止出口**，
        而是和别的致命项一样计一轮、退回补丁、三轮后升级。允许补丁新增行（缺年份、缺基期）。"""
-    from ir_agent import numcheck
+    from ir_agent import numcheck, unit_checks
 
-    out: list[Verdict] = []
+    # 4. 理由与取值差 100 倍、同一项同一年填了两次（第二批第 4 项）
+    out: list[Verdict] = unit_checks.row_verdicts(draft, view._m() if view is not None else None)
     sources = [x for x in (hay, catalog, history, *extra) if x]
     owns = _own_values(draft)
     for k, sent, text, own, is_row in _checked_sentences(draft):
@@ -676,6 +678,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
                                                  history=history, facts=a.facts, view=a,
                                                  extra=tuple(extra), ledger=ledger, as_of=as_of),
         rules=RULES, kinds=KINDS, materials=materials, catalog=catalog, hay=hay,
+        unread=lambda line: assume.parse(line, len(labels), decomps=decomps, as_of=as_of).read_notes,
         shared=(body, context))             # 简报与各层口径；任务、格式、硬性要求留在提示词里
     try:
         loop = RL.run(filler, judge, stage, max_rounds=max_rounds, judge2=judge2,
@@ -723,7 +726,7 @@ def _final_pass(final_judge, model: str, filler, judge, judge2, stage, loop, res
     from ir_agent import review_loop as RL
     from ir_agent.clients.claude_cli import ClaudeCliError
 
-    rec = FR.Record(FR.ASSUME, model)
+    rec = FR.Record(FR.ASSUME, model, draft=loop.draft)
     try:
         got = RL.audit(final_judge, stage, loop.draft, extra=FR.assume_note(res.flagged()), tries=FR.TRIES,
                        ledger=ledger, as_of=as_of)

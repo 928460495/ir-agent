@@ -74,6 +74,15 @@ def split_sentences(why: str) -> tuple[str, tuple[int, ...], bool]:
     return rest, tuple(int(n) for n in re.findall(r"S(\d+)", m.group(1))), False
 
 
+_NATURE = re.compile(r"^[\s*＊]*[（(]?\s*(事实|看法)\s*(?:[）)]|(?=[\s　：:]))[*＊]*")
+
+
+def split_nature(tail: str) -> tuple[str, str]:
+    """结论词后面的分类：「（事实）　理由」→ ("事实", "理由")；没写分类返回空串（旧记录、漏写都照收）。"""
+    m = _NATURE.match(tail)
+    return (m.group(1), tail[m.end():]) if m else ("", tail)
+
+
 class ReviewIncomplete(Exception):
     """审核者没有覆盖全部条目，或提醒/致命/待采集没写理由 —— 沉默不能等于通过。"""
 
@@ -105,6 +114,12 @@ class Verdict:
     # 审核者对「代码事实」条目（[数字] S{k}）的结论挂上代码核出的事实原文（2026-12-13 C 类），
     # 门清单上同时看到代码发现了什么、审核者怎么判
     fact: str = ""
+    # 第二批第 7 项：意见分「事实」（写错了，附原文，必须落实）与「看法」（可以不改，要说理由）；
+    # 空串 = 没分类（旧记录、审核者漏写），照旧处理。`was`：事实提醒按致命处理时的原判。
+    nature: str = ""
+    was: str = ""
+    reply: str = ""          # 撰写者不改的理由（「不改 S12: …」）
+    adopted: str = ""        # 定稿里对应的句子（现在采用的写法）
 
     def line(self) -> str:
         tail = f"（⚠ {self.quote_note}）" if self.quote_note else ""
@@ -114,7 +129,11 @@ class Verdict:
         else:
             sent = "　句：新增" if self.new else ""
         fact = f"　代码事实：{self.fact}" if self.fact else ""
-        return f"[{self.kind}] {self.subject}：{self.level}　{self.why}{tail}{sent}{sug}{fact}"
+        tag = f"（{self.nature}{'，原判' + self.was if self.was else ''}）" if self.nature else ""
+        kept = ""
+        if self.adopted and self.nature and self.level == "提醒":
+            kept = f"　现在采用：{self.adopted}　不改的理由：{self.reply or '（撰写者没有回应）'}"
+        return f"[{self.kind}] {self.subject}：{self.level}{tag}　{self.why}{tail}{sent}{sug}{kept}{fact}"
 
 
 @dataclass
@@ -149,7 +168,8 @@ class ReviewResult:
                               "level": v.level, "why": v.why,
                               "quote_note": v.quote_note, "suggest": v.suggest,
                               "sentences": list(v.sentences), "new": v.new,
-                              "origin": v.origin, "fact": v.fact}
+                              "origin": v.origin, "fact": v.fact, "nature": v.nature,
+                              "was": v.was, "reply": v.reply, "adopted": v.adopted}
                              for v in self.verdicts]}
 
     @classmethod
@@ -159,7 +179,9 @@ class ReviewResult:
                                      x.get("suggest", ""),
                                      tuple(x.get("sentences") or ()),
                                      bool(x.get("new", False)),
-                                     x.get("origin", "judge"), x.get("fact", ""))
+                                     x.get("origin", "judge"), x.get("fact", ""),
+                                     x.get("nature", ""), x.get("was", ""),
+                                     x.get("reply", ""), x.get("adopted", ""))
                              for x in d.get("verdicts") or []],
                    rounds=int(d.get("rounds", 1)),
                    fingerprint=d.get("fingerprint", ""),
@@ -332,11 +354,12 @@ def parse(raw: str, expected: list[tuple[str, str]],
                       if tail.startswith(lv)), None)
         if level is None:
             continue
-        why, sug = (_SUGGEST.split(tail[len(level):], 1) + [""])[:2]
+        nature, rest_ = split_nature(tail[len(level):])
+        why, sug = (_SUGGEST.split(rest_, 1) + [""])[:2]
         why, sents, new = split_sentences(why)
         why, sug = (" ".join(x.strip(" 　\t*：:").split()) for x in (why, sug))
         got[(kind, subj)] = Verdict(kind, subj, level, why, suggest=sug,
-                                    sentences=sents, new=new)
+                                    sentences=sents, new=new, nature=nature)
     if allow_missing:
         # 最后一次补问（2026-12-13 D4）：缺的条目记「未作答」、缺理由/建议/句号的照收；
         # 一条都没认出 = 模型本身出了故障，仍按不完整停下。
@@ -420,6 +443,38 @@ def annotate_quotes(verdicts: list[Verdict], *, hay: str, ledger, as_of, draft: 
     return out
 
 
+NO_SOURCE = "没附可核对的原文，按看法处理"
+
+
+def grade_facts(verdicts: list[Verdict], *, hay: str, ledger, as_of, draft: str = "") -> list[Verdict]:
+    """事实类意见要落实（第二批第 7 项）。排在 `annotate_quotes` 之后。
+
+    - 「事实」要附资料里找得到的原文「…」或账本占位符；没附、找不到、只引了稿子 → 降为「看法」。
+    - 附了依据的「事实 · 提醒」按致命处理：改掉、或由第二审核者撤回，否则停下交人工。
+    - 待采集不拦；没分类的不动。"""
+    from ir_agent import sentences as S
+    from ir_agent.sources.external import norm
+
+    src = [norm(hay or "")]
+    out = []
+    for v in verdicts:
+        if v.nature != "事实" or v.level == "通过":
+            out.append(v)
+            continue
+        quotes = _QUOTE.findall(v.why)
+        ok = not v.quote_note and (any(_quote_in(q, src) for q in quotes) or bool(_REF.search(v.why)))
+        if not ok:
+            v = replace(v, nature="看法", quote_note="；".join(x for x in (v.quote_note, NO_SOURCE) if x))
+        elif v.level == "提醒":
+            sents = v.sentences
+            if not sents and not v.new:            # 没写句号：按它引的稿子原句定位，定位不到就允许新增
+                sents = tuple(sorted({n for q in quotes for n in S.locate(draft, q)}))
+            v = replace(v, level="致命", was="提醒", sentences=sents, new=v.new or not sents,
+                        suggest=v.suggest or "按意见里引的原文改正")
+        out.append(v)
+    return out
+
+
 def _num(v) -> str:
     """Decimal 去掉多余的 0 与科学计数（5864.000000 → 5864）。"""
     s = format(v.normalize(), "f") if v == v.to_integral_value() else format(v, "f")
@@ -482,6 +537,9 @@ def extra_facts(model, *, ledger, as_of, sections=None, corpus=None,
         lines += ["", "【辩论主题覆盖（代码核对提出者的声明；未交代的按字面匹配）】"]
         lines += [f"- {c.theme}：{c.mark} {c.detail}" for c in cov]
         lines += [f"- ⚠ {x}" for x in notes]
+    from ir_agent import unit_checks
+    if (same := unit_checks.shared_source_hints(model)):
+        lines += ["", "【可能算重的因子】"] + [f"- {x}" for x in same]
     # 4. 水平模式第 0 年试算
     if model.mode == "水平":
         lines += ["", "【水平模式第 0 年试算（账本基期值代入公式，与报表并排）】"]
@@ -660,7 +718,7 @@ def _attach_src_formula(value: str, src: str) -> tuple[str, str]:
     return value, src
 
 
-def code_issues(draft: str, hay: str, *, ledger=None, as_of=None) -> list[Verdict]:
+def code_issues(draft: str, hay: str, *, ledger=None, as_of=None, model=None) -> list[Verdict]:
     """`常量:`、`因子:` 行里的数字，对照年报全文 + 语料文档原文 + 本行占位符的账本值（spec 5.6、5.6a；
     账本值见 spec 2026-12-07-methodology-ledger-constants：渲染值与原值都认）。
 
@@ -668,9 +726,11 @@ def code_issues(draft: str, hay: str, *, ledger=None, as_of=None) -> list[Verdic
     按账本值重算），写坏的剥掉。每行最多一条，标题带句号，保证同轮唯一。没有数字的行不产生结论。
 
     级别（2026-12-13 C 类）：**`常量:` 行挂了账本占位符、数值栏与账本不符**仍是致命 —— 这个数
-    直接进公式（A 类）；其余（数据线索、不挂占位符的常量）是交审核者表态的事实。"""
+    直接进公式（A 类）；其余（数据线索、不挂占位符的常量）是交审核者表态的事实。
+
+    给了 `model`：另查单位（`unit_checks.verdicts`，致命）。"""
     from ir_agent import methodology as M
-    from ir_agent import numcheck
+    from ir_agent import numcheck, unit_checks
     from ir_agent.citation import REF_RE
     from ir_agent.qual_review import ledger_values
 
@@ -701,7 +761,7 @@ def code_issues(draft: str, hay: str, *, ledger=None, as_of=None) -> list[Verdic
                         " [[key@期间]]（数值栏不能写占位符）；算出来的常量，数值栏写结果、出处栏写"
                         "（算式：a ÷ b），操作数照抄原文，代码重算核对；或删去这个数字",
                 sentences=(k,), origin="code"))
-    return out
+    return out + unit_checks.verdicts(model, draft)
 
 
 def propose_and_review(proposer, judge, *, industry: str, code: str,
@@ -748,7 +808,7 @@ def propose_and_review(proposer, judge, *, industry: str, code: str,
     stage = RL.Stage(
         name="方法论", prompt=prompt, read=_read, facts=_facts,
         checklist=lambda m: checklist(m.model, list(themes), disclosure=disclosure),
-        code_issues=lambda draft, m: code_issues(draft, hay, ledger=ledger, as_of=as_of),
+        code_issues=lambda draft, m: code_issues(draft, hay, ledger=ledger, as_of=as_of, model=m.model),
         rules=RULES, kinds=KINDS, materials=f"**提出者看到的资料**\n{materials}", hay=hay,
         shared=tuple(shared))
     loop = RL.run(proposer, judge, stage, max_rounds=max_rounds, judge2=judge2,
