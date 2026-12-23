@@ -1137,7 +1137,7 @@ def _dcf_sheet(wb, cal, path):
     ITr=r;r=put(r,"现价隐含终值现值",f"=B{IZr}-B{S1}")
     IMr=r;r=put(r,"现价隐含终值 TV",f"=B{ITr}*(1+B{WCr})^({NY}-0.5*B{MYr})")
     IXr=r;r=put(r,"现价隐含 终值FCFF 倍数",f"=B{IMr}/B{TFr}",MX,True)
-    TMr=r;r=put(r,"模型理论倍数 = 1/(WACC − g)",f"=1/(B{WCr}-B{GTr})",MX)
+    TMr=r;r=put(r,"模型理论倍数 = 1/(终值 WACC − g)",f"=1/(B{WTr}-B{GTr})",MX,False,"与终值公式同一折现率，否则 Beta 不为 1 时倍数差异里混进折现率之差")
     r=put(r,"倍数差异（隐含 ÷ 理论）",f"=B{IXr}/B{TMr}",MX,True,"倍数 >1 表示现价隐含的终值远高于模型")
     r+=1
     r=sec(r,"六、敏感性：每股内在价值（行 = WACC，列 = 永续增长率 g；本表只变终值 g，过渡期增速按基准 g ——"

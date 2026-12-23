@@ -78,3 +78,13 @@ def test_期间分红_利息大于该行时为零_没有季报时写明():
 def test_期间分红_利息费用取不到时不猜():
     got, note = C.paid_since(_cf(**{C.DIV_INT: 31.0}), _cf(营业收入=1.0), "20250930")
     assert got == pytest.approx(31.0) and "偏高" in note
+
+
+def test_核对用的理论倍数用终值折现率(tmp_path):
+    from openpyxl import load_workbook
+    p, _ = _dv(tmp_path, "m.xlsx", roll=0.8, paid=0.0)
+    w = load_workbook(p)["5_DCF"]
+    at = {str(w.cell(r, 1).value): r for r in range(1, w.max_row + 1) if w.cell(r, 1).value}
+    r = next(v for k, v in at.items() if k.startswith("模型理论倍数"))
+    wt = next(v for k, v in at.items() if k.startswith("终值 WACC"))
+    assert f"B{wt}-" in w.cell(r, 2).value
