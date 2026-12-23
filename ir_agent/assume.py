@@ -320,7 +320,8 @@ def _model_to_dict(m: FormulaModel) -> dict:
                         for f in m.factors],
             "constants": [{"name": c.name, "value": str(c.value),
                            "source": c.source} for c in m.constants],
-            "formulas": {t: fm.text for t, fm in m.formulas.items()}}
+            "formulas": {t: fm.text for t, fm in m.formulas.items()},
+            "history": list(m.history)}
 
 
 def _model_from_dict(d: dict) -> FormulaModel:
@@ -337,7 +338,8 @@ def _model_from_dict(d: dict) -> FormulaModel:
         m = FormulaModel(
             mode=d.get("mode", ""), factors=factors, constants=consts,
             formulas={t: parse_formula(txt, t, declared)
-                      for t, txt in (d.get("formulas") or {}).items()})
+                      for t, txt in (d.get("formulas") or {}).items()},
+            history=tuple(str(x) for x in d.get("history") or ()))
         m.validate()
     except FormulaInvalid as e:
         raise AssumeFailed(f"判断项里的分解式已不合法：{e}　——请重跑第一阶段，"
@@ -741,12 +743,20 @@ class AssumptionSet:
                  "不作为通过/不通过的判据）", ""]
         res = info.get("residuals") or []
         if res:
-            lines.append("| 期间 | 合成 | 实际 | 残差 |")
-            lines.append("| --- | --- | --- | --- |")
+            from ir_agent import backtest
+            base = info.get("baseline") or {}
+            lines.append(f"| 期间 | 合成 | 实际 | 残差 | 简单基准（{backtest.BASELINE.get(target, '—')}） |")
+            lines.append("| --- | --- | --- | --- | --- |")
             for r in res:
+                b = base.get(r.period)
                 lines.append(f"| {r.period} | {r.composed:.2%} "
-                             f"| {r.actual:.2%} | {r.gap:+.2%} |")
+                             f"| {r.actual:.2%} | {r.gap:+.2%} | {'—' if b is None else f'{b:.2%}'} |")
             lines.append("")
+            if info.get("latest_consts"):
+                lines += [f"常量 {'、'.join(info['latest_consts'])} 用的是最新值，以上残差仅供参考。", ""]
+        if info.get("tested"):
+            from ir_agent import backtest
+            lines += ["；".join(f"{k}：{backtest.status(n)}" for k, n in info["tested"].items()), ""]
         no_hist = info.get("no_history") or []
         if no_hist:
             lines.append(f"无历史校验：{'、'.join(no_hist)}"
@@ -2624,80 +2634,15 @@ def _history_key(f) -> str:
 
 
 def _reconcile_model(model: FormulaModel, ledger: FactLedger, as_of: date,
-                     years: int = 5) -> dict:
-    """对公式化分解式做历史回算，报残差 + 标出取不到历史的因子。
+                     years: int = 5, hay: str = "") -> dict:
+    """公式套回过去几年，报残差与取不到历史的因子（实现在 `backtest`）。
 
-    每个历史年份按**单步预测**核对：`上期(·)`、`基期(·)` 都取上一期实际值
-    （spec 2026-10-14「写计划时的补充」3）。变化模式下因子历史按单位把相邻两期
-    水平换成变化；水平模式直接用水平，营收增速按公式在本期与上期的值之比算。
-    旧乘/加分解式下与改动前的 `_reconcile_decomp` 逐位一致。
-
-    某个因子在账本里完全找不到历史序列，**不能因此把它从残差报告里
-    静默拿掉**——要在 `no_history` 里明说。
+    某个因子在账本里完全找不到历史序列，**不能因此把它从残差报告里静默拿掉**——
+    要在 `no_history` 里明说。`hay`：核对 `历史:` 行原文用的资料。
     """
-    periods = annual_periods(ledger, as_of, years=years + 1)
-    consts = {c.name: c.value for c in model.constants}
-    out: dict = {}
-    levels = {f.short: _historical_series(ledger, _history_key(f), periods, as_of)
-              for f in model.factors}
-    rev = _historical_series(ledger, "revenue", periods, as_of)
-    gm = _historical_series(ledger, "gross_margin", periods, as_of)
-    for target, fm in model.formulas.items():
-        used = model.factors_of(target)
-        if len(periods) < 2:
-            out[target] = {"residuals": [], "no_history": [f.label for f in used]}
-            continue
-        no_history = [f.label for f in used if len(levels[f.short]) < 2]
-        res: list[Residual] = []
-        for i in range(1, len(periods)):
-            cur_p, prev_p = periods[i], periods[i - 1]
-            cur: dict = {}
-            prev: dict = {"营收": rev.get(prev_p), "毛利率": gm.get(prev_p)}
-            ok = True
-            for f in used:
-                lv = levels[f.short]
-                if model.mode == "水平":
-                    if cur_p not in lv:
-                        ok = False
-                        break
-                    cur[f.short] = lv[cur_p]
-                    if prev_p in lv:
-                        prev[f.short] = lv[prev_p]
-                else:
-                    if cur_p not in lv or prev_p not in lv or lv[prev_p] == 0:
-                        ok = False
-                        break
-                    ch = _change(lv[cur_p], lv[prev_p], f.unit)
-                    if ch is None:
-                        ok = False
-                        break
-                    cur[f.short] = ch
-            if not ok:
-                continue
-            try:
-                if target == "revenue":
-                    if cur_p not in rev or not rev.get(prev_p):
-                        continue
-                    actual = rev[cur_p] / rev[prev_p] - Decimal(1)
-                    if model.mode == "水平":
-                        denom = evaluate(fm, prev, None, prev, consts)
-                        composed = evaluate(fm, cur, prev, prev, consts) / denom - 1
-                    else:
-                        # 旧乘法链与尺度无关：上期营收按 1 代入，与旧 compose 逐位一致。
-                        scale = Decimal(1) if model.legacy else rev[prev_p]
-                        pv = dict(prev, 营收=scale)
-                        composed = evaluate(fm, cur, pv, pv, consts) / scale - 1
-                else:
-                    if cur_p not in gm or (model.mode == "变化" and prev_p not in gm):
-                        continue
-                    actual = gm[cur_p]
-                    composed = evaluate(fm, cur, prev, prev, consts)
-            except FormulaError:
-                continue
-            res.append(Residual(period=cur_p, composed=composed, actual=actual,
-                                gap=actual - composed))
-        out[target] = {"residuals": res, "no_history": no_history}
-    return out
+    from ir_agent import backtest
+
+    return backtest.run(model, ledger, as_of, years, hay)
 
 
 def _reconcile_decomp(d: Decomposition, ledger: FactLedger,

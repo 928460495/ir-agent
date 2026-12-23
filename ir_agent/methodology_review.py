@@ -516,6 +516,17 @@ def ledger_decl_lines(model, *, ledger, as_of) -> list[str]:
     return lines
 
 
+def _hay_of(sections, corpus) -> str:
+    """年报叙述与语料全文：核对引文用的资料原文。"""
+    from ir_agent.strategy import annual_text
+
+    return "\n".join(x for x in [
+        sections if isinstance(sections, str)
+        else (annual_text(sections) if sections is not None else ""),
+        *[getattr(d, "text", "") or "" for d in (getattr(corpus, "docs", None) or [])]]
+        if x)
+
+
 def extra_facts(model, *, ledger, as_of, sections=None, corpus=None,
                 themes=(), coverage_decl=()) -> str:
     """只给审核者看的、代码现算的事实（spec 二）。"""
@@ -537,6 +548,10 @@ def extra_facts(model, *, ledger, as_of, sections=None, corpus=None,
         lines += ["", "【辩论主题覆盖（代码核对提出者的声明；未交代的按字面匹配）】"]
         lines += [f"- {c.theme}：{c.mark} {c.detail}" for c in cov]
         lines += [f"- ⚠ {x}" for x in notes]
+    if not model.legacy and ledger is not None:
+        from ir_agent import backtest
+        got = backtest.run(model, ledger, as_of, hay=_hay_of(sections, corpus))
+        lines += ["", "【历史回算（把公式套回过去几年，与实际并排）】", *backtest.lines(got, model)]
     from ir_agent import unit_checks
     if (same := unit_checks.shared_source_hints(model)):
         lines += ["", "【可能算重的因子】"] + [f"- {x}" for x in same]
@@ -782,13 +797,8 @@ def propose_and_review(proposer, judge, *, industry: str, code: str,
     返回的 `Methodology` 另带 `.loop`（完整 `LoopResult`）。"""
     from ir_agent import methodology
     from ir_agent import review_loop as RL
-    from ir_agent.strategy import annual_text
 
-    hay = "\n".join(x for x in [
-        sections if isinstance(sections, str)
-        else (annual_text(sections) if sections is not None else ""),
-        *[getattr(d, "text", "") or "" for d in (getattr(corpus, "docs", None) or [])]]
-        if x)
+    hay = _hay_of(sections, corpus)
 
     def _read(raw: str):
         # 补丁套用会给没有句末标点的行补「。」；格式行读数前去掉行尾的「。」。

@@ -831,10 +831,19 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
             as_of_prev = None
         notes: list[str] = []
         em, em_sid, em_failed = {}, None, False
+        older: dict = {}
         try:
             rows, em_sid = em_mainop.fetch(code, r.store)
             em, em_notes = em_mainop.parse(rows, year)
             notes += em_notes
+            for y in (year - 1, year - 2):           # 同一份响应里的往年，供因子历史回算；取不到营收的年份不要
+                try:
+                    old = r.ledger.get("revenue", f"{y}FY", as_of)
+                    got = em_mainop.parse(rows, y)[0]
+                except Exception:                           # noqa: BLE001
+                    continue
+                if got:
+                    older[y] = (got, old.value, old.as_of)
             if not em:
                 notes.append(f"东财主营构成没有 {year} 年报期数据，全部取自年报")
         except Exception as e:                              # noqa: BLE001
@@ -856,7 +865,7 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
         if not em and not pdf and not vols:
             return "", "", "分部收入（东财主营构成与年报都取不到）"
         facts, more = seg_facts.build(em, pdf, vols, revenue=rev.value, year=year, as_of=rev.as_of,
-                                      as_of_prev=as_of_prev, em_sid=em_sid, pdf_sid=pdf_sid)
+                                      as_of_prev=as_of_prev, em_sid=em_sid, pdf_sid=pdf_sid, older=older)
         notes += more
         if not em_failed and not pdf_failed:                # 只有一边的结果不落盘，否则另一边恢复后也不再取
             cache.parent.mkdir(parents=True, exist_ok=True)
@@ -1569,6 +1578,7 @@ DRIVERS_FAILED_RAW = "drivers_failed_raw.md"
 DRIVERS_DISPUTED_MD = "drivers_disputed.md"   # 有争议时的可读稿（to_markdown 格式，改后存为 drivers.md）
 # 方法论审核（子项目二）：最后一轮逐项结论与指纹；每一轮的完整记录。
 DRIVERS_REVIEW_JSON = "drivers_review.json"
+BACKTEST_JSON = "drivers_backtest.json"       # 历史回算与各因子已检验年数（网站因子页读）
 DRIVERS_ROUNDS_MD = "drivers_rounds.md"
 # 旧版写进 drivers.md 顶部的横幅。人工修改并在闸门签名即为确认（用户 2026-10-19 / 2026-11-20），
 # 不再标「未经审核」；读回旧文件时把它去掉。
@@ -2546,16 +2556,20 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
                                  sections=getattr(r, "sections", None),
                                  corpus=getattr(r, "corpus", None))
     refs: dict = {}
+    tested: list = []
     led, as_of = getattr(r, "ledger", None), getattr(r, "as_of", None)
     if led is not None and as_of is not None:
-        from ir_agent import gaps
+        from ir_agent import backtest, gaps
+        if hasattr(m.model, "hay") and not m.model.legacy:
+            _attach_hay(m, r)
+            tested = backtest.lines(backtest.run(m.model, led, as_of), m.model)
         for f in m.factors():
             have, miss = gaps.ledger_refs(f.source_hint, led, as_of)
             if have or miss:
                 refs[f.label] = (have, miss)
     path.write_text(methodology.to_markdown(m, coverage=cov, hits=hits,
                                                 coverage_notes=cov_notes,
-                                                key_refs=refs, review=review),
+                                                key_refs=refs, review=review, backtest=tested),
                     encoding="utf-8")
     note = ""
     if (open_ := [c.theme for c in cov if c.mark != "✓"]):
@@ -2617,7 +2631,34 @@ def _gate2_method_lines(out: Path, m):
     from ir_agent import unit_checks
     model = getattr(m, "model", None)
     hints = [i.why for i in unit_checks.formula_issues(model)] + unit_checks.shared_source_hints(model)
-    return unverified_lines(m) + [f"- ⚠ 单位提示：{x}" for x in hints] + _method_review_lines(out, m)
+    try:
+        tested = json.loads((out / BACKTEST_JSON).read_text(encoding="utf-8")).get("summary") or ""
+    except (OSError, ValueError, AttributeError):
+        tested = ""
+    return (unverified_lines(m) + [f"- ⚠ 单位提示：{x}" for x in hints]
+            + ([f"- ⚠ 历史回算：{tested}"] if tested else []) + _method_review_lines(out, m))
+
+
+def _attach_hay(meth, r) -> None:
+    """`历史:` 行引的原文要能在资料里找到：把年报叙述与语料全文挂到分解式上，只在内存里。"""
+    from ir_agent.methodology_review import _hay_of
+
+    if hasattr(getattr(meth, "model", None), "hay"):       # 旧写法的分解式是列表，没有历史行
+        meth.model.hay = _hay_of(getattr(r, "sections", None), getattr(r, "corpus", None))
+
+
+def _write_backtest(out: Path, r, as_of: date, meth) -> None:
+    """历史回算落盘。人改过 drivers.md 后重跑也重算，所以单独成文件。"""
+    from ir_agent import backtest
+
+    (out / BACKTEST_JSON).unlink(missing_ok=True)
+    if not hasattr(getattr(meth, "model", None), "hay") or getattr(r, "ledger", None) is None:
+        return
+    _attach_hay(meth, r)
+    got = backtest.run(meth.model, r.ledger, as_of)
+    (out / BACKTEST_JSON).write_text(json.dumps(
+        {**backtest.to_json(got, meth.model), "summary": backtest.summary(got, meth.model)},
+        ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _stop_for_methodology(code: str, r, as_of: date, out: Path, arts: dict,
@@ -2838,8 +2879,11 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
     estimated = assume.estimated_labels(a)
     rebased = a.margin_rebased()
     anchored = getattr(a, "anchor_y1", None) is not None
+    from ir_agent import backtest
+    tested = (backtest.summary(a.residuals, a.model)
+              if getattr(a, "residuals", None) and getattr(a, "model", None) is not None else "")
     if (not unverified and not estimated and not anchor_note and not rebased
-            and not anchored and not anchor_doubt):
+            and not anchored and not anchor_doubt and not tested):
         return "", ""
 
     says: list[str] = []
@@ -2872,6 +2916,8 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
         says.append("部分驱动因子**没有任何数据支撑、取值是估计**（该因子"
                     "在公开渠道本就无口径数据），依据列里的东西只是方向性"
                     "参照，不是这个取值的证据")
+    if tested:
+        says.append("部分驱动因子**未经历史检验**（没有可用的历史数据，公式没能套回过去几年核对）")
     if anchor_doubt:                         # 终审修复：须在组装提示词之前，否则只进附录、正文照常笃定
         says.append("首年锚定毛利率**超出已公布与可比季度的范围**，估值一节须写明首年数字待核对")
     parts: list[str] = []
@@ -2904,6 +2950,8 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
                  "没有任何数据支撑、是估计**（模型在待核实清单的「理由」列"
                  "已逐条写明该因子无公开口径数据）：",
                  "", "、".join(estimated), ""]
+    if tested:
+        body += [f"历史回算：{tested}。回算过的也只说明公式与口径对得上，不说明预测得准。", ""]
     if unverified:
         body += [f"另有 {len(unverified)} 项判断项的依据**未能在来源里逐字"
                  "核验**（已在 assumptions.md 上逐行标注，人工批准时可见）：",
@@ -3638,6 +3686,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         skipped.append(merr)
     if meth is not None:
         arts["驱动因子分解"] = str(out / DRIVERS_MD)
+    _write_backtest(out, r, as_of, meth)
 
     # ── 因子定向采集 ───────────────────────────────────────────
     # 本轮重新采集：上一轮的因子审核记录与争议记录一律先清掉（采集抛异常、没有分解式也清），
@@ -3786,6 +3835,7 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
     meth, derr = _read_drivers(out)
     if derr:
         skipped.append(derr)
+    _attach_hay(meth, r)
     # **判断项要用第二次调用采集的同一份数据**，不在这里重新采集 —— 简报与
     # 辩论② 用的就是那一份。第一版传的是 `factor_data=None`。
     factor_data, fnotes = _read_factors(out, meth)
@@ -4274,6 +4324,9 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
                          anchor=anchor)
     _stop_if_uncomputable(facts)
     skipped += [f"单位提示：{x}" for x in a.unit_hints]
+    if hasattr(a.model, "hay") and not a.model.legacy:
+        _attach_hay(a, r)
+        a.residuals = assume._reconcile_model(a.model, r.ledger, as_of)      # 研报要写明几个因子未经检验
 
     # I3（final-fix-D 终审）：`check()` 通过后 `a.margin_bases` 就定了——
     # 非空、且毛利率公式读 上期/基期(毛利率) 时，第 2 年起的基期已从年报基期换成锚定后的

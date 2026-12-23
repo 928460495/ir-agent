@@ -40,7 +40,9 @@ def _merge(axis: str, em: list[SegRow], pdf: list[SegRow], em_sid: str | None, p
 
 def build(em: dict[str, list[SegRow]], pdf: dict[str, list[SegRow]], vols: list[VolRow], *,
           revenue: Decimal, year: int, as_of: date, as_of_prev: date | None,
-          em_sid: str | None, pdf_sid: str | None) -> tuple[list[Fact], list[str]]:
+          em_sid: str | None, pdf_sid: str | None,
+          older: dict | None = None) -> tuple[list[Fact], list[str]]:
+    """`older`：{往年: (axis → 行, 当年营收, 当年披露日)}，只写与本年同名的分部（改过名的接不上，记说明）。"""
     facts: list[Fact] = []
     notes: list[str] = []
     period, prev_period = f"{year}FY", f"{year - 1}FY"
@@ -94,6 +96,31 @@ def build(em: dict[str, list[SegRow]], pdf: dict[str, list[SegRow]], vols: list[
                     notes.append(f"上年分部营收取不到上年年报的披露日，按本期披露日 {as_of} 记")
                     prev_noted = True
 
+    done = {(f.key, f.period) for f in facts}
+    now = {axis: {f.key.split(".", 2)[2] for f in facts if f.key.startswith(f"seg_rev.{axis}.") and f.period == period}
+           for axis in AXES}
+    for y, (axes, rev_y, when) in sorted((older or {}).items(), reverse=True):
+        for axis in AXES:
+            rows = {norm_name(r.name): r for r in axes.get(axis) or []}
+            if not rows or not now[axis]:
+                continue
+            total = sum((r.rev for r in rows.values()), Decimal(0))
+            if rev_y and total > rev_y * OVER:
+                notes.append(f"{y} 年{AXIS_CN[axis]}维度合计超出当年营业收入，往年数不写入")
+                continue
+            if (gone := sorted(n for n in now[axis] - set(rows) if (f"seg_rev.{axis}.{n}", f"{y}FY") not in done)):
+                notes.append(f"{y} 年{AXIS_CN[axis]}没有与本年同名的「{'、'.join(gone)}」，历史接不上")
+            for name in sorted(now[axis] & set(rows)):
+                r, per = rows[name], f"{y}FY"
+                if (f"seg_rev.{axis}.{name}", per) in done:        # 本年年报给的上年数（可能重述过）优先
+                    continue
+                rev_f = put(f"seg_rev.{axis}.{name}", r.rev, "元", em_sid, per=per, when=when)
+                if r.cost is not None:
+                    cost_f = put(f"seg_cost.{axis}.{name}", r.cost, "元", em_sid, per=per, when=when)
+                    if r.rev:
+                        put(f"seg_gm.{axis}.{name}", 1 - r.cost / r.rev, "ratio", em_sid, per=per, when=when,
+                            method=Method.COMPUTED, derived=(rev_f.ref, cost_f.ref))
+
     for v in vols:
         name = norm_name(v.name)
         if not name:
@@ -103,4 +130,7 @@ def build(em: dict[str, list[SegRow]], pdf: dict[str, list[SegRow]], vols: list[
                 put(f"vol_{k}.{name}", q, v.unit, pdf_sid)
             if (y := getattr(v, f"{k}_yoy")) is not None:
                 put(f"vol_{k}_yoy.{name}", y, "ratio", pdf_sid)
+                if q is not None and q > 0 and y > -1:            # 上年数由本年数与同比倒推，标为计算值
+                    put(f"vol_{k}.{name}", q / (1 + y), v.unit, pdf_sid, per=prev_period, method=Method.COMPUTED,
+                        derived=(f"vol_{k}.{name}@{period}", f"vol_{k}_yoy.{name}@{period}"))
     return facts, notes

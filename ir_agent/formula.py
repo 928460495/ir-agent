@@ -247,6 +247,8 @@ class FormulaModel:
     constants: list[Constant] = field(default_factory=list)
     formulas: dict[str, Formula] = field(default_factory=dict)
     legacy: bool = False
+    history: tuple = ()          # `历史:` 行原文（第二批第 1 项）；怎么读见 `backtest`
+    hay: str = field(default="", repr=False, compare=False)    # 核对历史行原文用的资料；不落盘
 
     def factor(self, short: str):
         return next((f for f in self.factors if f.short == short), None)

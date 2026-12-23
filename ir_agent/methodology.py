@@ -41,6 +41,7 @@ _CONST = keyed("常量")
 # 数值栏写成「0.438（算式：3.01 ÷ 6.87）」也读得出：算式交 numcheck 核，公式只代入结果（2026-12-14）
 _CONST_FORMULA = re.compile(r"\s*[（(]\s*算式\s*[:：].*$")
 _FORMULA = keyed("公式")
+_HISTORY = keyed("历史")            # 因子与常量的历史取法，选填（见 `backtest`）
 _APPROACH = keyed("路径")
 
 _TARGETS = {"营收": "revenue", "毛利率": "gross_margin"}
@@ -182,7 +183,8 @@ def _parse_formulas(text: str) -> Methodology:
         except FormulaInvalid as e:
             raise MethodologyFailed(str(e)) from e
     model = FormulaModel(mode=mode, factors=factors, constants=consts,
-                         formulas=formulas)
+                         formulas=formulas,
+                         history=tuple(h.group(1).strip() for h in _HISTORY.finditer(text)))
     try:
         model.validate()
     except FormulaInvalid as e:
@@ -424,6 +426,8 @@ PROMPT = """你正在为一份 A 股公司研究报告做**方法论预研**。
 常量: <名字> | <数值> | <出处>
 公式: 营收 = <右边>
 公式: 毛利率 = <右边>
+历史: <因子短名或常量名> | <同比|占比变动|占比|上年占比|原值|无历史> | <账本 key> | <说明>
+历史: <因子短名> | <年份> | <数值> | 「<原文>」
 ```
 
 尖括号连同里面的字一起换成你的内容。示例只示意格式与写法，三个分属不同行业，不要照抄：
@@ -445,6 +449,14 @@ PROMPT = """你正在为一份 A 股公司研究报告做**方法论预研**。
   `上期(毛利率) + X / 100` 表示 X 是逐年再变的 pp。选一种，在陷阱里写清楚。
 - **分母在公司内部的占比**（如高端产品收入占比）变动，不等于营收的变动 —— 它对营收的影响经由均价
   体现；市占率（分母在公司之外）可以乘：营收 = 行业规模 × 市占率。
+
+**历史怎么写**（代码拿它把公式套回过去几年，与实际并排给审核者看）
+- 每个因子、每个常量写一行取法。`同比`：序列是金额或数量，代码算增速；`占比变动`：序列是分部金额，代码算占营收比重的
+  变动；`占比`：占营收的比重（多用于常量）；`上年占比`：因子本身定义为上一年比重时用；`原值`：序列本身就是这个因子（如 `industry.revenue_yoy` 已是增速，不要写同比）；
+  账本里没有的写 `无历史 | — | <为什么>`，不要找一个不相干的序列充数。
+- 账本 key 照抄上面列出的，不写期间；「其余业务」写成相减，如 `revenue - seg_rev.product.<主业>`，减号两边留空格。常量写了取法，回算某一年时用上一年的值；算出的最新值必须与你写的常量一致。
+- 账本没有、公司逐年公布的数（销量、价格、出货量增速），一年一行写数值与原文；原文逐字照抄，找不到就不用。
+- 两三年对得上只说明公式和口径没写错，不要当作预测依据。
 
 **数字的写法**
 - 一律写阿拉伯数字，数值照抄原文，不四舍五入、不估算。
@@ -686,6 +698,7 @@ def _to_dsl(m: Methodology) -> str:
         lines += [f"常量: {c.name} | {c.value} | {c.source}" for c in mm.constants]
         lines += [f"公式: {mm.describe(t)}" for t in ("revenue", "gross_margin")
                   if t in mm.formulas]
+        lines += [f"历史: {x}" for x in mm.history]
     for d in (m.decompositions if (m.model is None or m.model.legacy) else []):
         parts = [_TARGET_CN.get(d.target, d.target), _OP_CN.get(d.op, d.op.value)]
         # 四段写全。**少写检索词这一段，人工编辑 drivers.md 后重跑就会把它
@@ -825,7 +838,7 @@ def term_hits(decomps: list, *, sections=None, corpus=None
 
 
 def to_markdown(m: Methodology, coverage=(), hits=None,
-                coverage_notes=(), key_refs=None, review=None) -> str:
+                coverage_notes=(), key_refs=None, review=None, backtest=()) -> str:
     """分解式落盘为 drivers.md。
 
     `coverage` / `hits` 是**标注**，不参与 `from_markdown` 的往返解析 ——
@@ -873,6 +886,8 @@ def to_markdown(m: Methodology, coverage=(), hits=None,
         lines += ["", "声明了的因子直接取账本数据、不再联网采集。**口径是否与"
                       "因子名一致（例如因子写的是某机构口径、账本是同业聚合口径）"
                       "由人判断。**", ""]
+    if backtest:                      # 历史回算（标注，不参与读回）
+        lines += ["## 历史回算（标注，未阻断）", "", *backtest, ""]
     if review is not None:
         # 方法论审核（子项目二）：第几轮通过、提醒与待采集逐条。**不参与
         # from_markdown 的往返解析** —— 与上面两段标注同一处理。
@@ -902,7 +917,7 @@ def to_markdown(m: Methodology, coverage=(), hits=None,
               "重跑第一阶段时会先读这里的代码块，而不是重新联网预研——"
               "**编辑下面这段文字再重跑即可覆盖**，语法与预研阶段完全一致："
               "`模式:`、`因子: 短名 | 完整名 | 单位 | 数据线索 | 检索词`、"
-              "`常量: 名字 | 数值 | 出处`、`公式: 营收 = …`、"
+              "`常量: 名字 | 数值 | 出处`、`公式: 营收 = …`、`历史: 名字 | 取法 | 账本 key | 说明`（选填）、"
               "`陷阱: 一句话`（旧的 `分解: 目标 | 运算 | …` 写法也认）。删掉这段代码块或改坏语法，重跑时会**明确"
               "报错**而不是被静默忽略——不然你会以为自己的修改生效了，"
               "实际却被悄悄丢弃、重新联网跑出一份新的分解式。", "",
