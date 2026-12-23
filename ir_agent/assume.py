@@ -2314,6 +2314,7 @@ PROMPT = """把前面的分析结论，落到 DCF 模型的判断项上。
 **硬性要求**
 - 三档必须**严格拉开**（悲观 < 中性 < 乐观）。模板默认三档同值，
   那等于没有情景 —— 拉不开的情景分析只是把同一个数抄三遍。
+- {case_def}
 - 每一行的第 6 段要写两样东西: **理由**（为什么是这个数）+ **依据**
   （`[[账本占位符]]` 或「简报原文」，能逐字就逐字）。理由会原样出现在待核实
   清单上，是人判断这个数合不合理的唯一线索 —— 只给依据不给理由，
@@ -2557,7 +2558,8 @@ def build_prompt(judg: dict, labels: list[str], context: str,
     from ir_agent import review_prompts as RP
     # 第 1 轮只需要前半段（输出全部行）；第 2、3 轮的补丁说明由审核循环自己附上。
     review_note = RP.REVIEW_NOTE.split("**只改被点名的句子**")[0].rstrip()
-    return PROMPT.format(head=head, years=len(labels), labels="、".join(labels),
+    from ir_agent.spread import CASE_DEF
+    return PROMPT.format(head=head, case_def=CASE_DEF, years=len(labels), labels="、".join(labels),
                          history=history_text(judg) or "  （无）",
                          context=context, brief=brief or "（无）",
                          review_note=(review_note + "\n" + RP.DISPUTE_NOTE.rstrip()) if notes else "",

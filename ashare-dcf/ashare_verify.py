@@ -3,6 +3,7 @@
 from __future__ import annotations
 import warnings, logging, math, os, re
 warnings.filterwarnings("ignore"); logging.disable(logging.WARNING)
+from decimal import Decimal
 import numpy as np
 from openpyxl import load_workbook
 
@@ -57,7 +58,8 @@ def _eval_arith(wb, sheet, expr, _depth):
     """
     def repl(m):
         v = _cell_value(wb, sheet, f"{m.group(1)}{m.group(2)}", _depth + 1)
-        return f"({float(v)})"
+        # 十进制写法：小于万分之一的数按默认会写成 -6e-05，下面的白名单不认字母，整条算式就被放弃
+        return f"({Decimal(repr(float(v))):f})"
     try:
         text = _ARITH_CELL_RE.sub(repl, expr)
     except _CircularRefError:
@@ -148,8 +150,11 @@ def _check_fin_bridge(wb):
     return []
 
 
-def read_inputs(path):
-    wb = load_workbook(path, data_only=False)
+def read_inputs(path, wb=None, k=None):
+    """`wb`、`k`：悲观乐观合成的复核用（spread_sheet.check）—— 传改过的内存副本与指定的收窄比例。"""
+    import spread_sheet
+    wb = wb if wb is not None else load_workbook(path, data_only=False)
+    _sp = spread_sheet.resolve(wb, k)
     a = wb["1_假设"]; am = _rowmap(a)
     def g(p, _depth=0):
         """读假设值；引用（含跨表）逐层解析，避免读回公式字符串。"""
@@ -267,7 +272,14 @@ def read_inputs(path):
         nj=ny
     judged=dict(growth=path3("营收增速",nj), gm=path3("毛利率",nj),
                 sell=path3("销售费用率",nj), admin=path3("管理费用率",nj), rd=path3("研发费用率",nj),
-                capex=path3("资本开支 / 营收",ny))       # 资本开支是静态值（按各档增速反推），全期照读
+                capex=None)
+    if _sp is None or scen==2:                           # 资本开支是静态值（按各档增速反推），全期照读
+        judged["capex"]=path3("资本开支 / 营收",ny)
+    else:                                                # 悲观、乐观收窄后是公式：按收窄后的增速独立反推
+        _g=judged["growth"]; _t=dcf["永续增长率 g"]
+        _g=_g+[_g[-1]+(_t-_g[-1])*(t-nj)/(ny-nj) for t in range(nj+1,ny+1)]
+        judged["capex"]=spread_sheet.capex_path(
+            _sp,_g,[a.cell(_find(am,f"{h} 资本开支 / 营收"),1+scen).value for h in hdr[nh:]])
     st=(dict(gm=steady("稳态毛利率"), sell=steady("稳态 销售费用率"), admin=steady("稳态 管理费用率"),
              rd=steady("稳态 研发费用率")) if nj<ny else {})
     inp=dict(hdr=hdr, nh=nh, ny=ny, nj=nj, o=o, gen=gen, dcf=dcf, it=it, dg=dg, dm=dm_, fin=fin,
@@ -411,18 +423,25 @@ def verify_all_scenarios(path, quiet=False, values=None):
     allf=[]
     wb0=_lw(path); a0=wb0["1_假设"]; am=_rowmap(a0); sr=_find(am,"选择情景")
     cur=int(a0.cell(sr,2).value or 2)
-    for sc,nm in [(1,"Bull"),(2,"Base"),(3,"Bear")]:
-        if sc==cur:
+    import spread_sheet
+    sp=spread_sheet.read(wb0)
+    # 有「1c_悲观乐观合成」时再验压力情形（口径开关 = 0：全部同时最差或最好）
+    todo=[(1,"Bull",1),(2,"Base",1),(3,"Bear",1)]+([(1,"StressBull",0),(3,"StressBear",0)] if sp else [])
+    for sc,nm,sw in todo:
+        same=sc==cur and sw==1
+        if same:
             f=path
         else:
             # 每次一个独立临时目录：固定文件名在两次估值同时跑时会互删
             f=os.path.join(tempfile.mkdtemp(prefix=f"_sc{sc}_"), os.path.basename(path))
         try:
-            if sc!=cur:
-                shutil.copy(path,f); w=_lw(f); w["1_假设"].cell(sr,2,sc); w.save(f)
+            if not same:
+                shutil.copy(path,f); w=_lw(f); w["1_假设"].cell(sr,2,sc)
+                if sp: w[spread_sheet.SHEET].cell(*sp["sw_cell"]).value=sw
+                w.save(f)
             fails,dv=verify(f, quiet=True)
         finally:                                  # 出错也清理临时目录（推迟次要 #14）
-            if sc!=cur:
+            if not same:
                 shutil.rmtree(os.path.dirname(f), ignore_errors=True)
         if values is not None and dv and dv.get("ps") is not None:
             values[nm]=dv["ps"]
@@ -528,6 +547,11 @@ def verify(path, quiet=False):
                 found=True
                 if abs(x)>1e-8: fails.append((pfx,f"{cc}{rr}",round(x,10),0.0))
             if not found: fails.append((pfx,"全列为空",None,0.0))
+    # 悲观、乐观的合成：独立重算收窄比例；中性档时再逐项重算单项影响
+    import spread_sheet
+    fails += spread_sheet.check(path, load_workbook, read_inputs, recompute, lambda c: G(spread_sheet.SHEET.upper(), c),
+                                ("1_假设", _find(_rowmap(wb["1_假设"]), "选择情景")),
+                                deep=int(wb["1_假设"].cell(_find(_rowmap(wb["1_假设"]), "选择情景"), 2).value or 2) == 2)
     # 敏感性中心格自检：Δ=0 / 生效WACC / 生效g 必须复现基准每股价值
     base_ps=G("5_DCF",f"B{_find(dm,'每股内在价值')}")
     _ws5=wb["5_DCF"]

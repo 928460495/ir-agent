@@ -576,8 +576,21 @@ def build(cal: dict, path: str) -> dict:
     # 没有分解式是降级路径（预研失败），此时 1_假设 保持原样，工作簿形状
     # 与从前完全一致 —— 见 _build_driver_sheet 的文档字符串。
     DRV = JU.get("drivers")
-    if DRV:
-        _build_driver_sheet(wb, DRV, YE, ws, G_ROW, M_ROW)
+    SP = JU.get("spread")                  # 悲观、乐观的合成（ir-agent 第二批第 3 项）；没有时三档照旧
+    frows = _build_driver_sheet(wb, DRV, YE, ws, G_ROW, M_ROW, live_levels=bool(SP)) if DRV else []
+    if SP:
+        import spread_sheet
+        cells = {"f:growth": (ws.title, [G_ROW+i for i in range(NJ)]), "f:gm": (ws.title, [M_ROW+i for i in range(NJ)])}
+        for f in (DRV or {}).get("factors") or []:
+            cells[f"f:{f['short']}"] = ("1b_驱动分解", [x[f["short"]] for x in frows])
+        for lbl, _k in OPEX_ITEMS:
+            cells[f"o:{lbl}"] = (ws.title, [OPEX_ROW[lbl]+i for i in range(NJ)])
+            cells[f"s:稳态{lbl}"] = (ws.title, [STR[f"稳态 {lbl}"]])
+        cells["s:稳态毛利率"] = (ws.title, [STR["稳态毛利率"]])
+        cells["s:终值ROIC溢价"] = (ws.title, [STR["终值 ROIC 收敛溢价（三档）"]])
+        # 资本开支随各档增速反推：增速收窄后要跟着变；首年锚定时三档相同，不改
+        spread_sheet.attach(wb, SP, {x["key"]: cells[x["key"]] for x in SP["items"]}, ws.title,
+                            capex=[(CX_ROW+i, G_ROW+i) for i in range(1 if _it_fy else 0, NY)])
 
     return _sheets(wb, cal, path)
 
@@ -588,7 +601,7 @@ _SCEN_COLS = ("B", "C", "D")          # Bull / Base / Bear —— 与 1_假设 �
 _PCT_UNITS = ("变化率", "%", "百分比")
 
 
-def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
+def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row, live_levels=False):
     """建「1b_驱动分解」，并把 1_假设 的增速/毛利率改为跨表引用。
 
     **公式化（ir-agent 2026-10-14，drivers schema 2）。** ir-agent 交来模式、因子、
@@ -685,6 +698,11 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
                     out.append(f"$B${rows['rev0']}")
                 elif val == "毛利率":
                     bls = drv.get("base_levels")
+                    if live_levels and bls and yi >= 1 and case != "base":
+                        # 乐观、悲观被收窄后，第 1 年合成值跟着变：平移量用本列现算（与 margin_bases 同一式子），
+                        # 中性列仍用交来的数，中性值不变
+                        out.append(f"($B${rows['gm0']}+{drv['anchor_y1'][case]}-{col}{rows['gm'][0]})")
+                        continue
                     out.append(f"{bls[case][max(yi, 0)]}" if bls and yi >= 0
                                else f"$B${rows['gm0']}")
                 else:
@@ -745,6 +763,7 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row):
             for ci, col in enumerate(_SCEN_COLS):
                 assum_ws.cell(start + yi, 2 + ci,
                               f"='1b_驱动分解'!{col}{r_}").font = F_FX
+    return rows["f"]
 
 
 def _sheets(wb, cal, path):

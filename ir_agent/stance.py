@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 
 from ir_agent import review_prompts as RP
 from ir_agent.basis import Basis
+from ir_agent.spread import CASE_DEF
 
 SIDES = ("多方", "空方")
 _SEP = "｜"
@@ -576,6 +577,8 @@ _JUDGE_B = """你的角色是**裁决者**。多空两侧各自挑出了材料�
 
 **硬性约束：平衡值必须落在空方值与多方值之间**（端点可取）。你不能自己造一个
 区间外的数 —— 平衡点要对两侧可问责。
+
+空方值、多方值就是这个因子的悲观、乐观取值。""" + CASE_DEF + """
 
 **每个因子按它自己标明的单位填**（见上面的因子清单，取值会直接代入分解式）：
 pp 填百分点数字本身，+1.4 个百分点写 1.4 或 1.4pp，不写 0.014，也不写 1.4%；

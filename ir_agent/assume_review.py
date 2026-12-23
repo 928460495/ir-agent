@@ -27,6 +27,7 @@ from ir_agent import final_review as FR
 from ir_agent import methodology_review as MR
 from ir_agent import review_prompts as RP
 from ir_agent import sentences as S
+from ir_agent.spread import CASE_DEF
 from ir_agent.methodology_review import (LEVELS, ReviewIncomplete, ReviewResult,
                                          Verdict)
 
@@ -159,7 +160,7 @@ RULES = """你是研究总监，正在审核一份 **DCF 判断项**（营收与
 - 取值：代码读到的值是不是填写者的本意、单位是否与因子声明一致 —— pp 是百分点
   数字本身（5.47 个百分点写 5.47），变化率是百分比；对照理由栏看（理由写
   「5.47 个百分点」、表里却是 0.0547，就是缩小了 100 倍）。三档方向与间距（侵蚀类
-  因子悲观应更负）；逐年路径是否讲得通；公式用 `基期(·)` 时填的应是相对基期的
+  因子悲观应更负）；间距是否与下面的定义一致（""" + CASE_DEF + """）；逐年路径是否讲得通；公式用 `基期(·)` 时填的应是相对基期的
   累计值，用 `上期(·)` 时是逐年变化。
 - 平衡点：辩论② 的平衡点是**固定输入**（已在门② 给人审过），填写者改不了。判的
   是填写者的中性档与平衡点的关系、偏离的理由是否成立。平衡点本身的单位可疑时

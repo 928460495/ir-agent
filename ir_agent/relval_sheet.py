@@ -269,10 +269,15 @@ def _football(res: RelvalResult, dcf_res, w: _W) -> None:
     bars: list[tuple[str, float, float]] = []
     missing: list[str] = []
     sc = getattr(dcf_res, "scenario_ps", None) or {}
-    if sc:
+    st = getattr(dcf_res, "stress_ps", None) or {}
+    if {"bear", "bull"} <= set(sc):
         bars.append(("DCF 三档（悲观–乐观）", float(min(sc.values())), float(max(sc.values()))))
+    elif st:
+        missing.append("DCF 悲观、乐观没有算出，只有压力情形")
     else:
         missing.append("DCF 三档未生成（验算未全部通过或未运行）")
+    if st:
+        bars.append(("DCF 压力情形（全部同时最差–最好）", float(min(st.values())), float(max(st.values()))))
     mc = getattr(dcf_res, "mc", None) or {}
     if mc.get("p5") is not None and mc.get("p95") is not None:
         bars.append(("蒙特卡洛 P5–P95", float(mc["p5"]), float(mc["p95"])))
