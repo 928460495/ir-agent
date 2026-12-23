@@ -359,3 +359,16 @@ def test_ROE批注不再声称与年报列口径可比(tmp_path):
             f"{label} 批注不应再声称'与年报列口径可比'：{text}")
         assert "未校正利润" in text or "季节性分布" in text, (
             f"{label} 批注应如实提示未校正利润/EBIT 的季节性分布：{text}")
+
+
+def test_历史ROIC用公司实际税率_不用终值税率(tmp_path):
+    """终值税率默认 25% 只管永续期；拿它算历史 ROIC 会把 15% 税率的公司整体压低（2026-12-24）。"""
+    cal = pickle.load(open(FIX, "rb"))
+    out = str(tmp_path / "t_tax.xlsx")
+    B.build(cal, out)
+    wb = load_workbook(out)
+    d = {str(wb["5_DCF"].cell(r, 1).value): r for r in range(1, 40)}
+    tx = next(v for k, v in d.items() if k.startswith("实际所得税率"))
+    ws = wb["7_财务比率与杜邦"]
+    for label in ("ROIC（报表口径）", "FCFF / 税后EBIT"):
+        assert f"$B${tx})" in ws.cell(_row_of(ws, label), 4).value

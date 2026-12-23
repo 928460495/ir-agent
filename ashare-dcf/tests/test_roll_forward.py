@@ -92,3 +92,17 @@ def test_核对用的理论倍数用终值折现率(tmp_path):
     r = next(v for k, v in at.items() if k.startswith("模型理论倍数"))
     wt = next(v for k, v in at.items() if k.startswith("终值 WACC"))
     assert f"B{wt}-" in w.cell(r, 2).value
+
+
+def test_期间增发收款从流出里减去_少数股东投入子公司的不算():
+    """股数取最新，已含新股；收到的钱也要进净负债。"""
+    cf = _cf(**{C.DIV_INT: 31.0, C.INVEST_IN: 50.0, C.INVEST_IN_MI: 8.0})
+    got, note = C.paid_since(cf, _cf(利息费用=10.0), "20250930")
+    assert got == pytest.approx(21.0 - 42.0) and "增发" in note
+
+
+def test_手改终值税率低于法定时提示(tmp_path):
+    _, inp = _dv(tmp_path, "w.xlsx", t_term=0.15)
+    assert any("终值所得税率" in x for x in V.assumption_warnings(inp))
+    _, inp = _dv(tmp_path, "w2.xlsx", t_term=0.25)
+    assert not any("终值所得税率" in x for x in V.assumption_warnings(inp))

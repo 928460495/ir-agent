@@ -394,7 +394,7 @@ def recompute(inp):
            -src["货币资金"]*G["现金收益率"])*(1-t)*rl
     paid=D["期间已付分红与回购"]
     nd=nd0 if paid is None else nd0-real+carry+paid
-    fin_pv=F["net"]/(1+w)**F["disc"]      # 净负债按基期计量 → 募资现金对 EV 不可见，必须单列
+    fin_pv=F["net"]/(1+w)**F["disc"]      # 净负债不含未来募资 → 募资现金对 EV 不可见，必须单列
     gx=ev-nd+D["非经营资产（加回）"]+fin_pv
     mi_ded=src["少数股东权益"] if D["少数股东扣除方式"]==1 else gx*D["少数股东利润占比"]
     eqv=gx-mi_ded; ps=eqv/(src["总股本（亿股）"]+F["ns"])
@@ -578,6 +578,9 @@ def assumption_warnings(inp):
                  f"若该公司的摊销主体是【并购形成】的商誉/客户关系/技术，那类资产会自然跑完、"
                  f"并不由有机资本开支重置 —— 此时该比重应手工调低，否则固定资产被压平、"
                  f"投入资本偏低、终值 ROIC 被高估")
+    t=inp["dcf"].get("终值所得税率 t_term")
+    if t is not None and t < 0.25:
+        w.append(f"终值所得税率 {t:.1%} 低于法定 25%：等于假设税收优惠永远续得下来，须有资格依据并签字")
     return w
 
 

@@ -122,6 +122,8 @@ _COMMON_CASHFLOW = {
     # 分配股利、利润或偿付利息支付的现金 —— 中国准则把它放在**筹资活动**，
     # 因此 A 股的经营活动现金流是未扣利息的。派息率与 kd 的交叉验证都用它。
     "ASSIGN_DIVIDEND_PORFIT": "dividend_interest_paid",
+    "ACCEPT_INVEST_CASH": "equity_raised",                 # 含子公司少数股东投入的部分，下一行单列
+    "SUBSIDIARY_ACCEPT_INVEST": "equity_raised_minority",
     # 折旧摊销四件套 —— FCF 直接法必需，此前全部缺失
     "FA_IR_DEPR": "depreciation_fixed_asset",
     "IA_AMORTIZE": "amortization_intangible",

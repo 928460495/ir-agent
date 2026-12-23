@@ -1144,7 +1144,6 @@ def anchor_from_cal(cal: dict) -> dict | None:
            "gm_ytd": it.get("gm_ytd"), "cur_src": list(it.get("cur_src") or [])}
     for key in ("q_prev_rev", "q_prev_cogs", "q_cur_rev", "q_cur_cogs"):
         out[key] = list(it.get(key) or [])
-    out["normal_tax"] = (cal.get("gen") or {}).get("tax")      # 终值税率的检查用（opex_judg.terminal_tax）
     return out
 
 
@@ -1924,7 +1923,6 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     """
     facts = Facts(problems=list(a.read_notes))
     a.anchor_y1 = anchor_y1_of(anchor)
-    a.normal_tax = (anchor or {}).get("normal_tax")
     model = as_model(decomps)
     if model is not None:
         a.model = model
@@ -1981,6 +1979,13 @@ def _basis_problems(a: AssumptionSet, *, ledger: FactLedger, body: str,
             r.basis_unverified = "；".join(probs)
             out.append(f"{_row_label(r, a._m() or a.decomps)} 第{r.year}年的依据核验"
                        f"不过：{r.basis_unverified}")
+    from ir_agent.opex_judg import TERM_TAX, row_label
+    for r in getattr(a, "steady_rows", ()):              # 税率行把「有依据」当放行条件，出处必须存在
+        if row_label(r) == TERM_TAX and r.bases:
+            r.basis_unverified = "；".join(p for b in r.bases
+                                           for p in validate([b], ledger=ledger, body=body, as_of=as_of))
+            if r.basis_unverified:
+                out.append(f"{TERM_TAX}的依据核验不过：{r.basis_unverified}")
     return out
 
 

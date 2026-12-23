@@ -654,6 +654,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         a.factor_data = dict(factor_data or {})
         a.base_margin = base_margin
         a.method_review = list(method_review or [])
+        a.normal_tax = (judg or {}).get("tax")
         facts = assume.check(a, len(labels), ledger=ledger, body=body, as_of=as_of,
                              decomps=decomps, base_margin=base_margin, anchor=anchor,
                              balances=balances)

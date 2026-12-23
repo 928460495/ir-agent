@@ -269,12 +269,17 @@ def opening_balances(bal, p, fin_notes: dict | None = None) -> dict:
                   (o["st"]+o["ap"]+o["ocl"]+o["cur"]+o["lt"]+o["oncl"]+o["mi"]+o["eq"])
     return o
 
-DIV_INT = "分配股利、利润或偿付利息支付的现金"
-_DIV_INT_NAMES = (DIV_INT, "分配股利、利润或偿付利息所支付的现金")      # 后者是新浪的写法
+DIV_INT = "分配股利、利润或偿付利息所支付的现金"
+_DIV_INT_NAMES = (DIV_INT, "分配股利、利润或偿付利息支付的现金")
+
+
+INVEST_IN, INVEST_IN_MI = "吸收投资收到的现金", "子公司吸收少数股东投资收到的现金"
 
 
 def paid_since(cf, inc, interim: str | None) -> tuple[float, str]:
-    """年末到最近一期季报实际付出的分红（亿元，正数 = 流出）与说明。净负债从年末推算到评估日用。
+    """年末到最近一期季报实际付出的分红，减上市公司增发收款（亿元，正数 = 流出）与说明。净负债从年末推算到评估日用。
+
+    股数取最新、已含新股，所以增发收到的钱也要算进来；少数股东投给子公司的钱不属于本公司股东，不算。
 
     现金流量表把分红和利息列在同一行，减去同期利息费用。回购没有单列科目，季报之后的分红也还看不到，都不计。"""
     if not interim:
@@ -286,7 +291,11 @@ def paid_since(cf, inc, interim: str | None) -> tuple[float, str]:
     ie = _v(inc, "利息费用", interim)
     note = f"截至 {day} 现金流量表「分配股利、利润或偿付利息」{abs(both):.2f} 亿"
     note += f"，减同期利息费用 {ie:.2f} 亿" if ie is not None else "；利息费用没有取到，未扣（分红可能偏高）"
-    return round(max(abs(both) - max(ie or 0.0, 0.0), 0.0), 4), note + "。回购没有单列科目，未计；季报之后的分红未计"
+    out = max(abs(both) - max(ie or 0.0, 0.0), 0.0)
+    raised = max((_v(cf, INVEST_IN, interim) or 0.0) - (_v(cf, INVEST_IN_MI, interim) or 0.0), 0.0)
+    if raised > 0:
+        note += f"；另减增发收款 {raised:.2f} 亿（吸收投资，已扣少数股东投入子公司的部分）"
+    return round(out - raised, 4), note + "。回购没有单列科目，未计；季报之后的分红未计"
 
 
 def implied_da(inc, bal, cf, periods) -> list[float]:

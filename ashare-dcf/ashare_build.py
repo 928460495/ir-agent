@@ -503,7 +503,7 @@ def build(cal: dict, path: str) -> dict:
         ("募资净额（亿元）",None,NUM,"=B{gross}*(1-B{fee})",None),
         ("到账年份序号（1=首个预测年）",FIN["year"],"0",None,f"取 1..{NY}；超出范围则本模块在预测期内不发生"),
         ("投向 — 资本开支（亿元）",FIN["use_capex"],NUM,None,"⚠ 只有这一项会改变经营现金流：它进资本开支、压 FCFF。若不同步上调增速/毛利率，模型会告诉你「无回报的资本开支毁灭价值」——这是对的"),
-        ("投向 — 偿还债务（亿元）",FIN["use_debt"],NUM,None,"先还短期借款、不足部分还长期借款（各自以期初余额封顶）。对估值无影响（净负债按基期计量、利息不进 FCFF），只影响报表与净利润"),
+        ("投向 — 偿还债务（亿元）",FIN["use_debt"],NUM,None,"先还短期借款、不足部分还长期借款（各自以期初余额封顶）。对估值无影响（净负债不含未来募资、利息不进 FCFF），只影响报表与净利润"),
         ("投向 — 补充流动资金（亿元）",None,NUM,"=B{net}-B{ucx}-B{udb}",None),
         ("募投资本开支建设期（年）",FIN["build_years"],"0",None,"自到账年份起平均投入；不得为 0"),
         ("年度回购金额 / 营收",FIN.get("buyback_rate",0.0),PCT,None,
@@ -1169,7 +1169,7 @@ def _dcf_sheet(wb, cal, path):
     _engine(wb, cal, dict(WC=WCr,GT=GTr,MY=MYr,TT=TTr,RL=RLr,ND=NBr,NO=NOr,MM=MMr,MS=MSr,SH=SHr,
                           BE=BEr,BT=BTr,ER=ERPr,WD=WDr,
                           FN=FNr,PS=PSr,PR=PRr,EV0=EV0,SHROW=SHROW,GSTART=r))
-    _ratios(wb, cal, dict(WC=WCr,TT=TTr))
+    _ratios(wb, cal, dict(WC=WCr,TX=TXr))      # 比率页各年用公司实际税率，终值税率只管永续期
     wb.save(path)
     return dict(path=path, dcf_rows=dict(FF=FFr,PS=PSr,UP=UPr,TF=TFr,RO=ROr,RR=RRr,IC=ICr,
                 TE=TEr,TN=TNr,S1=S1,S2=S2,EV0=EV0,EV=EVr,ND=NDr,NO=NOr,GX=GXr,MI=MIr,EQ=EQr,
@@ -1515,8 +1515,8 @@ def _ratios(wb, cal, D_):
            lambda c,p,i,m=None: IE(f"({P}!{c}{RNI}{'*'+m if m else ''})/{avg(B_,16,c,p)}"),ann="num",
            ann_caveat=_ANN_CAVEAT_PROFIT)
     _SWr=f"{A}!$B${R['DR']['研发资本化开关（1=开 0=关）']}"; _RRD=RF["RRD"]
-    _np=lambda c,m: f"({P}!{c}{REBIT}*(1-{DS}!$B${D_['TT']}){'*'+m if m else ''})"
-    _npa=lambda c,m: (f"(({P}!{c}{REBIT}*(1-{DS}!$B${D_['TT']})+{P}!{c}{_RRD}-{B_}!{c}32)"
+    _np=lambda c,m: f"({P}!{c}{REBIT}*(1-{DS}!$B${D_['TX']}){'*'+m if m else ''})"
+    _npa=lambda c,m: (f"(({P}!{c}{REBIT}*(1-{DS}!$B${D_['TX']})+{P}!{c}{_RRD}-{B_}!{c}32)"
                       f"{'*'+m if m else ''})")
     ROWS["roic_rep"]=r
     r=line(r,"ROIC（报表口径）",
@@ -1592,7 +1592,7 @@ def _ratios(wb, cal, D_):
     r=line(r,"经营现金流 / 净利润", lambda c,p,i,m=None: IE(f"{K}!{c}13/{P}!{c}{RNI}"),MX,False,"持续 <1 说明利润未转化为现金")
     r=line(r,"自由现金流 / 营收", lambda c,p,i,m=None: IE(f"{K}!{c}24/{P}!{c}{RV}"))
     r=line(r,"资本开支 / 折旧", lambda c,p,i,m=None: IE(f"-{K}!{c}14/{K}!{c}7"),MX,False,">1 为扩张，≈1 为维持")
-    r=line(r,"FCFF / 税后EBIT", lambda c,p,i,m=None: IE(f"{K}!{c}25/({P}!{c}{REBIT}*(1-{DS}!$B${D_['TT']}))"),MX)
+    r=line(r,"FCFF / 税后EBIT", lambda c,p,i,m=None: IE(f"{K}!{c}25/({P}!{c}{REBIT}*(1-{DS}!$B${D_['TX']}))"),MX)
     r+=1
     r=hdr(r,"五、成长性")
     # C3（final-review-plan2a 终审）：这三行是「流量÷流量」没错，但分子分母

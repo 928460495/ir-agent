@@ -45,8 +45,8 @@ def terminal_tax(a, normal: float | None) -> tuple[float, str]:
         return STATUTORY_TAX, f"{TERM_TAX}三档要填同一个数（资格有没有是一件事，不分情景）"
     if t < PREFERRED_TAX or t > 0.45:
         return STATUTORY_TAX, f"{TERM_TAX} {t:.1%} 不在 15%–45% 之间"
-    if t < STATUTORY_TAX and not r.bases:
-        return STATUTORY_TAX, f"{TERM_TAX} {t:.1%} 低于法定 25%，没有写优惠资格的依据"
+    if t < STATUTORY_TAX and (not r.bases or r.basis_unverified):
+        return STATUTORY_TAX, f"{TERM_TAX} {t:.1%} 低于法定 25%，没有写优惠资格的依据，或依据的出处查不到"
     if t < STATUTORY_TAX and normal is not None and normal >= NORMAL_AT_STATUTORY:
         return STATUTORY_TAX, f"公司平时的实际税率是 {normal:.1%}，{TERM_TAX}不得低于 25%"
     return t, ""
@@ -314,6 +314,18 @@ def margin_lines(a, gm_by_case: dict, judg: dict | None = None) -> list[str]:
     return out
 
 
+def describe_lines_tax(a) -> list[str]:
+    """清单里的终值税率：没写也要让签字的人看到用的是多少。仅 A 股。"""
+    if a.market != "cn":
+        return []
+    r = next((x for x in a.steady_rows if row_label(x) == TERM_TAX), None)
+    if r is None:
+        return ["## 终值所得税率", "", "按法定 25%（默认；要用优惠税率须写明资格依据）。", ""]
+    refs = "；".join(b.describe() for b in r.bases) or "⚠ 没有可核验的依据"
+    return ["## 终值所得税率", "", f"{r.base:.2%}，只在终值处生效。理由：{r.note or '—'}；依据：{refs}"
+            + (f" ⚠ {r.basis_unverified}" if r.basis_unverified else ""), ""]
+
+
 def describe_lines(a) -> list[str]:
     """核实清单（assumptions.md）里的费用率与稳态值 —— 人签门③ 时必须看得到（终审 C1，2026-11-17）。"""
     if not a.opex_rows and not a.steady_rows:
@@ -336,9 +348,10 @@ def describe_lines(a) -> list[str]:
     if a.steady_rows:
         lines += ["## 稳态值（第 6–10 年过渡期线性收敛的目标；终值 ROIC = 终值 WACC + 溢价）", "",
                   "| 稳态项 | 悲观 | 中性 | 乐观 | 理由 | 依据 |", "| --- | --- | --- | --- | --- | --- |"]
-        for r in a.steady_rows:
+        for r in (x for x in a.steady_rows if row_label(x) != TERM_TAX):
             lines.append(f"| {row_label(r)} | {r.bear:.2%} | {r.base:.2%} | {r.bull:.2%} | {r.note or '—'} | {ref(r)} |")
         lines.append("")
+    lines += describe_lines_tax(a)
     gm_case: dict = {}
     try:
         if a._m() is not None and a.base_margin is not None:

@@ -4054,6 +4054,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     try:
         cal = dcf.calibrate_only(code, as_of=as_of, ledger=r.ledger, **_dcf_kw(r))
         anchor = assume.anchor_from_cal(cal)
+        a.normal_tax = (cal.get("gen") or {}).get("tax")
     except dcf.DcfUnavailable:
         anchor = None
     # **只计算，不再判断**（子项目三）：人在门③ 签了字，AI 审核也已在第一阶段
