@@ -122,7 +122,7 @@ REGISTRY: tuple[MetricSpec, ...] = (
                ("operating_profit", "interest_expense_fe"),
                NONFINANCIAL,
                "金融企业的利息支出是经营性成本而非融资成本，该倍数无意义",
-               unit="x", note="营业利润 / 利息费用"),
+               unit="x", note="（营业利润 + 利息费用）/ 利息费用；中国准则营业利润已扣利息"),
     MetricSpec("equity_multiplier", "权益乘数", Category.SOLVENCY,
                ("total_assets", "total_equity"), ALL_TYPES, unit="x"),
 

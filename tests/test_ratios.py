@@ -63,7 +63,7 @@ def test_效率的天数口径():
 
 def test_利息保障倍数用营业利润():
     rs = ratios.compute(_led(BASE), P, AS_OF, CompanyType.GENERAL)
-    assert rs.facts["interest_coverage"].value == D(10)     # 200/20
+    assert rs.facts["interest_coverage"].value == D(11)     # (200+20)/20
 
 
 def test_派生事实标记computed且可溯源():

@@ -102,7 +102,8 @@ def _solvency(f) -> dict:
     # 在这里另算一遍必然与之打架。见 compute() 末尾。
     if op and ie:
         # 利息费用可能为负（利息收入大于支出）—— 此时倍数无意义
-        v = None if ie.value <= 0 else op.value / ie.value
+        # 中国准则下营业利润已扣利息费用，分子要加回（与 ROIC、EV/EBITDA 同一 EBIT 口径）
+        v = None if ie.value <= 0 else (op.value + ie.value) / ie.value
         out["interest_coverage"] = (v, [op, ie])
     return out
 
