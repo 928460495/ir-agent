@@ -56,7 +56,7 @@ def record(out, module: str, disputes: list, draft: str = "", *, texts: dict | N
     for d in disputes:
         got = (texts or {}).get(d.anchor) or [sents[n - 1].text.strip() for n in d.sentences if 1 <= n <= len(sents)]
         unread = bool(getattr(d, "unread", False))
-        new.append({"module": module, "anchor": d.anchor, "item": f"[{d.kind}] {d.item}",
+        new.append({"id": f"{module}-{len(new) + 1}", "module": module, "anchor": d.anchor, "item": f"[{d.kind}] {d.item}",
                     "nature": getattr(d, "nature", ""), "finding": getattr(d, "finding", "") or "（见争议记录）",
                     "suggest": getattr(d, "suggest", ""), "sentences": got, "draft": "" if got else S._norm(MARKER_RE.sub("", draft)),
                     "unread": unread, "can_overrule": unread_ok or not unread, "decision": "", "reason": "", "outcome": "", "by": "", "at": ""})
@@ -110,14 +110,15 @@ def describe(items: list[dict], where: str) -> str:
 
 
 def strip_overruled(out, module: str, path) -> None:
-    """已写明理由判定不成立的条目：把稿子里对应的「待人工裁决」标记删掉（只删标记，不动正文）。"""
+    """已写明理由判定不成立的条目：把稿子里对应的「待人工裁决」标记删掉（只删标记，不动正文）。
+    锚点不含类别，同一条目的两条意见共用一种标记：都写了理由才删。"""
     path = Path(path)
     if not path.exists():
         return
     text = new = path.read_text(encoding="utf-8")
-    for x in _load(out):
-        if x["module"] == module and overruled(x):
-            new = new.replace(MARKER.format(module=module, anchor=x["anchor"]), "")
+    mine = [x for x in _load(out) if x["module"] == module]
+    for anchor in {x["anchor"] for x in mine} - {x["anchor"] for x in mine if not overruled(x)}:
+        new = new.replace(MARKER.format(module=module, anchor=anchor), "")
     if new != text:
         path.write_text(new, encoding="utf-8")
 

@@ -301,3 +301,24 @@ class TestIndependentCheck:
         from ir_agent.research import _mark
         for s in ("审核裁决：[五力] 甲（战略分析）：已改", "单位提示：「甲」不起作用"):
             assert "未生成" not in _mark(s)
+
+class TestSameAnchor:
+    """锚点只含条目名、不含类别：同一条目的两条意见会共用一个标记。"""
+
+    def _two(self, out):
+        ds = [E.Dispute("取值", "提价", (1,), anchor="提价", finding="甲"), E.Dispute("依据", "提价", (1,), anchor="提价", finding="乙")]
+        (out / "strategy.md").write_text(E.mark("原句。", ds, MOD), encoding="utf-8")
+        R.record(out, MOD, ds, "原句。")
+
+    def test_每条有自己的id(self, tmp_path):
+        self._two(tmp_path)
+        assert [x["id"] for x in _read(tmp_path)["items"]] == ["战略分析-1", "战略分析-2"]
+
+    def test_只写了一条理由_标记留着_另一条仍拦(self, tmp_path):
+        self._two(tmp_path)
+        _rule(tmp_path, 0, decision=R.OVERRULE, reason="理由")
+        got = full._gate1_open(tmp_path)
+        assert "[依据] 提价" in got and "[取值] 提价" not in got
+        assert "待人工裁决" in (tmp_path / "strategy.md").read_text(encoding="utf-8")
+        _rule(tmp_path, 1, decision=R.OVERRULE, reason="理由")
+        assert full._gate1_open(tmp_path) == "" and (tmp_path / "strategy.md").read_text(encoding="utf-8") == "原句。"
