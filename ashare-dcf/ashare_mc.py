@@ -181,7 +181,8 @@ def simulate(inp: dict, P: dict) -> dict:
     nd=(o["短期借款"]+o["一年内到期非流动负债"]+o["长期借款"]-o["货币资金"]-o["交易性金融资产"])
     carry=((o["短期借款"]+o["一年内到期非流动负债"]+o["长期借款"])*G["有息负债利率"]
            -o["货币资金"]*G["现金收益率"])*(1-tax)*rl
-    nd=nd-real+carry+D["期间已付分红与回购"]          # 与 verify.recompute 同式：年末净负债推算到评估日
+    paid=D["期间已付分红与回购"]
+    nd=nd if paid is None else nd-real+carry+paid          # 与 verify.recompute 同式：年末净负债推算到评估日
     gx=ev-nd+D["非经营资产（加回）"]+F["net"]/(1+W)**F["disc"]
     mi=np.where(D["少数股东扣除方式"]==1, o["少数股东权益"], gx*D["少数股东利润占比"])
     ps=(gx-mi)/(o["总股本（亿股）"]+F["ns"])

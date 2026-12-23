@@ -51,13 +51,17 @@ def test_工作簿与独立复算_模拟一致(tmp_path):
     assert float(MC.simulate(inp, P)["ps"][0]) == pytest.approx(dv["ps"], abs=1e-6)
 
 
-def test_旧工作簿没有这一行_按没有分红读(tmp_path):
+def test_旧工作簿没有这一行_按旧口径用年末净负债(tmp_path):
     from openpyxl import load_workbook
     p, _ = _dv(tmp_path, "a.xlsx", roll=0.8, paid=9.0)
     wb = load_workbook(p); a = wb["1_假设"]
     r = next(r for r in range(1, a.max_row + 1) if str(a.cell(r, 1).value).startswith("期间已付分红"))
     a.cell(r, 1).value = None; wb.save(p)
-    assert V.read_inputs(p)["dcf"]["期间已付分红与回购"] == 0.0
+    inp = V.read_inputs(p)
+    dv = V.recompute(inp)[1]
+    assert dv["nd"] == dv["nd0"]
+    P = {k: (0.0 if str(k).startswith("sd_") else v) for k, v in MC.defaults({}).items()} | {"n_paths": 1}
+    assert float(MC.simulate(inp, P)["ps"][0]) == pytest.approx(dv["ps"], abs=1e-6)
 
 
 def _cf(**kw):

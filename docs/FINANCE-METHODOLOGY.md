@@ -134,7 +134,8 @@
 | 永续增长率上限 | 长期增长不应快于无风险利率（国债利率是名义增长的代理） | `g = min(3%, 十年期国债)` | Damodaran；`ashare_calibrate.py` |
 | Damodaran 一致性 | 永续增长不能白来，必须靠再投资换取；g、RR、ROIC 三者不可自由设定 | `RR = g / ROIC`，`FCFF_终 = EBIT(1+g)(1−t_终)(1−RR)` | Aswath Damodaran | `ashare_build.py:862` |
 | 正常化终值 EBIT | 终值年的 EBIT 要加回非现金损益，避免把一次性项目永续化 | 加回非现金其他经营损益 | Damodaran | `ashare_build.py:1072` |
-| 终值税率单列 | 不假设税收优惠永远存在 | 默认 15% | 本项目的保守取舍 | `ashare_calibrate.py` |
+| 终值税率单列 | 不假设税收优惠永远存在 | 默认法定 25%；用优惠税率须写资格依据并随判断项签字 | 企业所得税法；本项目的取舍 | `ashare_calibrate.py`、`opex_judg.terminal_tax` |
+| 净负债推算到评估日 | 年末到评估日赚的现金留在公司里，只有付出去的才离开 | `年末净负债 − 期间 FCFF + 期间税后利息 + 实际分红回购` | 估值日与净负债同一天 | `ashare_verify.py`、`us_verify.py` |
 | 期中折现 | 现金流在全年均匀发生，按年中而非年末折现 | 折现期减 0.5 | 实务惯例 | `ashare_build.py` |
 | 反向 DCF | 反过来问：现价隐含了什么样的增长和利润率 | 解出使 NPV = 现价的参数 | 实务常用交叉检验 | `ashare_build.py:904` |
 | 终值退化判据 | 终值占企业价值接近 100% 时，DCF 已退化成一个公式，五年预测毫无影响 | 占比 ≥ 98% 判「不可采信」 | 本项目的守卫 | `dcf.py:102` |
