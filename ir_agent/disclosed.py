@@ -23,7 +23,7 @@ METRICS = ("营收", "营收增速", "毛利率", "天数", "其他")
 REPORTED, ADJUSTED = "报告口径", "调整后"
 MAX_CHARS = 30_000
 G_TOL, GM_TOL = 0.05, 0.02                 # 单点指引：差多少以内不用写理由
-INSIDE, CLOSE, GAP, NOT_COMPARABLE = "在区间内", "差距不大", "差距大", "不可直接比"
+INSIDE, CLOSE, GAP, NOT_COMPARABLE, NO_BASE = "在区间内", "差距不大", "差距大", "不可直接比", "中性值没有算出"
 
 # ── 选材料 ───────────────────────────────────────────────────────
 _STRONG_US = re.compile(
@@ -317,7 +317,12 @@ def compare(d: dict, base: dict | None, reasons: dict | None) -> list[dict]:
         out.append(row)
         gm = it["metric"] == "毛利率"
         if (it["kind"] not in (GUIDE, "已公布实际数") or it["span"] != "全年" or it["basis"] != REPORTED or not it["period_checked"]
-                or (low is None and high is None) or it["metric"] not in ("营收", "营收增速", "毛利率") or it["year"] not in years):
+                or (low is None and high is None) or it["metric"] not in ("营收", "营收增速", "毛利率")):
+            continue
+        if base is None:
+            row["status"] = NO_BASE
+            continue
+        if it["year"] not in years:
             continue
         i = years.index(it["year"])
         got = float((base["gm"] if gm else base["growth"])[i])

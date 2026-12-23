@@ -1972,7 +1972,7 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
                               f"（{a.implied.describe()}）")
     facts.problems += _basis_problems(a, ledger=ledger, body=body, as_of=as_of,
                                       decomps=decomps)
-    a.disclosed_rows = DI.compare(a.disclosed, _base_path(a) if not facts.blocking else None, a.gap_reasons)
+    a.disclosed_rows = DI.compare(a.disclosed, _base_path(a), a.gap_reasons)
     from ir_agent import opex_judg as OJ
     ob, op = OJ.check(a)
     facts.blocking += ob
@@ -1990,7 +1990,9 @@ def _base_path(a: AssumptionSet) -> dict | None:
     try:
         g, m = (synthesize(a, Case.BASE, a.base_margin if a.base_margin is not None else Decimal(0), a.margin_bases)
                 if a._m() is not None else (a.path("growth", Case.BASE), a.path("gm", Case.BASE)))
-    except AssumeFailed:
+    except Exception:                                       # noqa: BLE001 —— 缺行、缺基期：另有「合成算不下去」在报
+        return None
+    if not g or len(g) != len(a.labels) or len(m) != len(g):       # 缺年份时位置对不上，不能拿来比
         return None
     g, m = [float(x) for x in g], [float(x) for x in m]
     if a.anchor_y1 is not None and g and m:

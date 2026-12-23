@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -47,6 +48,16 @@ def test_差距大没写理由_退回_写了就过():
     b = _a("差异: D1 | 四季度有基数影响")
     assert b.gap_reasons == {"D1": "四季度有基数影响"}
     assert not [v for v in AR.code_issues(TEXT, hay="", facts=b.facts, view=b) if "已公布事项" in v.subject]
+
+
+def test_别处缺一行时仍照常对照_真算不出才写没有算出():
+    a = assume.parse(TEXT, 2, us=US); a.labels = list(LABELS); a.disclosed = _d()
+    a.opex_rows = [assume.Row(driver="opex:研发费用率", year=1, bear=D("0.1"), base=D("0.1"), bull=D("0.1"))]
+    assert assume.check(a, 2, ledger=FactLedger(), body="", as_of=AS_OF).blocking        # 费用率缺第 2 年
+    assert a.disclosed_rows[0]["status"] == DI.GAP                # 首轮就点名，不必等别的问题修完再多退一轮
+    b = assume.parse(TEXT.split("\n")[0], 2, us=US); b.labels = list(LABELS); b.disclosed = _d()
+    assume.check(b, 2, ledger=FactLedger(), body="", as_of=AS_OF)
+    assert b.disclosed_rows[0]["status"] == "中性值没有算出" and not b.disclosed_rows[0]["need_reason"]
 
 
 def test_对照用锚定后的首年():
