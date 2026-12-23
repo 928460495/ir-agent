@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from ir_agent.analyst import AnalystRefused, FactCatalog, write_body
 from ir_agent.audit import audit
 from ir_agent.clients.claude_cli import ClaudeCliError, make_client
-from ir_agent import cost_log, models
+from ir_agent import cost_log, models, run_inputs
 from ir_agent.dashboard import build_dashboard
 from ir_agent.debate import Challenge, DebateRefused, run_debate
 from ir_agent.drivers import DecompositionInvalid
@@ -3226,6 +3226,7 @@ def run_views(code: str, r, as_of: date, out_dir: str | Path, *, snapshot_dir: s
     return [*done, *([Path(arts["看板"])] if "看板" in arts else [])]
 
 
+@run_inputs.recorded("analyse")
 def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
                 model: str | None = None,
                 snapshot_dir: str | Path = "snapshots") -> ResearchOutcome:
@@ -3595,6 +3596,7 @@ def _balance_context(sb) -> str:
             f"\n\n{sb.summary()}")
 
 
+@run_inputs.recorded("brief")
 def run_brief(code: str, r, as_of: date, out_dir: str | Path,
               verified_by: str, *, model: str | None = None,
               snapshot_dir: str | Path = "snapshots",
@@ -3784,6 +3786,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         artifacts=arts, skipped=skipped, cost_usd=_cost(), phase="brief")
 
 
+@run_inputs.recorded("assume")
 def run_assume(code: str, r, as_of: date, out_dir: str | Path,
                reviewed_by: str, *, model: str | None = None,
                snapshot_dir: str | Path = "snapshots") -> ResearchOutcome:
@@ -4226,6 +4229,20 @@ _APPROVE_NOTE = """
 """
 
 
+def _compare_previous(out: Path, code: str, as_of: date, skipped: list[str]) -> dict | None:
+    """同公司、同时点有上一版时比较（第二批第 6 项）。只比较、只说明；失败不拦研报。"""
+    from ir_agent import compare
+    try:
+        got = compare.auto(out, code, as_of)
+    except Exception as e:                                  # noqa: BLE001
+        skipped.append(f"与上一版比较没有做成（{e.__class__.__name__}: {str(e)[:80]}）")
+        return None
+    if got:
+        skipped.append(f"与上一版（{got['a']}）比较：{got['verdict']}")
+    return got
+
+
+@run_inputs.recorded("value")
 def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
                   approved_by: str, model: str | None = None,
                   snapshot_dir: str | Path = "snapshots") -> ResearchOutcome:
@@ -4438,8 +4455,13 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         anchor_doubt=(dcf_res.anchor_doubt if dcf_res is not None else ""),
         anchor_rule=(dcf_res.anchor_rule if dcf_res is not None else ""))
     if dcf_res is not None:
-        from ir_agent import rate_inputs
-        caveat = "\n\n".join(x for x in (getattr(dcf_res, "rate_prompt", ""), caveat) if x)
+        from ir_agent import compare, rate_inputs
+        prev = _compare_previous(out, code, as_of, skipped)
+        prev_line, prev_md = compare.for_report(prev)
+        caveats_md += prev_md
+        if prev:
+            arts["与上一版比较"] = str(out / compare.MD)
+        caveat = "\n\n".join(x for x in (getattr(dcf_res, "rate_prompt", ""), caveat, prev_line) if x)
         rate_head = rate_inputs.banner(getattr(dcf_res, "rate_alerts", []), getattr(dcf_res, "rate_infos", []))
         full, cost, ferr, debate_md, dnote = _write_full_report(
             code, r, body, model, dcf_res, out,

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -288,7 +289,7 @@ def make_client(
         cost_log.append(Path(log), {
             "ts": datetime.now().isoformat(timespec="seconds"), "stage": stage,
             "model": model or DEFAULT_MODEL, "tools": names or "none",
-            "prompt_chars": len(prompt), "head": (lines[0] if lines else prompt.split("\n", 1)[0])[:60],
+            "prompt_chars": len(prompt), "prompt_sha": hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16], "head": (lines[0] if lines else prompt.split("\n", 1)[0])[:60],
             "seconds": round(time.monotonic() - t0, 1),
             **{k: u.get(k, 0) for k in (*_USAGE, "cache_write_5m", "cache_write_1h")}, "cost_usd": _own_cost(u.get("cost_usd", 0.0), base),
             "mode": mode, **extra,

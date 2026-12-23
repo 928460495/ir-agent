@@ -228,6 +228,14 @@ python -m pytest -q -m "not live"            # ir-agent（离线）
 python -m pytest -q ashare-dcf/tests         # DCF 引擎
 ```
 
+**比较两版结果**（不调用模型）：同公司、同时点有上一版时，第四步会自动比较并写 `compare.md`；也可以手动比较。
+
+```bash
+python -m ir_agent.compare out/<前一版> out/<后一版>
+```
+
+依次列出输入差异、结论差异、每股差额来自哪一组假设。每一步的代码版本、模型、资料与提示词哈希记在 `run_inputs.json`，不存提示词原文。
+
 > 请保留代码中的限流等待：东方财富有 IP 频控。
 
 ## 项目结构
