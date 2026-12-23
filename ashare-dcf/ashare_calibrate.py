@@ -223,6 +223,16 @@ def _rd_block(inc, last: str, o: dict, rd_life: int | None, disc: dict | None, b
                 rate=None if rate is None else float(rate))
 
 
+def long_debt(bal, p) -> float:
+    """长期有息债务（亿元）= 长期借款 + 应付债券。工作簿「长期借款（含应付债券）」一行就是它。"""
+    return _v0(bal, "长期借款", p) + _v0(bal, "应付债券", p)
+
+
+def debt_total(bal, p) -> float:
+    """有息负债合计（亿元）：短期借款 + 一年内到期 + 长期借款 + 应付债券。"""
+    return _v0(bal, "短期借款", p) + _v0(bal, "一年内到期的非流动负债", p) + long_debt(bal, p)
+
+
 def opening_balances(bal, p, fin_notes: dict | None = None) -> dict:
     """最近年报期初余额，8 项资产 + 8 项负债权益，保证恒等。
 
@@ -245,7 +255,7 @@ def opening_balances(bal, p, fin_notes: dict | None = None) -> dict:
     o["ap"] = g("应付票据及应付账款") or (g("应付票据") + g("应付账款"))
     o["cur"] = g("一年内到期的非流动负债")
     o["ocl"] = g("流动负债合计") - o["st"] - o["ap"] - o["cur"]
-    o["lt"] = g("长期借款")
+    o["lt"] = long_debt(bal, p)
     o["oncl"] = g("负债合计") - g("流动负债合计") - o["lt"]
     o["mi"] = g("少数股东权益")
     o["eq"] = g("资产总计") - g("负债合计") - o["mi"]
@@ -638,8 +648,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
     _cip0 = _v0(bal, "在建工程合计", last_ann) or _v0(bal, "在建工程", last_ann)   # 与 opening_balances 同口径
     _n0 = _v0(bal, "非流动资产合计", last_ann) - _p0 - _cip0
     imp_ppe = round(float(min(max(_p0/(_p0+_n0) if (_p0+_n0) > 0 else 1.0, 0.0), 1.0)), 4)
-    debt_open = [_v0(bal,"短期借款",ann[i-1])+_v0(bal,"一年内到期的非流动负债",ann[i-1])+_v0(bal,"长期借款",ann[i-1])
-                 for i in range(1, len(ann))]
+    debt_open = [debt_total(bal, ann[i-1]) for i in range(1, len(ann))]
     fin = [_v0(inc, "财务费用", ann[i]) for i in range(1, len(ann))]
     irate = _mean([f/d for f, d in zip(fin, debt_open) if d > 0.5], lo=.015, hi=.08, default=.035,
                    what="有息负债利率")

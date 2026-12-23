@@ -30,6 +30,7 @@ BX=Border(bottom=Side(style="thin",color="BFBFBF"))
 NUM="#,##0.00"; PCT="0.0%"; PCT2="0.00%"; CNY="¥#,##0.00"; MX="0.00\"x\""; Z="0.00000000"; D1="0.0"
 
 # 判断项覆盖的年数；其后为过渡期（spec 2026-11-16：第 6–10 年按规则向稳态收敛，工作簿里是活公式）
+LT_LBL = "长期借款（含应付债券）"        # 验证器按「长期借款」前缀查行
 JUDGED_YEARS = 5
 OPEX_ITEMS = (("销售费用率", "sell"), ("管理费用率", "admin"), ("研发费用率", "rd"))
 
@@ -375,7 +376,7 @@ def build(cal: dict, path: str) -> dict:
     OP=[("货币资金",O["cash"]),("交易性金融资产",O["tfa"]),("应收票据及应收账款",O["ar"]),("存货",O["inv"]),
         ("其他流动资产",O["oca"]),("固定资产净额",O["ppe"]),("在建工程",O["cip"]),("其他非流动资产",O["onca"]),
         ("短期借款",O["st"]),("应付票据及应付账款",O["ap"]),("其他流动负债",O["ocl"]),("一年内到期非流动负债",O["cur"]),
-        ("长期借款",O["lt"]),("其他非流动负债",O["oncl"]),("少数股东权益",O["mi"]),("归母权益",O["eq"]),
+        (LT_LBL,O["lt"]),("其他非流动负债",O["oncl"]),("少数股东权益",O["mi"]),("归母权益",O["eq"]),
         ("基期营业总收入",cal["rev"][PR["annual"][-1]]),("总股本（亿股）",M["shares"]),("现价（元）",M["price"])]
     OPEN_ROW=r
     for lbl,v in OP:
@@ -774,7 +775,8 @@ def _sheets(wb, cal, path):
         if kind=="oca":  return round(g("流动资产合计")-g("货币资金")-g("交易性金融资产")-(g("应收票据及应收账款") or g("应收票据")+g("应收账款"))-g("存货"),4)
         if kind=="onca": return round(g("非流动资产合计")-(g("固定资产净额") or g("固定资产"))-(g("在建工程合计") or g("在建工程")),4)
         if kind=="ocl":  return round(g("流动负债合计")-g("短期借款")-(g("应付票据及应付账款") or g("应付票据")+g("应付账款"))-g("一年内到期的非流动负债"),4)
-        if kind=="oncl": return round(g("负债合计")-g("流动负债合计")-g("长期借款"),4)
+        if kind=="oncl": return round(g("负债合计")-g("流动负债合计")-g("长期借款")-g("应付债券"),4)
+        if kind=="lt":   return None if D.val(BS,"长期借款",p) is None and D.val(BS,"应付债券",p) is None else round(g("长期借款")+g("应付债券"),4)
         if kind=="eqp":  return round(g("资产总计")-g("负债合计")-g("少数股东权益"),4)
         if kind=="te":   return round(g("资产总计")-g("负债合计"),4)
     def sheet(title,tab=None):
@@ -882,7 +884,7 @@ def _sheets(wb, cal, path):
     eb(19,"应付票据及应付账款","应付票据及应付账款",lambda c,i:f"={P}!{c}{RC}*{A}!$B${GR['应付周转天数 DPO']}/365",NUM,False,None,f"={A}!B{OR_['应付票据及应付账款']}")
     eb(20,"其他流动负债",None,lambda c,i:f"={P}!{c}{RV}*{A}!$B${GR['其他流动负债 / 营收']}",NUM,False,None,f"={A}!B{OR_['其他流动负债']}","ocl")
     eb(21,"一年内到期非流动负债","一年内到期的非流动负债",lambda c,i:f"={pc(c)}21",NUM,False,None,f"={A}!B{OR_['一年内到期非流动负债']}")
-    eb(22,"长期借款","长期借款",lambda c,i:f"={pc(c)}22+{K}!{c}28",NUM,False,"期初 + 募资偿还（无自动摊还计划）",f"={A}!B{OR_['长期借款']}")
+    eb(22,LT_LBL,None,lambda c,i:f"={pc(c)}22+{K}!{c}28",NUM,False,"期初 + 募资偿还（无自动摊还计划）",f"={A}!B{OR_[LT_LBL]}","lt")
     eb(23,"其他非流动负债",None,lambda c,i:f"={pc(c)}23",NUM,False,None,f"={A}!B{OR_['其他非流动负债']}","oncl")
     eb(24,"负债合计","负债合计",lambda c,i:f"=SUM({c}18:{c}23)",NUM,True)
     eb(25,"归属于母公司股东权益",None,lambda c,i:f"={pc(c)}25+{P}!{c}{RNIP}+{K}!{c}16+{K}!{c}26+{K}!{c}31",NUM,False,"期初 + 归母净利 + 分红(CF为负) + 增发募资净额 + 回购(负)",f"={A}!B{OR_['归母权益']}","eqp")
@@ -1099,7 +1101,7 @@ def _dcf_sheet(wb, cal, path):
     EVr=r;r=put(r,"企业价值 EV（滚动至评估日）",
                 f"=B{EV0}*(1+B{WCr})^B{RLr}-B{FFr}*B{RLr}*(1+B{WCr})^(B{RLr}/2)",NUM,True,
                 "滚动后须扣除基期年末至评估日已实现的自由现金流（按首年 FCFF 按比例摊，半期折现）")
-    NDr=r;r=put(r,"减：净负债（基期）",f"={A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期非流动负债']}+{A}!B{OR_['长期借款']}-{A}!B{OR_['货币资金']}-{A}!B{OR_['交易性金融资产']}")
+    NDr=r;r=put(r,"减：净负债（基期）",f"={A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期非流动负债']}+{A}!B{OR_[LT_LBL]}-{A}!B{OR_['货币资金']}-{A}!B{OR_['交易性金融资产']}")
     NOr=r;r=put(r,"加：非经营资产",f"={A}!B{DR['非经营资产（加回）']}",NUM,False,"长期股权投资/投资性房地产/其他非流动金融资产",True)
     # 净负债按【基期】计量 → 未来募资的现金对 EV 不可见，必须在桥里单列，否则股本增加而权益不变 = 假稀释。
     FNr=r;r=put(r,"加：增发募资净额（现值）",
