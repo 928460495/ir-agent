@@ -95,7 +95,8 @@ def checklist(a, balances=()) -> list[tuple[str, str]]:
         from ir_agent import opex_judg as OJ
         for it in OJ.OPEX_ITEMS[a.market]:
             items += [("取值", it), ("依据", it)]
-        for it in OJ.steady_items(a.market):
+        have = {OJ.row_label(r) for r in a.steady_rows}
+        for it in OJ.steady_items(a.market) + tuple(x for x in OJ.optional_items(a.market) if x in have):
             items += [("取值", it), ("依据", it)]
         items += [("合成", "营业利润率"), ("后果", "稳态营业利润率")]
     return items

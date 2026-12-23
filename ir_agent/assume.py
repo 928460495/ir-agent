@@ -449,6 +449,8 @@ class AssumptionSet:
     # 非空：三档首年一律取它，清单、审核事实、judg 与模型同一个数。派生量，不进 JSON ——
     # 第③步由 check() 按 anchor 算，第④步由 apply_to 按当时的 cal 再算（同源 anchored_year1）。
     anchor_y1: tuple | None = None
+    # 公司近三年实际税率（A 股，终值税率的检查用）。派生量，不进 JSON。
+    normal_tax: float | None = None
     # 分解模式：首年因子按真实判断填，合成与锚定值对不上时填写者写的「锚定说明」（#3，2026-12-02）。
     # 代码把偏差连同这句交审核者，不要求因子凑出锚定值。
     anchor_explain: str = ""
@@ -1142,6 +1144,7 @@ def anchor_from_cal(cal: dict) -> dict | None:
            "gm_ytd": it.get("gm_ytd"), "cur_src": list(it.get("cur_src") or [])}
     for key in ("q_prev_rev", "q_prev_cogs", "q_cur_rev", "q_cur_cogs"):
         out[key] = list(it.get(key) or [])
+    out["normal_tax"] = (cal.get("gen") or {}).get("tax")      # 终值税率的检查用（opex_judg.terminal_tax）
     return out
 
 
@@ -1921,6 +1924,7 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     """
     facts = Facts(problems=list(a.read_notes))
     a.anchor_y1 = anchor_y1_of(anchor)
+    a.normal_tax = (anchor or {}).get("normal_tax")
     model = as_model(decomps)
     if model is not None:
         a.model = model
@@ -2853,6 +2857,11 @@ def apply_to(cal: dict, a: AssumptionSet, case: Case = Case.BASE) -> dict:
     ju.update(OJ.judg_block(a))         # 费用率逐年三档与稳态值（没有时不写，建表按校准值）
     out = dict(cal)
     out["judg"] = ju
+    if a.market == "cn" and cal.get("dcf"):
+        t, why = OJ.terminal_tax(a, (cal.get("gen") or {}).get("tax"))
+        if why:
+            raise AssumeFailed(why)
+        out["dcf"] = dict(cal["dcf"], t_term=t)
     return out
 
 

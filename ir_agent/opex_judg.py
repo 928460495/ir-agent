@@ -20,15 +20,41 @@ OPEX_ITEMS: dict[str, tuple[str, ...]] = {
 JUDGED_YEARS = 5
 ROIC_PREMIUM = "终值ROIC溢价"
 STEADY_GM = "稳态毛利率"
+TERM_TAX = "终值所得税率"            # 选填，仅 A 股：不写按法定 25%（2026-12-24）
+STATUTORY_TAX, PREFERRED_TAX, NORMAL_AT_STATUTORY = 0.25, 0.15, 0.24
 
 
 def steady_items(market: str) -> tuple[str, ...]:
     return (STEADY_GM, *("稳态" + x for x in OPEX_ITEMS[market]), ROIC_PREMIUM)
 
 
+def optional_items(market: str) -> tuple[str, ...]:
+    return (TERM_TAX,) if market == "cn" else ()
+
+
+def terminal_tax(a, normal: float | None) -> tuple[float, str]:
+    """A 股终值税率 → (税率, 不能用的理由)。没写就是法定税率。
+
+    永续期用优惠税率等于假设资格永远续得下来，所以要写依据、跟判断项一起签；公司平时就按法定税率交税
+    （`normal`：近三年实际税率）时，终值不得更低。"""
+    r = next((x for x in a.steady_rows if row_label(x) == TERM_TAX), None)
+    if r is None:
+        return STATUTORY_TAX, ""
+    t = float(r.base)
+    if not (r.bear == r.base == r.bull):
+        return STATUTORY_TAX, f"{TERM_TAX}三档要填同一个数（资格有没有是一件事，不分情景）"
+    if t < PREFERRED_TAX or t > 0.45:
+        return STATUTORY_TAX, f"{TERM_TAX} {t:.1%} 不在 15%–45% 之间"
+    if t < STATUTORY_TAX and not r.bases:
+        return STATUTORY_TAX, f"{TERM_TAX} {t:.1%} 低于法定 25%，没有写优惠资格的依据"
+    if t < STATUTORY_TAX and normal is not None and normal >= NORMAL_AT_STATUTORY:
+        return STATUTORY_TAX, f"公司平时的实际税率是 {normal:.1%}，{TERM_TAX}不得低于 25%"
+    return t, ""
+
+
 def _is_cost(item: str) -> bool:
     """成本项：悲观 ≥ 中性 ≥ 乐观。毛利率与 ROIC 溢价是收益项，方向相反。"""
-    return item.endswith("费用率")
+    return item.endswith("费用率") or item == TERM_TAX
 
 
 def _name(cell: str, allowed: tuple[str, ...]) -> str | None:
@@ -41,7 +67,7 @@ def split_lines(text: str, market: str) -> tuple[str, str]:
     """把费用率与稳态行从判断项原文里分出来：(其余原文, 本模块的行)。"""
     from ir_agent.assume import _LINE
 
-    allowed = OPEX_ITEMS[market] + steady_items(market)
+    allowed = OPEX_ITEMS[market] + steady_items(market) + optional_items(market)
     mine: list[str] = []
     spans = []
     for m in _LINE.finditer(text):
@@ -64,7 +90,7 @@ def parse(text: str, market: str, years: int = JUDGED_YEARS):
     opex: dict[tuple[str, int], Row] = {}
     steady: dict[str, Row] = {}
     notes: list[str] = []
-    allowed = OPEX_ITEMS[market] + steady_items(market)
+    allowed = OPEX_ITEMS[market] + steady_items(market) + optional_items(market)
     for m in _LINE.finditer(text):
         parts = _cells(m.group(1))
         if len(parts) < 6:
@@ -73,7 +99,7 @@ def parse(text: str, market: str, years: int = JUDGED_YEARS):
         name = _name(parts[0], allowed)
         if name is None:
             continue
-        is_steady = name in steady_items(market)
+        is_steady = name in steady_items(market) + optional_items(market)
         if is_steady:
             year = 0
             where = name
@@ -100,7 +126,7 @@ def parse(text: str, market: str, years: int = JUDGED_YEARS):
         else:
             opex[key] = row
     opex_rows = [opex[k] for k in sorted(opex, key=lambda k: (OPEX_ITEMS[market].index(k[0]), k[1]))]
-    steady_rows = [steady[k] for k in steady_items(market) if k in steady]
+    steady_rows = [steady[k] for k in steady_items(market) + optional_items(market) if k in steady]
     return opex_rows, steady_rows, notes
 
 
@@ -125,6 +151,8 @@ def check(a) -> tuple[list[str], list[str]]:
     for item in steady_items(market):
         if item not in got:
             blocking.append(f"缺 {item}（稳态值，第 6–10 年过渡期收敛的目标）")
+    if market == "cn" and (why := terminal_tax(a, getattr(a, "normal_tax", None))[1]):
+        blocking.append(why)
     for r in list(a.opex_rows) + list(a.steady_rows):
         item = r.driver.split(":", 1)[1]
         where = item if r.year == 0 else f"{item} 第 {r.year} 年"
@@ -232,7 +260,16 @@ def prompt_section(market: str, judg: dict) -> str:
         "",
         "`假设: <费用率科目> | 第N年 | <悲观> | <中性> | <乐观> | 理由与依据`",
         "`假设: <稳态项> | 稳态 | <悲观> | <中性> | <乐观> | 理由与依据`",
+        *([""] + _tax_lines(judg) if market == "cn" else []),
     ])
+
+
+def _tax_lines(judg: dict) -> list[str]:
+    t = (judg or {}).get("tax")
+    return [f"**{TERM_TAX}**（选填）：不用写，代码按法定 25%。" + (f"公司近三年实际税率 {_pct(t)}。" if t is not None else "")
+            + "只有确信优惠资格（如高新技术企业 15%）在永续期仍能保持时才写一行，三档填同一个数，"
+              "并在依据里引用资格的出处；没有依据、或公司平时就按 25% 交税的，写了也不会采用、会停下：",
+            f"`假设: {TERM_TAX} | 稳态 | 15% | 15% | 15% | 理由与依据`"]
 
 
 def margin_lines(a, gm_by_case: dict, judg: dict | None = None) -> list[str]:

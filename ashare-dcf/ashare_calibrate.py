@@ -836,7 +836,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
                   gm_stats=(round(gm_mean,4), round(gm_std_ann,4), round(min(gm_hist),4), round(max(gm_hist),4)),
                   cagr3=round(cagr3,4), mish_hist=mish_hist, wc_interim=wc.get("interim_note"),
                   # 营业利润率展示扣税金及附加（与建模同口径，2026-11-20）
-                  tsur=_tsur,
+                  tsur=_tsur, tax=taxr,
                   other_op_hist=[round((_other_op(p) or 0)/rev[p],5) for p in a3 if rev.get(p)],
                   # 费用率逐年历史：第③步判断项的参照（opex_judg.history_lines）。看趋势，不取均值
                   opex_hist={"years": [p[:4]+"A" for p in ann if rev.get(p)],
@@ -849,7 +849,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
                  year=1, use_capex=0.0, use_debt=0.0, build_years=min(3, nyears),
                  disc_years=0.0, buyback_rate=0.0, buyback_price=round(float(q["price"]),2)),
         dcf=dict(rf=rf, erp=erp_in["value"], beta=round(beta,4), kd=kd,
-                 wd=_wd, g=g_term, t_term=.15, midyear=1, roll=roll,
+                 wd=_wd, g=g_term, t_term=.25, midyear=1, roll=roll,
                  nonop=round(_v0(bal,"长期股权投资",last)+_v0(bal,"投资性房地产",last)+_v0(bal,"其他非流动金融资产",last), 4),
                  mi_mode=2,
                  # 终值 ROIC 默认收敛至 WACC + 溢价、终值 Beta 向 1（spec 2026-11-16）
