@@ -269,6 +269,26 @@ def opening_balances(bal, p, fin_notes: dict | None = None) -> dict:
                   (o["st"]+o["ap"]+o["ocl"]+o["cur"]+o["lt"]+o["oncl"]+o["mi"]+o["eq"])
     return o
 
+DIV_INT = "分配股利、利润或偿付利息支付的现金"
+_DIV_INT_NAMES = (DIV_INT, "分配股利、利润或偿付利息所支付的现金")      # 后者是新浪的写法
+
+
+def paid_since(cf, inc, interim: str | None) -> tuple[float, str]:
+    """年末到最近一期季报实际付出的分红（亿元，正数 = 流出）与说明。净负债从年末推算到评估日用。
+
+    现金流量表把分红和利息列在同一行，减去同期利息费用。回购没有单列科目，季报之后的分红也还看不到，都不计。"""
+    if not interim:
+        return 0.0, "没有年报之后的季报，期间分红按 0"
+    both = next((v for n in _DIV_INT_NAMES if (v := _v(cf, n, interim)) is not None), None)
+    if both is None:
+        return 0.0, "季报现金流量表没有取到「分配股利…偿付利息」一行，期间分红按 0（每股价值可能偏高）"
+    day = f"{interim[:4]}-{interim[4:6]}-{interim[6:]}"
+    ie = _v(inc, "利息费用", interim)
+    note = f"截至 {day} 现金流量表「分配股利、利润或偿付利息」{abs(both):.2f} 亿"
+    note += f"，减同期利息费用 {ie:.2f} 亿" if ie is not None else "；利息费用没有取到，未扣（分红可能偏高）"
+    return round(max(abs(both) - max(ie or 0.0, 0.0), 0.0), 4), note + "。回购没有单列科目，未计；季报之后的分红未计"
+
+
 def implied_da(inc, bal, cf, periods) -> list[float]:
     """OCF 倒推 D&A：OCF − 净利润 + Δ经营性营运资本。累计折旧增量会被处置冲减，不用。"""
     out = []
@@ -800,6 +820,7 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
             f"中期口径为{_label}（非半年报）——季节性对冲的回测闸门（tests/backtest_hedge.py）"
             "只验证过半年报口径，一季报/三季报噪声更大，未对冲，费用率仍取近3年年报均值")
 
+    _paid, _paid_note = paid_since(cf, inc, interim)
     _tsur = _mean(ratio("营业税金及附加"), default=.005, what="税金及附加率")   # gen 与 judg 共用，只记一次截断
     return dict(
         meta=dict(code=code, name=q.get("name") or code, price=q["price"],
@@ -850,6 +871,8 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
                  disc_years=0.0, buyback_rate=0.0, buyback_price=round(float(q["price"]),2)),
         dcf=dict(rf=rf, erp=erp_in["value"], beta=round(beta,4), kd=kd,
                  wd=_wd, g=g_term, t_term=.25, midyear=1, roll=roll,
+                 # 净负债从年末推算到评估日：减期间自由现金流、加税后利息与实际分红（2026-12-24）
+                 paid=_paid, paid_note=_paid_note,
                  nonop=round(_v0(bal,"长期股权投资",last)+_v0(bal,"投资性房地产",last)+_v0(bal,"其他非流动金融资产",last), 4),
                  mi_mode=2,
                  # 终值 ROIC 默认收敛至 WACC + 溢价、终值 Beta 向 1（spec 2026-11-16）

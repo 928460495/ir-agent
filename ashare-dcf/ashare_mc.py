@@ -176,8 +176,12 @@ def simulate(inp: dict, P: dict) -> dict:
     pvtv=tv/(1+W)**(ny-0.5*MY)
     ev0=pv+pvtv
     rl=D["估值基准日滚动年数"]
-    ev=ev0*(1+W)**rl - fcff1*rl*(1+W)**(rl/2)
+    real=fcff1*rl*(1+W)**(rl/2)
+    ev=ev0*(1+W)**rl - real
     nd=(o["短期借款"]+o["一年内到期非流动负债"]+o["长期借款"]-o["货币资金"]-o["交易性金融资产"])
+    carry=((o["短期借款"]+o["一年内到期非流动负债"]+o["长期借款"])*G["有息负债利率"]
+           -o["货币资金"]*G["现金收益率"])*(1-tax)*rl
+    nd=nd-real+carry+D["期间已付分红与回购"]          # 与 verify.recompute 同式：年末净负债推算到评估日
     gx=ev-nd+D["非经营资产（加回）"]+F["net"]/(1+W)**F["disc"]
     mi=np.where(D["少数股东扣除方式"]==1, o["少数股东权益"], gx*D["少数股东利润占比"])
     ps=(gx-mi)/(o["总股本（亿股）"]+F["ns"])

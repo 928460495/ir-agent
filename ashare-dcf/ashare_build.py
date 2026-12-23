@@ -443,6 +443,7 @@ def build(cal: dict, path: str) -> dict:
         ("终值所得税率 t_term",DC["t_term"],PCT2,"默认法定 25%：永续期不假设税收优惠永存；低于 25% 须在判断项写明资格依据并签字"),
         ("期中折现开关（1=是 0=否）",DC["midyear"],"0","现金流全年均匀发生时取 1"),
         ("估值基准日滚动年数",DC["roll"],"0.000",f"{PR['annual'][-1][:4]}-12-31 → {M['asof']}"),
+        ("期间已付分红与回购（亿元）",DC.get("paid",0.0),NUM,DC.get("paid_note") or "年末到评估日实际付出的分红"),
         ("非经营资产（加回）",DC["nonop"],NUM,"长期股权投资+投资性房地产+其他非流动金融资产"),
         ("少数股东扣除方式（1=账面 2=价值）",DC["mi_mode"],"0","价值法按其利润分成折算"),
         ("少数股东利润占比",None,PCT2,"链接自上方自动校准值，避免两处副本发散"),
@@ -1101,7 +1102,15 @@ def _dcf_sheet(wb, cal, path):
     EVr=r;r=put(r,"企业价值 EV（滚动至评估日）",
                 f"=B{EV0}*(1+B{WCr})^B{RLr}-B{FFr}*B{RLr}*(1+B{WCr})^(B{RLr}/2)",NUM,True,
                 "滚动后须扣除基期年末至评估日已实现的自由现金流（按首年 FCFF 按比例摊，半期折现）")
-    NDr=r;r=put(r,"减：净负债（基期）",f"={A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期非流动负债']}+{A}!B{OR_[LT_LBL]}-{A}!B{OR_['货币资金']}-{A}!B{OR_['交易性金融资产']}")
+    ND0r=r;r=put(r,"净负债（基期年末）",f"={A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期非流动负债']}+{A}!B{OR_[LT_LBL]}-{A}!B{OR_['货币资金']}-{A}!B{OR_['交易性金融资产']}")
+    CYr=r;r=put(r,"期间税后净利息",
+                f"=(({A}!B{OR_['短期借款']}+{A}!B{OR_['一年内到期非流动负债']}+{A}!B{OR_[LT_LBL]})*{A}!B{GR['有息负债利率']}"
+                f"-{A}!B{OR_['货币资金']}*{A}!B{GR['现金收益率']})*(1-B{TXr})*B{RLr}",NUM,False,"首年利息口径 × 已过年数")
+    PDr=r;r=put(r,"期间已付分红与回购",f"={A}!B{DR['期间已付分红与回购（亿元）']}",NUM,False,"实际付出去的钱，离开了公司",True)
+    NBr=r;r=put(r,"净负债（基期年末 + 期间利息与分红，未减期间现金流）",f"=B{ND0r}+B{CYr}+B{PDr}",NUM,False,
+                "敏感性表用它：期间现金流在 EV 与净负债里一减一加，抵消")
+    NDr=r;r=put(r,"减：净负债（推算到评估日）",f"=B{NBr}-B{FFr}*B{RLr}*(1+B{WCr})^(B{RLr}/2)",NUM,False,
+                "期间自由现金流已从 EV 扣除，它留在公司里，减少净负债")
     NOr=r;r=put(r,"加：非经营资产",f"={A}!B{DR['非经营资产（加回）']}",NUM,False,"长期股权投资/投资性房地产/其他非流动金融资产",True)
     # 净负债按【基期】计量 → 未来募资的现金对 EV 不可见，必须在桥里单列，否则股本增加而权益不变 = 假稀释。
     FNr=r;r=put(r,"加：增发募资净额（现值）",
@@ -1124,7 +1133,7 @@ def _dcf_sheet(wb, cal, path):
     IEr=r;r=put(r,"现价隐含归母股权价值",f"=B{PRr}*B{SHr}",NUM,True)
     IGr=r;r=put(r,"现价隐含全体股东权益价值",f"=IF(B{MMr}=1,B{IEr}+{A}!B{OR_['少数股东权益']},B{IEr}/(1-B{MSr}))")
     IVr=r;r=put(r,"现价隐含 EV（评估日）",f"=B{IGr}+B{NDr}-B{NOr}-B{FNr}",NUM,True)
-    IZr=r;r=put(r,"现价隐含 EV（折回基期年末）",f"=B{IVr}/(1+B{WCr})^B{RLr}")
+    IZr=r;r=put(r,"现价隐含 EV（折回基期年末）",f"=(B{IVr}+B{FFr}*B{RLr}*(1+B{WCr})^(B{RLr}/2))/(1+B{WCr})^B{RLr}")
     ITr=r;r=put(r,"现价隐含终值现值",f"=B{IZr}-B{S1}")
     IMr=r;r=put(r,"现价隐含终值 TV",f"=B{ITr}*(1+B{WCr})^({NY}-0.5*B{MYr})")
     IXr=r;r=put(r,"现价隐含 终值FCFF 倍数",f"=B{IMr}/B{TFr}",MX,True)
@@ -1150,15 +1159,14 @@ def _dcf_sheet(wb, cal, path):
             tf=(f"$B${TEr}*(1+{col}${SHROW})*(1-$B${TTr})"
                 f"*(1-{col}${SHROW}/({roic}))")
             tvpv=f"({tf})/({wt}-{col}${SHROW})/(1+$A{r})^({NY}-0.5*$B${MYr})"
-            ev=(f"(({pv})+{tvpv})*(1+$A{r})^$B${RLr}"
-                f"-$B${FFr}*$B${RLr}*(1+$A{r})^($B${RLr}/2)")
-            gx=f"({ev}-$B${NDr}+$B${NOr}+$B${FNr})"
+            ev=f"(({pv})+{tvpv})*(1+$A{r})^$B${RLr}"      # 期间现金流不扣，净负债也不减它（NBr）
+            gx=f"({ev}-$B${NBr}+$B${NOr}+$B${FNr})"
             eq=f"{gx}*(1-IF($B${MMr}=1,0,$B${MSr}))-IF($B${MMr}=1,{A}!$B${OR_['少数股东权益']},0)"
             f=f"=({eq})/$B${SHr}"
             cc=w.cell(r,2+i,f); cc.font=F_FX; cc.number_format=CNY
         r+=1
     r+=1
-    _engine(wb, cal, dict(WC=WCr,GT=GTr,MY=MYr,TT=TTr,RL=RLr,ND=NDr,NO=NOr,MM=MMr,MS=MSr,SH=SHr,
+    _engine(wb, cal, dict(WC=WCr,GT=GTr,MY=MYr,TT=TTr,RL=RLr,ND=NBr,NO=NOr,MM=MMr,MS=MSr,SH=SHr,
                           BE=BEr,BT=BTr,ER=ERPr,WD=WDr,
                           FN=FNr,PS=PSr,PR=PRr,EV0=EV0,SHROW=SHROW,GSTART=r))
     _ratios(wb, cal, dict(WC=WCr,TT=TTr))
@@ -1323,8 +1331,8 @@ def _engine(wb, cal, D_):
                 w[f"{SC['TV']}{r}"]=f"={SC['TF']}{r}/({wt}-{gtexp})"
                 w[f"{SC['PVTV']}{r}"]=f"={SC['TV']}{r}/(1+{wexp})^({NY}-0.5*$B${AR_['期中折现开关']})"
                 w[f"{SC['EV0']}{r}"]=f"={SC['PV']}{r}+{SC['PVTV']}{r}"
-                w[f"{SC['EV']}{r}"]=(f"={SC['EV0']}{r}*(1+{wexp})^$B${AR_['滚动年数']}"
-                                     f"-{yc(1,7)}{r}*$B${AR_['滚动年数']}*(1+{wexp})^($B${AR_['滚动年数']}/2)")
+                # 期间现金流不在这里扣，锚点「净负债」也没减它，两边抵消
+                w[f"{SC['EV']}{r}"]=f"={SC['EV0']}{r}*(1+{wexp})^$B${AR_['滚动年数']}"
                 w[f"{SC['GX']}{r}"]=(f"={SC['EV']}{r}-$B${AR_['净负债']}+$B${AR_['非经营资产']}"
                                      f"+$B${AR_['募资净额现值']}")
                 w[f"{SC['MI']}{r}"]=f"=IF($B${AR_['少数股东方式']}=1,$B${AR_['账面少数股东权益']},{SC['GX']}{r}*$B${AR_['少数股东占比']})"

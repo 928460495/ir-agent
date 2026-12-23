@@ -187,6 +187,8 @@ def read_inputs(path):
     dcf["终值 ROIC 处理"] = _opt("终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）", 1.0)
     dcf["终值 Beta（向 1 收敛）"] = _opt("终值 Beta（向 1 收敛）", dcf["Beta（5年"])
     # 研发资本化（spec 2026-11-24）。旧工作簿没有这几行：开关 0、无形部分恒 0 —— IC 退回旧口径
+    # 净负债推算到评估日（2026-12-24）。旧工作簿没有这一行：按没有分红读
+    dcf["期间已付分红与回购"] = _opt("期间已付分红与回购（亿元）", 0.0)
     dcf["研发资本化开关"] = _opt("研发资本化开关（1=开 0=关）", 0.0)
     dcf["研发摊销年限"] = _opt("研发摊销年限（年）", 5.0)
     dcf["期初研发资本"] = _opt("期初研发资本", 0.0)
@@ -384,14 +386,19 @@ def recompute(inp):
     pv=sum(rows[i]["fcff"]/(1+w)**(i+1-0.5*my) for i in range(ny))
     pvtv=tv/(1+w)**(ny-0.5*my); ev0=pv+pvtv
     rl=D["估值基准日滚动年数"]
-    ev=ev0*(1+w)**rl - rows[0]["fcff"]*rl*(1+w)**(rl/2)   # 扣除期间已实现 FCFF
-    nd=src["短期借款"]+src["一年内到期非流动负债"]+src["长期借款"]-src["货币资金"]-src["交易性金融资产"]
+    real=rows[0]["fcff"]*rl*(1+w)**(rl/2)       # 期间已实现 FCFF：从 EV 里出去，留在公司的现金里
+    ev=ev0*(1+w)**rl - real
+    nd0=src["短期借款"]+src["一年内到期非流动负债"]+src["长期借款"]-src["货币资金"]-src["交易性金融资产"]
+    # 评估日净负债 = 年末净负债 − 期间 FCFF + 期间税后利息 + 实际付出的分红（只有付出去的钱才离开公司）
+    carry=((src["短期借款"]+src["一年内到期非流动负债"]+src["长期借款"])*G["有息负债利率"]
+           -src["货币资金"]*G["现金收益率"])*(1-t)*rl
+    nd=nd0-real+carry+D["期间已付分红与回购"]
     fin_pv=F["net"]/(1+w)**F["disc"]      # 净负债按基期计量 → 募资现金对 EV 不可见，必须单列
     gx=ev-nd+D["非经营资产（加回）"]+fin_pv
     mi_ded=src["少数股东权益"] if D["少数股东扣除方式"]==1 else gx*D["少数股东利润占比"]
     eqv=gx-mi_ded; ps=eqv/(src["总股本（亿股）"]+F["ns"])
     return rows, dict(wacc=w,wacc_term=w_t,roic_calc=roic_calc,ke=ke,ic=ic,ic_rep=ic_rep,nopat_adj=nopat_adj,roic=roic,rr=rr,tf=tf,tv=tv,pv=pv,pvtv=pvtv,
-                      ev0=ev0,ev=ev,nd=nd,gx=gx,mi=mi_ded,eq=eqv,ps=ps,fin_pv=fin_pv)
+                      ev0=ev0,ev=ev,nd=nd,nd0=nd0,gx=gx,mi=mi_ded,eq=eqv,ps=ps,fin_pv=fin_pv)
 
 def verify_all_scenarios(path, quiet=False, values=None):
     """三档情景全部验算——read_inputs 只读 B6 指向的那一档，Bull/Bear 原本从未被覆盖。
@@ -483,7 +490,7 @@ def verify(path, quiet=False):
                     ("终值 ROIC（生效）",dv["roic"]),("终值 WACC",dv["wacc_term"]),
                     ("稳态再投资率",dv["rr"]),("终值 FCFF",dv["tf"]),
                     ("终值 TV",dv["tv"]),("明确期 FCFF 现值合计",dv["pv"]),("终值现值 PV(TV)",dv["pvtv"]),
-                    ("企业价值 EV（滚动",dv["ev"]),("加：增发募资净额",dv["fin_pv"]),
+                    ("企业价值 EV（滚动",dv["ev"]),("减：净负债",dv["nd"]),("加：增发募资净额",dv["fin_pv"]),
                     ("归属全体股东权益价值",dv["gx"]),
                     ("减：少数股东权益",dv["mi"]),("归母股权价值",dv["eq"]),("每股内在价值",dv["ps"])]:
         try: chk(pfx,"5_DCF",f"B{_find(dm,pfx)}",ref)

@@ -49,6 +49,7 @@ INCOME = {
     "rd_expense": "研发费用",
     "operating_tax_surcharge": "营业税金及附加",
     "finance_expense": "财务费用",
+    "interest_expense_fe": "利息费用",          # 从「分配股利…偿付利息」里分出分红要减它
     "other_income": "其他收益",
     "investment_income": "投资收益",
     "fairvalue_change_income": "公允价值变动收益",
@@ -103,6 +104,7 @@ CASHFLOW = {
     "cf_operating": "经营活动产生的现金流量净额",
     "cf_investing": "投资活动产生的现金流量净额",
     "cf_financing": "筹资活动产生的现金流量净额",
+    "dividend_interest_paid": "分配股利、利润或偿付利息支付的现金",
     "capex": "购建固定资产、无形资产和其他长期资产所支付的现金",
     "depreciation_fixed_asset": "固定资产折旧、油气资产折耗、生产性生物资产折旧",
     "amortization_intangible": "无形资产摊销",
