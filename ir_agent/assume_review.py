@@ -187,6 +187,9 @@ RULES = """你是研究总监，正在审核一份 **DCF 判断项**（营收与
   稳态毛利率与费用率应参照同业成熟公司；终值ROIC溢价体现护城河（参照 3%），过高等于把超额回报永续化。
 - 营业利润率（合成类）：代码给的三档路径（毛利率 − 各费用率）是否与历史趋势衔接、是否单调拉开；
   稳态营业利润率（后果类）：放到同业成熟水平下看是否可能。
+- 公司已公布事项（代码事实里有对照表时；写进对应因子的「取值」或「补充」）：**指引只作对照**，不能单独当依据，也不要求改数去
+  凑；看差距的理由是否成立。剥离或并购、天数、已公布实际数是事实：对哪一年有影响、那一年的取值与理由有没有交代。表里写
+  「没有取到」时，不能推断公司没有公布。
 
 """
 RULES += "\n" + RP.REVIEW_NUMBERS + "\n" + RP.REVIEW_BASIS + "\n" + RP.REVIEW_FORMAT
@@ -257,6 +260,9 @@ def facts_for_judge(a, *, balances=(), ledger=None, as_of=None, anchor=None,
                                                               **{f.label: f.unit for f in m.factors}})]
     if a.method_review:
         lines += ["", "【方法论审核遗留】"] + list(a.method_review)
+    if a.disclosed:
+        from ir_agent import disclosed as DI
+        lines += ["", "【公司已公布事项】", *DI.lines(a.disclosed, a.disclosed_rows)]
     if m is not None and ledger is not None:
         decl = MR.ledger_decl_lines(m, ledger=ledger, as_of=as_of)
         if decl:
@@ -536,6 +542,9 @@ def code_issues(draft: str, *, hay: str, catalog: str = "", history: str = "",
 
     # 4. 理由与取值差 100 倍、同一项同一年填了两次（第二批第 4 项）
     out: list[Verdict] = unit_checks.row_verdicts(draft, view._m() if view is not None else None)
+    if view is not None and view.disclosed:            # 5. 与公司已公布事项的对照（第二批第 2 项）
+        from ir_agent import disclosed as DI
+        out += DI.issues(draft, view.disclosed, view.disclosed_rows)
     sources = [x for x in (hay, catalog, history, *extra) if x]
     owns = _own_values(draft)
     for k, sent, text, own, is_row in _checked_sentences(draft):
@@ -641,6 +650,9 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
     extra.append(year_frame)
     extra += [f"{k} = {bv.value}" for k, bv in (ledger_bases or {}).items()]
     extra += [f"{b.subject} {b.bear} {b.mid} {b.bull} {b.note}" for b in balances or ()]
+    if judg.get("disclosed"):
+        from ir_agent import disclosed as DI
+        extra.append(DI.prompt(judg["disclosed"]))
     last: list = [None]                      # 最后一次读得出的稿（停下时当底稿）
     seen = {"draft": ""}                     # 当前稿原文：未核数字事实按它编句号
 
@@ -657,6 +669,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         a.factor_data = dict(factor_data or {})
         a.base_margin = base_margin
         a.method_review = list(method_review or [])
+        a.disclosed = judg.get("disclosed") or {}
         a.normal_tax = (judg or {}).get("tax")
         facts = assume.check(a, len(labels), ledger=ledger, body=body, as_of=as_of,
                              decomps=decomps, base_margin=base_margin, anchor=anchor,

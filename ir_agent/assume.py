@@ -309,6 +309,9 @@ def to_json(a: "AssumptionSet", **extra) -> dict:
             for k, v in a.base_values.items()}
     if a.anchor_explain:
         out["anchor_explain"] = a.anchor_explain       # 可选键，schema 版本不变
+    if a.disclosed:                                    # 公司已公布事项与逐条对照（网站的对照表用）
+        out["disclosed"] = {**a.disclosed, "rows": a.disclosed_rows}
+        out["gap_reasons"] = a.gap_reasons
     return out
 
 
@@ -380,6 +383,9 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
         a.opex_rows = [OJ.row_from_dict(x, edits) for x in d.get("opex_rows") or []]
         a.steady_rows = [OJ.row_from_dict(x, edits) for x in d.get("steady_rows") or []]
     a.anchor_explain = str(d.get("anchor_explain") or "")
+    a.disclosed = {k: v for k, v in (d.get("disclosed") or {}).items() if k != "rows"}
+    a.disclosed_rows = list((d.get("disclosed") or {}).get("rows") or [])
+    a.gap_reasons = {k: str(v).strip() for k, v in (d.get("gap_reasons") or {}).items() if str(v or "").strip()}
     return a, edits
 
 
@@ -457,6 +463,10 @@ class AssumptionSet:
     # 分解模式：首年因子按真实判断填，合成与锚定值对不上时填写者写的「锚定说明」（#3，2026-12-02）。
     # 代码把偏差连同这句交审核者，不要求因子凑出锚定值。
     anchor_explain: str = ""
+    # 公司已公布事项（`disclosed`，第二批第 2 项）、「差异: 编号 | 理由」、逐条对照（派生量，check() 重算）
+    disclosed: dict = field(default_factory=dict)
+    gap_reasons: dict = field(default_factory=dict)
+    disclosed_rows: list = field(default_factory=list)
 
     def _m(self) -> FormulaModel | None:
         if self.model is None and self.decomps:
@@ -551,6 +561,9 @@ class AssumptionSet:
             lines += [f"🔎 **{FR.summary_line(self.final)}**", ""]
             if items := FR.item_lines(self.final):
                 lines += items + [""]
+        if self.disclosed:
+            from ir_agent import disclosed as DI
+            lines += ["📣 " + x if i == 0 else x for i, x in enumerate(DI.lines(self.disclosed, self.disclosed_rows))] + [""]
         m = self._m()
         if m is not None and not m.legacy:
             lines += self._describe_formula()
@@ -890,6 +903,8 @@ def parse(text: str, years: int,
     """
     from ir_agent import opex_judg as OJ
 
+    from ir_agent import disclosed as DI
+    text, reasons = DI.split_reasons(text)
     explain = anchor_explain_of(text)
     text = "\n".join(x for x in text.splitlines() if not _ANCHOR_EXPLAIN_RE.match(x))
     market = "us" if us else "cn"
@@ -899,7 +914,7 @@ def parse(text: str, years: int,
     a.market = market
     a.opex_rows, a.steady_rows, notes = OJ.parse(mine, market, min(years, OJ.JUDGED_YEARS))
     a.read_notes += notes
-    a.anchor_explain = explain
+    a.anchor_explain, a.gap_reasons = explain, reasons
     return a
 
 
@@ -1932,6 +1947,7 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     依据、比对平衡点 —— 只是结论从「抛错退回」变成「记成事实」。第二阶段
     `run_valuation` 也调它：那里只看 `blocking`（算不下去才停），不看 `problems`。
     """
+    from ir_agent import disclosed as DI
     facts = Facts(problems=list(a.read_notes))
     a.anchor_y1 = anchor_y1_of(anchor)
     model = as_model(decomps)
@@ -1956,6 +1972,7 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
                               f"（{a.implied.describe()}）")
     facts.problems += _basis_problems(a, ledger=ledger, body=body, as_of=as_of,
                                       decomps=decomps)
+    a.disclosed_rows = DI.compare(a.disclosed, _base_path(a) if not facts.blocking else None, a.gap_reasons)
     from ir_agent import opex_judg as OJ
     ob, op = OJ.check(a)
     facts.blocking += ob
@@ -1965,6 +1982,21 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     facts.problems += [f"单位提示：{x}" for x in a.unit_hints]
     a.facts = facts
     return facts
+
+
+def _base_path(a: AssumptionSet) -> dict | None:
+    """中性档逐年的营收增速与毛利率（首年有锚定时已是锚定值），给已公布事项对照用。算不出返回 None。"""
+    years = [int(m.group(0)) for x in a.labels if (m := re.search(r"20\d\d", str(x)))]
+    try:
+        g, m = (synthesize(a, Case.BASE, a.base_margin if a.base_margin is not None else Decimal(0), a.margin_bases)
+                if a._m() is not None else (a.path("growth", Case.BASE), a.path("gm", Case.BASE)))
+    except AssumeFailed:
+        return None
+    g, m = [float(x) for x in g], [float(x) for x in m]
+    if a.anchor_y1 is not None and g and m:
+        g[0], m[0] = float(a.anchor_y1[0]), float(a.anchor_y1[1])
+    n = min(len(years), len(g), len(m))
+    return {"years": years[:n], "growth": g[:n], "gm": m[:n], "revenue": a.disclosed.get("base_revenue")}
 
 
 def _basis_problems(a: AssumptionSet, *, ledger: FactLedger, body: str,
@@ -2551,6 +2583,9 @@ def build_prompt(judg: dict, labels: list[str], context: str,
         head = _formula_head(m, factor_data or {}, ledger_bases)
     from ir_agent import opex_judg as OJ
     head = head + "\n\n" + OJ.prompt_section("us" if us else "cn", judg)
+    if judg.get("disclosed"):
+        from ir_agent import disclosed as DI
+        head = head + "\n\n" + DI.prompt(judg["disclosed"])
     if anchor_y1_of(anchor) is not None:
         head = _anchor_prompt(anchor, decomposed=m is not None) + "\n\n" + head
     if year_frame:

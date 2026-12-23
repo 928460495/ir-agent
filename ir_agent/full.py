@@ -2883,7 +2883,7 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
     tested = (backtest.summary(a.residuals, a.model)
               if getattr(a, "residuals", None) and getattr(a, "model", None) is not None else "")
     if (not unverified and not estimated and not anchor_note and not rebased
-            and not anchored and not anchor_doubt and not tested):
+            and not anchored and not anchor_doubt and not tested and not getattr(a, "disclosed", None)):
         return "", ""
 
     says: list[str] = []
@@ -2928,9 +2928,15 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
                      + "。不要把它们写得与有确凿出处的判断项同等确定。")
     if info:
         parts.append("**估值一节还需如实说明**：" + "；".join(info) + "。")
+    if (known := getattr(a, "disclosed", None)):     # 对照表在附录；正文只交代口径，不带数字（第二批第 2 项）
+        parts.append("**公司已公布事项与假设的逐条对照列在附录**：指引只作对照，不能写成估值依据"
+                     + ("；这次没有取到，正文不要写成公司没有公布" if known.get("status") == "failed" else "") + "。")
     prompt_line = "".join(parts)
 
     body: list[str] = ["", "---", "", "## ⚠ 判断项依据核验", ""]
+    if known:
+        from ir_agent import disclosed as DI
+        body += DI.lines(known, a.disclosed_rows) + [""]
     if anchor_doubt:
         body += [f"**锚定疑点：{anchor_doubt}。**", ""]
         # 规则只在疑点旁单独给：有 anchor_note 时那句里已带规则；只有规则、别无可说时不留 ⚠ 附录
@@ -3851,7 +3857,7 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
         factor_data=factor_data, balances=sb.balances,
         balance_doubts=list(getattr(sb, "doubts", None) or []),
         method_review=_method_review_lines(out, meth),
-        final_judge=final_judge, final_model=final_model, notes=skipped)
+        final_judge=final_judge, final_model=final_model, notes=skipped, model=model)
     if aerr:
         skipped.append(aerr)
     _save_state(out, code, r, as_of, md, pr, reviewed_by=reviewed_by)
@@ -3922,7 +3928,7 @@ def _anchor_banner(cal: dict, labels: list[str], rebased: bool = False) -> str:
 def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
                          decomps=None, factor_data=None, balances=None,
                          method_review=None, balance_doubts=None, final_judge=None,
-                         final_model: str = "none", notes: list | None = None) -> str:
+                         final_model: str = "none", notes: list | None = None, model=None) -> str:
     """校准 → AI 填判断项 → AI 审核 → 写出待核实清单。返回失败或保留说明。
 
     `decomps`/`factor_data` 给定时按因子分解填写（方法论预研 + 定向采集的
@@ -3958,6 +3964,9 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     latest_annual = _latest_annual_period(r.ledger, as_of)
     base_margin = (_fact_value(r.ledger, "gross_margin", latest_annual, as_of)
                   if latest_annual else None)
+    cal["judg"]["disclosed"] = _disclosed(code, r, out, as_of, cal, model, payer=client)
+    if notes is not None and (line := _disclosed_note(cal["judg"]["disclosed"])):
+        notes.append(line)
     # 审核者的账本事实目录：原判断项假设辩论靠它发现过「应付账款天数在同业 17
     # 分位，证伪了『对供应商占款强』」—— 辩论并进审核者，这份资料一起交过去。
     try:
@@ -4025,6 +4034,23 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     arts[ASSUMPTIONS_ART] = str(out / ASSUMPTIONS_MD)
     arts["判断项审核各轮记录"] = str(out / ASSUMPTIONS_ROUNDS_MD)
     return _assumption_caveat_note(a)
+
+
+def _disclosed(code: str, r, out: Path, as_of: date, cal: dict, model, payer=None) -> dict:
+    """公司已公布事项（第二批第 2 项）：读第一步落盘的公告全文，一次小模型调用整理，代码核对。任何失败都不拦。"""
+    from ir_agent import assume, disclosed as DI
+    docs = getattr(getattr(r, "corpus", None), "docs", None) or []
+    client = _client_for(out, "disclosed", role="disclosed", model=model, retries=1)
+    d = DI.load_or_extract(out, client, docs, as_of=as_of, us=False, company=code)
+    rev = assume._base_revenue_of(cal)
+    if payer is not None and hasattr(payer, "total_cost_usd"):      # 这一小笔并进本步总花费
+        payer.total_cost_usd += getattr(client, "total_cost_usd", 0.0)
+    return {**d, "base_revenue": float(rev) if rev is not None else None}
+
+
+def _disclosed_note(d: dict) -> str:
+    from ir_agent import disclosed as DI
+    return DI.note(d, [])
 
 
 def _write_final_record(rec, out: Path, arts: dict, notes: list | None) -> None:
@@ -4323,6 +4349,10 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
                          decomps=a._m(), base_margin=base_margin,
                          anchor=anchor)
     _stop_if_uncomputable(facts)
+    if a.disclosed:                       # 人在门③ 改过数后按现值重新对照：只提示，不拦
+        from ir_agent import disclosed as DI
+        if (line := DI.note(a.disclosed, a.disclosed_rows)):
+            skipped.append(line)
     skipped += [f"单位提示：{x}" for x in a.unit_hints]
     if hasattr(a.model, "hay") and not a.model.legacy:
         _attach_hay(a, r)

@@ -18,7 +18,7 @@ BASE = ["NVDA", "--year", "2026"]
 
 @pytest.mark.real_finals
 def test_默认表():
-    assert models.DEFAULTS == {"collect": "sonnet", "judgment": "sonnet", "patch": "haiku",
+    assert models.DEFAULTS == {"collect": "sonnet", "judgment": "sonnet", "patch": "haiku", "disclosed": "haiku",
                                "default": "sonnet", "final_judgment": "opus", "final_report": "opus"}
     assert models.resolve(None, "patch") == "haiku" and models.resolve(None, "final_report") == "opus"
 
@@ -109,7 +109,7 @@ def test_各阶段客户端的角色():
             got[n.args[1].value] = (role, "tools" in kw)
     assert got == {"analyse": ("default", False), "analyse-web": ("collect", True), "brief": ("default", False),
                    "brief-method": ("default", True), "brief-web": ("collect", True),
-                   "assume": ("judgment", False), "value": ("default", False), "value-patch": ("patch", False)}
+                   "assume": ("judgment", False), "disclosed": ("disclosed", False), "value": ("default", False), "value-patch": ("patch", False)}
 
 
 def test_阶段二_预研用默认模型_因子采集用采集模型_花费都计入(tmp_path, monkeypatch):
