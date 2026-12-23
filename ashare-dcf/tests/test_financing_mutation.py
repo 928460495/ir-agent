@@ -40,5 +40,5 @@ mut("03_筹资净额漏募资", lambda wb: wb["4_现金流量表"].__setitem__("
 mut("04_短贷漏定向偿还", lambda wb: wb["3_资产负债表"].__setitem__("H18","='3_资产负债表'!G18+'4_现金流量表'!H18"))
 mut("05_DCF股本漏增发", lambda wb: (lambda w,m: w.cell(m["总股本（亿股，含增发）"],2,"='1_假设'!B99"))(wb["5_DCF"],rowmap(wb["5_DCF"])))
 mut("06_权益桥漏募资净额", lambda wb: (lambda w,m: w.cell(m["归属全体股东权益价值"],2,
-        f"=B{m['企业价值 EV（滚动至评估日）']}-B{m['减：净负债（基期）']}+B{m['加：非经营资产']}"))(wb["5_DCF"],rowmap(wb["5_DCF"])))
+        f"=B{m['企业价值 EV（滚动至评估日）']}-B{m['减：净负债（推算到评估日）']}+B{m['加：非经营资产']}"))(wb["5_DCF"],rowmap(wb["5_DCF"])))
 mut("07_EPS漏摊薄", lambda wb: wb["2_利润表"].__setitem__("H24","=H23/'1_假设'!$B$53"))
