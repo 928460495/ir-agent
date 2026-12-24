@@ -31,6 +31,7 @@ ADOPT, PART, REJECT = "采用", "部分采用", "不采用"
 DECISIONS = (PART, REJECT, ADOPT)
 MAX = 5
 ITEM = "前面分析的结论没有回应"                       # 审核意见的名称；处理办法见 full._assume_gate
+LOST = "原来的结论没有记下"                          # 作废的旧回应找不到原标题时
 KEY = "handoff_replies"                              # assumptions.json 里人可以改的那一块
 
 FORMAT = f"交接: <结论> | <{'|'.join(TARGETS)}> | <第N年|第N-M年|稳态|—> | <{'|'.join(WAYS)}|—> | <幅度与算法，或「无法量化：原因」> | <依据>"
@@ -198,8 +199,10 @@ def wrong_replies(d) -> str:
 
 
 def clean_replies(d: dict | None) -> dict:
-    """人手写的：值一律当文字读，去掉多余空格。"""
-    return {str(k).strip(): {x: _empty(str("" if v.get(x) is None else v[x]).strip()) for x in ("decision", "reason", "factor", "years", "effect")}
+    """人手写的：值一律当文字读，去掉多余空格。`title`、`module` 可不写；写了，结论以后改掉时作废列表用它。"""
+    text = lambda v, x: _empty(str("" if v.get(x) is None else v[x]).strip())
+    return {str(k).strip(): {**{x: text(v, x) for x in ("decision", "reason", "factor", "years", "effect")},
+                             **{x: text(v, x) for x in ("title", "module") if text(v, x)}}
             for k, v in (d or {}).items()}
 
 
@@ -280,7 +283,8 @@ def rows(d: dict, replies: dict, names: list[str] | None = None) -> list[dict]:
             row["hints"].append(f"「{r['factor']}」" + ("三种情景取同一个值，写了采用也不会起作用" if fixed else "不在这次的判断项里"))
         else:
             row["used"] = used if names is not None else [r["factor"]]
-        if not (years_of(r["years"]) or "稳态" in r["years"]):
+        row["reply_years"] = r["years"] or it["years"]    # 没写年份：就是结论自己的年份
+        if not (years_of(row["reply_years"]) or "稳态" in row["reply_years"]):
             row["hints"].append("没写清哪几年")
         a, b = {"提高": 1, "降低": -1}.get(it["way"], 0), _sign(r["effect"])
         if a and b and a != b and it["target"] in (r["factor"], *(row.get("used") or [])):
@@ -312,14 +316,20 @@ def unknown(d: dict, replies: dict) -> list[str]:
     return [k for k in replies or {} if k not in have]
 
 
+def _titled(x: dict) -> dict:
+    """作废的旧回应总要说得出是哪一条：标题没存下就直说，来自哪份稿子看编号的字母。"""
+    module = next((m for m, letter in _LETTER.items() if str(x.get("id") or "").startswith(letter)), "")
+    return {**x, "title": x.get("title") or LOST, "module": x.get("module") or module}
+
+
 def sync(d: dict, replies: dict, now: list[dict]) -> tuple[dict, dict, list[dict]]:
     """稿子改过以后重新对照 → (新的表, 还对得上的回应, 这次新对不上的)。
 
     编号由内容算出，所以对得上 = 结论一个字没变（标点、空格除外）。对不上的回应不删，移进 `stale` 并写明原来说的是哪一条。"""
     ids, was = {x["id"] for x in now}, {x["id"]: x for x in d.get("items") or []}
-    gone = [{"id": k, "title": was.get(k, {}).get("title", ""), "module": was.get(k, {}).get("module", ""), **v}
+    gone = [_titled({"id": k, "title": was.get(k, {}).get("title", ""), "module": was.get(k, {}).get("module", ""), **v})
             for k, v in replies.items() if k not in ids and (v.get("decision") or v.get("reason"))]
-    old = [x for x in d.get("stale") or [] if x.get("id") not in ids | {g["id"] for g in gone}]
+    old = [_titled(x) for x in d.get("stale") or [] if x.get("id") not in ids | {g["id"] for g in gone}]
     back = {x["id"]: {k: str(x.get(k) or "") for k in ("decision", "reason", "factor", "years", "effect")}
             for x in d.get("stale") or [] if x.get("id") in ids and x["id"] not in replies}      # 稿子改回去了：原来的回应又对得上
     new = {**d, "schema": SCHEMA, "items": now, "stale": old + gone}
@@ -351,7 +361,7 @@ def describe(todo: list[dict], where: str, gone: list[dict] = ()) -> str:
                 f"怎么处理：在 {where} 的 {KEY} 里给每个编号写 decision（{ADOPT} 或 {REJECT}）和 reason（理由）。写了就能继续，不要求改数。"]
     if gone:
         out += ["以下回应对应的结论已经改了或删了，没有沿用，原文留在 handoff.stale：",
-                *(f"- {x['id']}（{x['module'] or '不明'}：{x['title'] or '原来的结论没有记下'}）：{x['decision']}，{x['reason']}" for x in gone)]
+                *(f"- {x['id']}（{x['module'] or '不明'}：{x['title'] or LOST}）：{x['decision']}，{x['reason']}" for x in gone)]
     return "\n".join(out)
 
 

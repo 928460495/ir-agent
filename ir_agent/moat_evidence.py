@@ -57,7 +57,7 @@ def _year(ledger, period: str, as_of: date) -> dict:
         row["roic"] = float(got["operating_profit"].value * (1 - rate)) / row["invested"]
         row["note"] = "没有有息负债，利息按零算"
     if row["roic"] is not None and abs(row["roic"]) > 1:
-        row["why"] = "投入资本太小，回报率没有意义"
+        return {**row, "roic": None, "why": "投入资本太小，回报率没有意义"}      # 不留 -122998.82% 这样的数
     return row
 
 

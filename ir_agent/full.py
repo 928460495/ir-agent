@@ -4399,7 +4399,7 @@ def _assume_left(out: Path) -> list[dict]:
             return (names[hit].short, "基期") if hit else None
         return None
 
-    # 逐条看：理由写在 gap_reasons 里，或改到了这条差距对应的中性值，才算处理；改别的数不算
+    # 逐条看：理由写在 gap_reasons 里，或改到了这条差距对应的中性值（至少 0.05 个百分点），才算处理；改别的数不算
     path0, path1 = assume.path_for_diff(old), assume.path_for_diff(a)
     owed = [r for r in disclosed.missing(old.disclosed_rows)
             if r["id"] not in a.gap_reasons and not disclosed.touched(r, old.disclosed, path0, path1)]
@@ -4419,7 +4419,7 @@ def _assume_left(out: Path) -> list[dict]:
         keys = [k for s in x.get("sentences") or [] if (k := key(s)) in then]
         return any(now.get(k) != then[k] for k in keys) if keys else now != then
     return [{**x, "why_open": "还有差距没写理由",
-             "how": f"在 {ASSUMPTIONS_JSON} 的 gap_reasons 里给 {owed_ids} 各写一句理由，或改这几条对应年份的中性值（改别的数不算）"}
+             "how": f"在 {ASSUMPTIONS_JSON} 的 gap_reasons 里给 {owed_ids} 各写一句理由，或改这几条对应年份的中性值（至少 0.05 个百分点，改别的数不算）"}
             if is_gap(x) and owed else x for x in rulings.open_items(out, "DCF判断项", changed)]
 
 

@@ -110,7 +110,7 @@ def test_代码只提示的几种疑点(tmp_path):
     assert "不在" in _hint(d, i, **{**ok, "factor": "天气"})[0]
     assert "不会起作用" in _hint(d, i, **{**ok, "factor": "永续增长率"})[0]
     assert "方向相反" in _hint(d, i, **{**ok, "effect": "+1pp"})[0]
-    assert "哪几年" in _hint(d, i, **{**ok, "years": ""})[0]
+    assert _hint(d, i, **{**ok, "years": ""}) == [] and "哪几年" in _hint(d, i, **{**ok, "years": "以后"})[0]     # 没写：用结论自己的年份
 
 
 def test_同一因子同一年落了两条_提示重复(tmp_path):

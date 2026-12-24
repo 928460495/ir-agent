@@ -176,3 +176,64 @@ def test_一月结束的财年_公司叫作上一年_句子留下():
     assert C.add_passages(C.Concentration(), s, 2026, early=True).passages == [s]
     assert C.add_passages(C.Concentration(), s, 2026).passages == []
     assert C.add_passages(C.Concentration(), "No customer accounted for 10% of revenue in 2025.", 2026, early=True).none == []
+
+
+# ── 副本试跑（2026-12-24）后改的四处 ─────────────────────────────
+
+def _gap(metric="毛利率", then=(.40, .40), now=(.40, .40), years=(2026, 2027), year=2027, key=None):
+    from ir_agent import disclosed as DI
+    key = key or ("gm" if metric == "毛利率" else "growth")
+    path = lambda v: {"years": list(years), "gm": [.4, .4], "growth": [.05, .05], key: list(v)}
+    d = {"items": [{"id": "D1", "metric": metric, "year": year}]}
+    return DI.touched({"id": "D1", "metric": "毛利率" if metric == "毛利率" else "营收增速", "period": f"{year}全年"}, d, path(then), path(now))
+
+
+def test_差距理由_连带的极小变化不算改到():
+    assert not _gap(now=(.40, .400004)) and not _gap(now=(.40, .4004))
+    assert _gap(now=(.40, .4005)) and _gap(now=(.40, .3995)) and _gap(now=(.40, .42))      # 正好 0.05 个百分点就算
+    assert not _gap(now=(.45, .40))                                                        # 别的年份
+    assert not _gap("营收增速", (.05, .05), (.05, .0504)) and _gap("营收增速", (.05, .05), (.05, .0506))
+    assert _gap("营收", (.05, .05), (.06, .05)) and not _gap("营收", (.05, .05), (.0501, .05))   # 金额由前面几年累乘
+
+
+def _row(years, reply_years, target="销量", decision="采用"):
+    it = {"id": "M1a2b", "module": "宏观", "title": "甲", "target": target, "years": years, "way": "降低", "size": "无法量化：x", "basis": "",
+          "need_reply": True}
+    return H.rows(H.block([it]), {"M1a2b": {"decision": decision, "reason": "已下调", "factor": "销量", "years": reply_years, "effect": ""}}, ["销量"])[0]
+
+
+def test_回应没写年份_就用结论自己的年份():
+    r = _row("第2-3年", "")
+    assert r["hints"] == [] and r["reply_years"] == "第2-3年"
+    assert _row("第2-3年", "第4年")["reply_years"] == "第4年"
+    assert _row("", "")["hints"] == ["没写清哪几年"] and _row("第2年", "以后")["hints"] == ["没写清哪几年"]
+    assert _row("第2年", "", decision="不采用")["reply_years"] == ""
+
+
+def test_默认的年份也用来查同一处算了两遍():
+    its = [{"id": i, "module": "宏观", "title": i, "target": "销量", "years": "第2年", "way": "降低", "size": "无法量化：x", "basis": "",
+            "need_reply": True} for i in ("M1a2b", "M3c4d")]
+    say = {"decision": "采用", "reason": "已下调", "factor": "销量", "years": "", "effect": ""}
+    got = H.rows(H.block(its), {i["id"]: say for i in its}, ["销量"])
+    assert any("算了两遍" in h for h in got[1]["hints"])
+
+
+def test_结论改了又改回去_作废的旧回应有标题(tmp_path):
+    a = {"id": "M1a2b", "module": "宏观", "title": "甲", "target": "销量", "years": "第2年", "way": "降低", "size": "无法量化：x", "basis": "",
+         "need_reply": True}
+    said = {"decision": "不采用", "reason": "已在基数里"}
+    now = lambda replies: H.sync(H.block([a]), H.clean_replies(replies), [a])[0]["stale"]
+    old = now({"S9f8e": said})[0]                                       # 改过的结论只在网页上回应过，表里没存下
+    assert old["title"] and old["module"] == "战略"
+    kept = now({"S9f8e": {**said, "title": "乙", "module": "战略"}})[0]    # 回应里带着标题的，用它
+    assert (kept["title"], kept["module"]) == ("乙", "战略")
+    again = H.sync({**H.block([a]), "stale": [{"id": "C1234", "title": "", "module": "", **said}]}, {}, [a])[0]["stale"][0]
+    assert again["title"] and again["module"] == "产业链"                 # 以前存下的空标题也补上
+
+
+def test_投入资本太小或为负_不给回报率只留原因():
+    ok, tiny, neg = (100, .5, 20, 80, 40, 20), (100, .5, 20, 10, 0, 9), (100, .5, 20, 10, 0, 30)
+    rows = {r["period"][:4]: r for r in ME.build(_led({2022: ok, 2023: tiny, 2024: neg, 2025: ok}), AS_OF, wacc=.08)["rows"]}
+    assert rows["2023"]["roic"] is None and "太小" in rows["2023"]["why"] and rows["2023"]["gm"] is not None
+    assert rows["2024"]["roic"] is None and "为负" in rows["2024"]["why"]
+    assert rows["2025"]["roic"] is not None and not rows["2025"]["why"]
