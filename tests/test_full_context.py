@@ -2926,6 +2926,8 @@ def test_本分支新增的清单生产者逐个断言渲染标记(monkeypatch, 
         "_unresolved_factor_marks": ("拒签消息里列出的标记，不是门清单条目；"
                                      "拒签行为另有测试：tests/test_conclusions_review.py 的"
                                      "「仍有待人工裁决的因子结论」断言"),
+        "_factor_left": ("不是清单生产者：返回还剩的标记与没处理的意见，供 _factor_gate 与 rulings.pending 使用；"
+                         "断言在 tests/test_pending.py"),
         "_factor_marks": ("不是清单生产者：返回 factors.json 里带标记的位置 [(因子键, 位置, 原文, 标记)]，"
                           "供 _unresolved_factor_marks 与 _factor_dispute_lines 使用；"
                           "断言在 tests/test_conclusions_review.py"),

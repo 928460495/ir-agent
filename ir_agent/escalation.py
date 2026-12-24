@@ -528,7 +528,7 @@ def settle(res, record: dict):
 
 
 # 定性模块（宏观/战略/产业链）的处理办法；与 run_brief 拒签消息说的是同一做法。
-HOWTO_QUAL = "处理后删掉稿子里对应的标记，再重跑 --analyse（不调模型）刷新门①清单；修改并签名即为确认。"
+HOWTO_QUAL = "改掉原句，或在 审核裁决.json 里写明理由（标记由代码删），再重跑 --analyse（不调模型）刷新门①清单；修改并签名即为确认。"
 
 
 def write_record(out: Path, module: str, disputes: list, *, howto: str, render=None, rounds: int = 3) -> Path:

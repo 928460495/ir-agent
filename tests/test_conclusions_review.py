@@ -487,7 +487,7 @@ def test_因子联网结论争议记录页脚_与门二拒签消息同一做法(
     fd = _web(writer, _num_fatal())
     full._write_factor_records(tmp_path, {"capacity": fd})
     rec = (tmp_path / "争议记录_因子联网结论.md").read_text(encoding="utf-8")
-    howto = "改写或删掉 factors.json 里该结论末尾的标记，即视为已裁决"
+    howto = "改掉 factors.json 里的那条结论，或在 审核裁决.json 里写明理由，即视为已裁决"
     assert howto in rec and "再签门②" in rec
     assert "--analyse" not in rec
     # 门② 拒签消息说的是同一做法
@@ -496,7 +496,7 @@ def test_因子联网结论争议记录页脚_与门二拒签消息同一做法(
     (tmp_path / full.FACTORS_JSON).write_text(json.dumps(
         {"factors": {"capacity": {"status": "外部来源", "findings": [{"claim": fd.findings[0].claim}]}}},
         ensure_ascii=False), encoding="utf-8")
-    monkeypatch.setattr(full, "_unresolved_factor_marks", lambda out: ["m"])
+    monkeypatch.setattr(full, "_factor_left", lambda out, save: (["m"], []))
 
     class _RR:
         period = "2025FY"
