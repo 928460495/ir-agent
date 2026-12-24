@@ -89,7 +89,8 @@ def open_items(out, module: str, changed) -> list[dict]:
             why = ("这一行读不进去，不能靠写理由放行，要改好或删掉" if not x.get("can_overrule", True)
                    else f"写了「{OVERRULE}」但没写理由")
         else:
-            why = "原句还在，也没有写明理由"
+            why = ("原句还在（只在前后加字不算改），也没有写明理由" if x.get("sentences")
+                   else "这条意见没有点名哪一句，而稿子和停下时一样，也没有写明理由")
         left.append({**x, "why_open": why})
     return left
 
@@ -113,18 +114,41 @@ def describe(items: list[dict], where: str) -> str:
     return "\n".join(rows)
 
 
-def strip_overruled(out, module: str, path) -> None:
-    """已写明理由判定不成立的条目：把稿子里对应的「待人工裁决」标记删掉（只删标记，不动正文）。
-    锚点不含类别，同一条目的两条意见共用一种标记：都写了理由才删。"""
-    path = Path(path)
-    if not path.exists():
-        return
-    text = new = path.read_text(encoding="utf-8")
+def strip_done(out, module: str, text: str, changed) -> str:
+    """处理完的意见（原句改过，或写明理由判定不成立）：删掉 `text` 里对应的「待人工裁决」标记，不动正文，不写文件。
+    锚点不含类别，同一条目的两条意见共用一种标记：都处理了才删。原句没记下来的，改没改无从判断，标记留给人删。"""
     mine = [x for x in _load(out) if x["module"] == module]
-    for anchor in {x["anchor"] for x in mine} - {x["anchor"] for x in mine if not overruled(x)}:
-        new = new.replace(MARKER.format(module=module, anchor=anchor), "")
-    if new != text:
-        path.write_text(new, encoding="utf-8")
+    undone = {x["anchor"] for x in mine
+              if not (overruled(x) or ((x.get("sentences") or x.get("draft")) and changed(x)))}
+    for anchor in {x["anchor"] for x in mine} - undone:
+        m = MARKER.format(module=module, anchor=anchor)
+        for form in (m, json.dumps(m)[1:-1]):               # JSON 文件里中文可能写成 \uXXXX
+            text = text.replace(form, "")
+    return text
+
+
+def pending(out) -> list[dict]:
+    """现在仍挡着签字的审核意见：`[{"id": 裁决条目 id, "why": 原因}]`，空列表 = 六个模块的关口都放行。
+
+    给网站用，**只读**：不写文件、不删标记、不盖章、不调模型。判断全部来自 `full` 里真实关口用的那几个函数。
+    挡住签字却没有对应裁决条目的（多出来的标记、改完读不进去的行、文件写坏），`id` 为空串。
+    交接表没回应的也列，`id` 是交接表的编号。没有 审核裁决.json 时只查交接表（旧存档没有交接表，返回空列表）；某个模块的稿子还没有、会重新生成的，不算挡住。"""
+    from ir_agent import full
+
+    looks = [full._handoff_pending]                         # 交接表不靠裁决文件，没有它也要查
+    if (Path(out) / FILE).exists():
+        looks += [full._gate1_pending, full._drivers_pending, full._factor_pending, full._assume_pending]
+    rows: list[dict] = []
+    for look in looks:
+        try:
+            rows += look(Path(out))
+        except SystemExit as e:                             # 关口会在这里停下：照样算挡住
+            rows.append({"id": "", "why": str(e)})
+    return [x for i, x in enumerate(rows) if x not in rows[:i]]
+
+
+def as_pending(items: list[dict]) -> list[dict]:
+    return [{"id": x["id"], "why": x["why_open"] + (f"：{x['how']}" if x.get("how") else "")} for x in items]
 
 
 def stamp(out, module: str, who: str) -> None:

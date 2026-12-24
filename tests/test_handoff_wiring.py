@@ -151,6 +151,30 @@ def test_审核停下时记了这条_回应写了就算处理(tmp_path):
     assert full._assume_gate(tmp_path) == ""
 
 
+def test_pending与关口一致_交接表也算_只读(tmp_path):
+    from ir_agent import rulings as R
+    i = _out(tmp_path, "采用 | 营收增速 | 第2年 | -1pp | 收入放缓")
+    assert R.pending(tmp_path) == [] and full._assume_gate(tmp_path) == ""
+    f = tmp_path / "macro_view.md"
+    f.write_text(f.read_text(encoding="utf-8").replace("降低", "提高"), encoding="utf-8")
+    before = {x: x.read_bytes() for x in tmp_path.iterdir()}
+    got = R.pending(tmp_path)
+    assert [x["id"] for x in got] == [H.load(tmp_path)[0]["id"]] and "交接表" in got[0]["why"] and "没写采用还是不采用" in got[0]["why"]
+    assert {x: x.read_bytes() for x in tmp_path.iterdir()} == before
+    assert full._assume_gate(tmp_path) and R.pending(tmp_path) == got       # 关口落盘之后仍一致
+
+
+def test_pending_旧存档没有交接表_空(tmp_path):
+    from ir_agent import rulings as R
+    _out(tmp_path)
+    p = tmp_path / full.ASSUMPTIONS_JSON
+    d = json.loads(p.read_text(encoding="utf-8")); d.pop("handoff"); d.pop(H.KEY)
+    p.write_text(json.dumps(d), encoding="utf-8")
+    assert R.pending(tmp_path) == []
+    p.unlink()
+    assert R.pending(tmp_path) == []
+
+
 def test_研报附录带上对照_没有这块时不加():
     i, _ = _items()
     line, md = full._assumption_caveats(_a(f"回应: {i} | 不采用 | 幅度太小"))

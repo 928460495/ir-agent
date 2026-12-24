@@ -399,17 +399,17 @@ def note(rs: list[dict]) -> str:
     return "交接表的疑点：" + "；".join(n) if n else ""
 
 
-def save_synced(path: Path, now: list[dict]) -> tuple[list[dict], list[dict]]:
+def save_synced(path: Path, now: list[dict], *, save: bool = True) -> tuple[list[dict], list[dict]]:
     """签字前：按三份稿子现在的内容重新对照 `assumptions.json` 里的回应 → (还没回应的, 这次对不上的旧回应)。
 
-    `assumptions.json` 里没有 handoff（旧存档、人另写的）→ 不查。稿子没变时不写文件。"""
+    `assumptions.json` 里没有 handoff（旧存档、人另写的）→ 不查。稿子没变时不写文件；`save=False` 只算不写。"""
     d = json.loads(path.read_text(encoding="utf-8"))
     if not d.get("handoff") or wrong(d["handoff"]) or wrong_replies(d.get(KEY) or {}):
         return [], []                                    # 写法不对的，后面 from_json 会停下说明
     replies = clean_replies(d.get(KEY))
     new, kept, gone = sync({k: v for k, v in d["handoff"].items() if k != "rows"}, replies, now)
     rs = rows(new, kept)
-    if {x["id"] for x in now} != {x["id"] for x in d["handoff"].get("items") or []} or gone:
+    if save and ({x["id"] for x in now} != {x["id"] for x in d["handoff"].get("items") or []} or gone):
         d["handoff"], d[KEY] = {**new, "rows": rs}, kept
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
