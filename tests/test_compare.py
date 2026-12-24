@@ -86,7 +86,7 @@ def test_几组一起改_合计仍等于总差额_与顺序无关(tmp_path, cal)
     a, b = _dir(tmp_path, "a", cal), _dir(tmp_path, "b", cal, a=x)
     p, q = CP.compare(a, b)["per_share"], CP.compare(b, a)["per_share"]
     assert sum(g["amount"] for g in p["groups"]) == pytest.approx(p["diff"], abs=2e-3)
-    assert {g["group"] for g in p["groups"]} >= {"增速", "毛利率", "费用率", "稳态"}
+    assert {g["group"] for g in p["groups"]} >= {"增速", "毛利率", "费用率", "稳态与终值"}
     back = {g["group"]: g["amount"] for g in q["groups"]}
     assert all(back[g["group"]] == pytest.approx(-g["amount"], abs=2e-3) for g in p["groups"])
 
@@ -186,6 +186,27 @@ def test_比较出错时不留下过期的比较(tmp_path, cal, monkeypatch):
     monkeypatch.setattr(CP, "compare", lambda *a: 1 / 0)
     assert full._compare_previous(b, TS.CODE, AS_OF, []) is None
     assert not (b / CP.FILE).exists() and not (b / CP.MD).exists()
+
+
+@pytest.mark.parametrize("path,want", [
+    (("o", "其他流动负债"), 5), (("o", "其他非流动负债"), 5), (("o", "应付票据及应付账款"), 5),
+    (("o", "长期债务"), 4), (("o", "短期借款"), 4), (("o", "货币资金"), 4), (("o", "一年内到期非流动负债"), 4), (("o", "少数股东权益"), 4),
+    (("dcf", "无风险利率 Rf"), 4), (("dcf", "债务权重 D/(D+E)"), 4), (("dcf", "非经营资产（加回）"), 4),
+    (("dcf", "终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）"), 3), (("dcf", "终值 ROIC 收敛溢价（模式2 用）"), 3), (("dcf", "永续增长率 g"), 3),
+    (("dcf", "终值所得税率 t_term"), 3), (("dcf", "研发资本化开关"), 5), (("dcf", "研发摊销年限（年）"), 5), (("dcf", "期初研发资本"), 5),
+    (("judged", "rd"), 2), (("steady", "gm"), 3), (("judged", "gm"), 1), (("judged", "growth"), 0)])
+def test_每股差额的归组(path, want):
+    assert CP._group(path, False) == CP.GROUPS[want]
+
+
+def test_只有一版才有的费用率与稳态_写出来(tmp_path, cal):
+    old = TS._assumptions(cal); old.opex_rows, old.steady_rows = [], []
+    a, b = _dir(tmp_path, "a", cal), _dir(tmp_path, "b", cal)
+    j = json.loads((a / "assumptions.json").read_text()); j["opex_rows"], j["steady_rows"] = [], []
+    (a / "assumptions.json").write_text(json.dumps(j))
+    got = {c["what"]: c for c in CP.compare(a, b)["conclusions"]}
+    x = got["只有一版才有的判断项"]
+    assert x["a"] == "没有" and all(n in x["b"] for n in TS.OPEX) and "稳态毛利率" in x["b"]
 
 
 def test_工作簿读不了_写明没有拆分_不报错(tmp_path, cal):

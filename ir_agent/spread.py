@@ -49,6 +49,7 @@ TABLE = (
          (0.51, 0.60, 0.57)),
     Corr("same_factor", "同一组因子之间（如销量 × 价格）", 0.30, "假设：公开数据拆不出单个因子"),
 )
+TERM_TAX = "终值所得税率"                 # 选填，三档必须同值：没有好坏之分，不进合成
 ALT_SAME = (0.0, 0.6)                    # 同组相关系数是假设，另列改成这两个值时的悲观、乐观
 _ID = {c.id: c for c in TABLE}
 _OPEX = ("sell", "admin", "sga", "rd")
@@ -65,7 +66,29 @@ def source_text() -> str:
     return (f"相关系数用 {s['years']} 年 {s['companies']:,} 家 A 股公司的 {s['company_years']:,} 个公司年度估计"
             f"（{s['scope']}）。检验的是经营利润（营收 ×（毛利率 − 销售管理费用率）），不是每股价值："
             "按这套相关系数合成，实际结果落在区间外的约 18%–19%（目标 20%）；全部同向相加时只有约 9%–10%。"
-            "单项区间准不准没有检验")
+            "这组数假定每个单项的区间都估得准。单项区间改用以前年份的分布时，低于悲观的有 14%（1 年）到 20%（3 年），"
+            "目标是 10%，两侧合计 21%–23%：悲观一侧偏窄。检验不含亏损（毛利率低于费用率）的公司")
+
+
+def relabel(path) -> None:
+    """没有收窄的工作簿，三档是全部同向：表头和选择情景改叫压力情形，免得打开的人当成悲观、乐观。"""
+    from openpyxl import load_workbook
+    wb = load_workbook(path)
+    best, worst = "压力情形：全部最好", "压力情形：全部最差"
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                v = c.value
+                if not isinstance(v, str):
+                    continue
+                if v in ("Bull", "Bear"):
+                    c.value = best if v == "Bull" else worst
+                elif v.startswith("选择情景"):
+                    c.value = f"选择情景  1={best} / 2=中性 / 3={worst}"
+                    ws.cell(c.row + 1, 6, "本次没有算出悲观、乐观：1、3 是所有判断项同时最好或最差，比十次里一次罕见得多")
+                elif v.startswith("=CHOOSE(") and '"Bull' in v:
+                    c.value = v[:v.index('"')] + f'"{best}","中性","{worst}")'
+    wb.save(path)
 
 
 @dataclass(frozen=True)
@@ -104,13 +127,16 @@ def rho(a: Item, b: Item, same: float | None = None) -> float:
     return out
 
 
-def shrink(s, R) -> float:
-    """√(sᵀRs) ÷ Σs，封顶 1。Σs ≤ 0（各项方向互相抵消）时没有意义，按 1（不收窄）。"""
-    tot = sum(s)
-    if tot <= 0:
+def shrink(s, R) -> float | None:
+    """√(sᵀRs) ÷ Σs。各项方向相反、互相抵消时（Σs ≤ 0，或比值超过 1）「一起往一个方向走」代表不了十次里最差的
+    一次，返回 None —— 不能按 1 处理：那等于把全部同向的旧结果当成悲观、乐观。"""
+    if not any(s):
         return 1.0
+    tot = sum(s)
     q = sum(x * y * R[i][j] for i, x in enumerate(s) for j, y in enumerate(s))
-    return min(1.0, math.sqrt(max(0.0, q)) / tot)
+    if tot <= 0 or (k := math.sqrt(max(0.0, q)) / tot) > 1 + 1e-9:
+        return None
+    return min(1.0, k)
 
 
 def items_of(a) -> list[Item]:
@@ -128,6 +154,8 @@ def items_of(a) -> list[Item]:
             out.append(Item(f"o:{n}", n, _ITEM_GROUP[n], "opex"))
     for r in a.steady_rows:
         n = r.driver.split(":", 1)[1]
+        if n == TERM_TAX:
+            continue
         out.append(Item(f"s:{n}", n, "roic" if n == "终值ROIC溢价" else _ITEM_GROUP[n.replace("稳态", "", 1)], "steady"))
     return out
 
@@ -165,6 +193,8 @@ def _priced(a, cal, inp, V, C, moved: bool) -> float:
     for n, sc in (ju.get("opex_scen") or {}).items():
         J[_ITEM_GROUP[n]] = [float(x) for x in sc["base"]][:nj]
     for n, sc in (ju.get("steady") or {}).items():
+        if n == TERM_TAX:
+            continue
         if n == "终值ROIC溢价":
             i["dcf"][next(k for k in i["dcf"] if k.startswith("终值 ROIC 收敛溢价"))] = float(sc["base"])
         elif _ITEM_GROUP[n.replace("稳态", "", 1)] in st:
@@ -196,9 +226,16 @@ def compute(a, cal, inp, V, C) -> dict:
         raise ValueError(f"中性档复算 {mid:.6f} 与工作簿 {base:.6f} 对不上")
     s = {"bear": [mid - at({x.key: 1.0}, "bear") for x in it], "bull": [at({x.key: 1.0}, "bull") - mid for x in it]}
 
+    against = [x.label for i, x in enumerate(it) if s["bear"][i] < -1e-6 * abs(mid) or s["bull"][i] < -1e-6 * abs(mid)]
+
     def pack(same=None):
         R = [[rho(x, y, same) for y in it] for x in it]
         k = {c: shrink(s[c], R) for c in ("bear", "bull")}
+        if None in k.values():
+            if same is None:
+                raise ValueError(f"{'、'.join(against) or '有的判断项'}往乐观走时每股价值反而下降，各项互相抵消，合成没有意义；"
+                                 "公司亏损或回报低于资本成本时会这样，否则请核对填写方向")
+            k = {c: 1.0 if v is None else v for c, v in k.items()}        # 只是对照行，与工作簿公式同样封顶
         return {**{c: at({x.key: k[c] for x in it}, c) for c in k}, "k_bear": k["bear"], "k_bull": k["bull"]}
     now = pack()
     full = {x.key: 1.0 for x in it}
@@ -212,8 +249,7 @@ def compute(a, cal, inp, V, C) -> dict:
             "values": {"base": mid, "bear": now["bear"], "bull": now["bull"],
                        "stress_bear": at(full, "bear"), "stress_bull": at(full, "bull")},
             "alt": {f"{w:g}": pack(w) for w in ALT_SAME},
-            "reversed": [x.label for i, x in enumerate(it)
-                         if s["bear"][i] < -1e-6 * abs(mid) or s["bull"][i] < -1e-6 * abs(mid)],
+            "reversed": against,
             "capex": capex_params(cal, C), "borrowed": a.market == "us", "source": source_text()}
 
 

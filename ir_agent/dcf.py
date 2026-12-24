@@ -868,6 +868,9 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         else:
             cal["judg"]["spread"] = sp_block
     B.build(cal, str(wb))
+    if sp_error:
+        from ir_agent import spread
+        spread.relabel(wb)
 
     fails, dv = V.verify(str(wb))
     sc: dict = {}
@@ -897,8 +900,8 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     if sp_error:
         warns = list(warns) + [sp_error]
     if sp_block.get("reversed"):
-        warns = list(warns) + ["这些判断项的悲观、乐观与每股价值方向相反，请核对填写方向或公式："
-                               + "、".join(sp_block["reversed"])]
+        warns = list(warns) + ["这些判断项往乐观走时每股价值反而下降：" + "、".join(sp_block["reversed"])
+                               + "。公司亏损或回报低于资本成本时会这样；否则请核对填写方向或公式"]
     if assumptions is not None:
         import json
 

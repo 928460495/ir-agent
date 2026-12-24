@@ -61,6 +61,16 @@ def parse_lines(model: FormulaModel, hay: str) -> tuple[dict, dict, list[str]]:
             else:
                 fam = unit_checks.family(units[name])
                 value = Decimal(raw.group(0))
+                years = {int(x) for x in re.findall(r"(?<!\d)(20\d\d)(?!\d)", quote)}
+                if years and int(y.group(1)) not in years:
+                    notes.append(f"「{name}」{p[1]} 的历史值不用：所引原文说的是 {'、'.join(map(str, sorted(years)))} 年")
+                    continue
+                if fam in ("ratio", "pp") and value > 0:
+                    from ir_agent.disclosed import _direction
+                    way, minus = _direction(raw.group(0), quote.replace(",", ""))
+                    if way < 0 or minus:
+                        notes.append(f"「{name}」{p[1]} 的历史值不用：原文是减少，填的是 {p[2]}")
+                        continue
                 if fam == "ratio" and not re.search(r"[%％]", p[2]):
                     notes.append(f"「{name}」{p[1]} 的历史值不用：变化率、比率要带 %")
                     continue

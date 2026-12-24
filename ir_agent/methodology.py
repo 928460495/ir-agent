@@ -164,7 +164,7 @@ def _parse_formulas(text: str) -> Methodology:
                 f"不逐年判断的数，得说清它从哪来。得到 {h.group(1)!r}")
         _check_name(parts[0], "常量名")
         try:
-            consts.append(Constant(parts[0], parse_constant(_CONST_FORMULA.sub("", parts[1])), parts[2]))
+            consts.append(Constant(parts[0], parse_constant(_CONST_FORMULA.sub("", parts[1])), parts[2], parts[1]))
         except FormulaInvalid as e:
             raise MethodologyFailed(str(e)) from e
     declared = {f.short for f in factors} | {c.name for c in consts}

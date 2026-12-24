@@ -112,7 +112,7 @@ def attach(wb, sp: dict, cells: dict, a_sheet: str, capex=None):
               for g in grp if len(g) > 1]
         return "+".join(ps) if ps else "0"
     v = sp["values"]
-    rows = [(float(w), a, "同组相关系数是假设，改成这个值时") for w, a in sp["alt"].items()]
+    rows = [(float(w), a, "同组相关系数是假设，改成这个值时（只作对照" + ("" if float(w) else "；0 与表里其他系数不完全相容") + "）") for w, a in sp["alt"].items()]
     rows.insert(1, (None, v, "生成时采用的取值"))
     for w, a, note in rows:
         c = put(r, 1, w if w is not None else next(p["value"] for p in sp["params"] if p["id"] == "same_factor"), "0.0")

@@ -26,7 +26,7 @@ HEAD = """模式: 变化
 
 
 def _dsl(rev="上期(营收) × (1 + 量) × (1 + 价 / 100)", gm="上期(毛利率) + 本 / 100",
-         u1="变化率", u2="pp", u3="百分点", const="0.25"):
+         u1="变化率", u2="pp", u3="百分点", const="25%"):
     return HEAD.format(rev=rev, gm=gm, u1=u1, u2=u2, u3=u3, const=const)
 
 
@@ -83,6 +83,20 @@ class TestFormula:
     def test_合理写法不误报(self, kw):
         assert _issues(**kw) == []
 
+    @pytest.mark.parametrize("kw", [
+        dict(gm="上期(毛利率) + (本 − 上期份额) / 100", const="1.2"),        # 常量按百分点写
+        dict(gm="上期(毛利率) + 本 / 100 − 上期份额 / 100", const="1.2"),
+        dict(gm="上期(毛利率) + (本 + 0.5) / 100"),
+        dict(rev="上期(营收) × (1 + 量 + 1 / 100) × (1 + 价 / 100)"),
+        dict(gm="上期(毛利率) + 本 × 上期份额", const="0.01"),               # 换算常量
+        dict(rev="上期(营收) × (1 + 量 × 上期份额 / 100) × (1 + 价 / 100)", const="1.2")])
+    def test_数字和常量说不清口径时_有一种读法对得上就不拦(self, kw):
+        assert _issues(**kw) == []
+
+    def test_提示里没有残句(self):
+        m = parse_meth(_dsl(rev="上期(营收) × (1 + 上期份额 / 100 + 量)", const="30%")).model
+        assert all("单位是（" not in i.why for i in U.formula_issues(m))
+
     def test_带实物单位的换算不管(self):
         m = parse_meth("""模式: 水平
 因子: 量 | 出货量 | 万吨 | 年报 | 出货量
@@ -110,6 +124,8 @@ def test_已有公式删掉除以100就会被拦():
                 continue
             tried += 1
             m = assume._model_from_dict({**d, "formulas": {**d["formulas"], tgt: bad}})
+            for c in m.constants:                         # 现行提示词要求比率常量写 %；没写的说不清口径，不拦
+                object.__setattr__(c, "raw", f"{c.value * 100}%")
             hit += bool(U.formula_issues(m))
     assert (tried, hit) == (16, 16)
 

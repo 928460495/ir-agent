@@ -115,16 +115,78 @@ def test_相关系数表带来源_样本数_年份():
     m = spread.by_id()
     assert (m["rev_admin"].value, m["rev_sell"].value, m["same_factor"].value) == (0.55, 0.35, 0.3)
     assert spread.SAMPLE["years"] == "2015–2025" and spread.SAMPLE["companies"] == 5128
-    assert "52,489" in spread.source_text() and "经营利润" in spread.source_text()
+    t = spread.source_text()
+    assert "52,489" in t and "经营利润" in t
+    assert "没有检验" not in t and "20%" in t and "悲观" in t and "亏损" in t      # 用以前年份的区间检验过，悲观一侧偏窄，要写出来
+
+
+@pytest.mark.skipif(US, reason="只有 A 股可以填终值所得税率")
+def test_填了终值所得税率_照样算得出(stub, tmp_path):
+    """它三档必须同值，不是有好有坏的判断项：不进合成名单，也不能让合成出错。"""
+    cal = _cal(); a = _assumptions(cal)
+    from ir_agent.assume import Row
+    a.steady_rows.append(Row(driver="steady:终值所得税率", year=0, bear=D("0.25"), base=D("0.25"), bull=D("0.25")))
+    assert "终值所得税率" not in {x.label for x in spread.items_of(a)}
+    kw = dict(as_of=AS_OF, ledger=FactLedger(), approved_by="t")
+    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()
+    x = dcf.run(CODE, tmp_path / "a", assumptions=a, **kw)
+    y = dcf.run(CODE, tmp_path / "b", assumptions=_assumptions(cal), **kw)
+    assert set(x.scenario_ps) == {"bear", "base", "bull"} and x.scenario_ps == y.scenario_ps
+
+
+def test_单项影响_稳态值真的写进重算(monkeypatch):
+    """样例只有五年、没有过渡期，稳态不影响每股价值；这里换成只认稳态的重算，防止漏写。"""
+    cal = _cal(); a = _assumptions(cal)
+    keys = {"gm": 0.0, **{spread._ITEM_GROUP[n]: 0.0 for n in OPEX}}
+    seen = []
+    V = type("V", (), {"recompute": staticmethod(lambda i: seen.append((dict(i["steady"]), i["dcf"]["终值 ROIC 收敛溢价"])) or (0, {"ps": 1.0}))})
+    inp = {"nj": 5, "ny": 5, "judged": {}, "steady": dict(keys), "dcf": {"终值 ROIC 收敛溢价": 0.0, "永续增长率 g": 0.02}}
+    pct = lambda x: float(x.rstrip("%")) / 100              # noqa: E731
+    spread._priced(spread._moved(a, {"s:稳态毛利率": 1.0}, "bear"), cal, inp, V, C_, False)
+    st, prem = seen[-1]
+    assert st["gm"] == pytest.approx(pct(STEADY["稳态毛利率"][0])) and prem == pytest.approx(pct(STEADY["终值ROIC溢价"][1]))
+    for n, v in OPEX.items():
+        assert st[spread._ITEM_GROUP[n]] == pytest.approx(pct(v[1])), n
 
 
 def test_收窄比例_手算():
     assert spread.shrink([1, 1], [[1, 0], [0, 1]]) == pytest.approx(1 / math.sqrt(2))
     assert spread.shrink([1, 1], [[1, 1], [1, 1]]) == pytest.approx(1)
     assert spread.shrink([3, 1], [[1, .5], [.5, 1]]) == pytest.approx(math.sqrt(13) / 4)
-    assert spread.shrink([3, -2.5], [[1, 0], [0, 1]]) == 1        # 方向相反的项抵消后不放大，封顶 1
-    assert spread.shrink([0, 0], [[1, 0], [0, 1]]) == 1
-    assert spread.shrink([-1, -1], [[1, 0], [0, 1]]) == 1
+    assert spread.shrink([0, 0], [[1, 0], [0, 1]]) == 1           # 三档都一样：没有可收窄的
+    assert spread.shrink([3, -2.5], [[1, 0], [0, 1]]) is None     # 方向相反的项抵消：全部同向反而比「十次里一次」还浅，算不出
+    assert spread.shrink([-1, -1], [[1, 0], [0, 1]]) is None
+
+
+def _lossy(cal):
+    """亏损公司：管理类费用率抬高 42 个百分点。营收长得越快亏得越多，增速的乐观反而拉低每股价值。"""
+    a = _assumptions(cal)
+    n = "销售及管理费用率" if US else "管理费用率"
+    for rows, up in ((a.opex_rows, D("0.42")), (a.steady_rows, D("0.40"))):
+        for r in rows:
+            if r.driver.endswith(n):
+                r.bear, r.base, r.bull = r.bear + up, r.base + up, r.bull + up
+    return a
+
+
+def test_亏损公司_算不出就不给悲观乐观_工作簿也不标(stub, tmp_path, monkeypatch):
+    kw = {"us_ctx": {}} if US else {}
+    res = dcf.run(CODE, tmp_path, as_of=AS_OF, ledger=FactLedger(), assumptions=_lossy(_cal()), approved_by="t", **kw)
+    assert set(res.scenario_ps) == {"base"} and set(res.stress_ps) == {"bear", "bull"}
+    w = next(x for x in res.warnings if "悲观、乐观没有算出" in x)
+    assert "亏损" in w and "量同比" in w                       # 说明是哪几项、为什么
+    j = json.loads((tmp_path / "scenario_spread.json").read_text(encoding="utf-8"))
+    assert j["status"] == "failed" and set(j["per_share"]) == {"base", "stress_bear", "stress_bull"}
+    assert "valuation.dcf_bear" not in {f.key for f in dcf.to_facts(res, AS_OF)}
+    _no_old_names(res.workbook)
+
+
+def _no_old_names(path):
+    """没有收窄的工作簿：表头、选择情景、当前情景都叫压力情形。"""
+    wb = load_workbook(path)
+    txt = [str(c.value) for ws in wb.worksheets for r in ws.iter_rows() for c in r if isinstance(c.value, str)]
+    assert not [t for t in txt if t in ("Bull", "Bear") or ("选择情景" in t and "Bull" in t) or ('"Bull' in t and "CHOOSE" in t)]
+    assert any("压力情形" in t for t in txt) and any("没有算出" in t for t in txt)
 
 
 def test_两项的相关系数按类别查():
@@ -258,6 +320,7 @@ def test_算不出收窄比例时不把旧口径冒充新口径(stub, tmp_path, 
     monkeypatch.setattr(spread, "compute", boom)
     res = _run(tmp_path)
     assert res.verified and set(res.stress_ps) == {"bear", "bull"} and set(res.scenario_ps) == {"base"}
+    _no_old_names(res.workbook)
     assert any("悲观、乐观没有算出" in w for w in res.warnings)
     assert "valuation.dcf_bear" not in {f.key for f in dcf.to_facts(res, AS_OF)}
     assert json.loads((tmp_path / "scenario_spread.json").read_text(encoding="utf-8"))["status"] == "failed"

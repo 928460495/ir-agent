@@ -18,9 +18,10 @@ from ir_agent import run_inputs as RI
 
 FILE, MD = "compare.json", "compare.md"
 MATERIAL = 0.05                                 # 每股差到这个比例（或护城河、行业周期不同）就要写进「不确定性」
-GROUPS = ("增速", "毛利率", "费用率", "稳态", "折现率与净负债", "首年锚定、历史数据与其他")
+GROUPS = ("增速", "毛利率", "费用率", "稳态与终值", "折现率与净负债", "首年锚定、历史数据与其他")
 _OPEX = ("rd", "sga", "oth", "sell", "admin")
-_DEBT = re.compile(r"现金|货币资金|交易性金融|短期投资|债|借款|少数股东权益|夹层")
+_DEBT = re.compile(r"现金|货币资金|交易性金融|短期投资|债务|债券|借款|到期非流动负债|有息负债|租赁负债|少数股东权益|夹层")
+_TERMINAL = ("终值 ROIC", "终值所得税率", "永续增长率")
 CASES = "（悲观/中性/乐观"
 _LABEL = {"commit": "代码", "models": "模型", "as_of": "分析时点", "facts": "账本数据", "docs": "资料", "human_edits": "人工改动",
           "prompts": "第一个提示词"}
@@ -77,8 +78,14 @@ def conclusions(d: Path) -> dict[str, str]:
 
 
 def _differ(x: dict, y: dict) -> list[dict]:
-    """逐项不同的结论。只有一版才有的因子不逐个列取值：「因子」一行已经写明两版各用哪些。"""
-    return [{"what": k, "a": x.get(k, "没有这一项"), "b": y.get(k, "没有这一项")} for k in {**x, **y}
+    """逐项不同的结论。只有一版才有的因子不逐个列取值：「因子」一行已经写明两版各用哪些；费用率、稳态另列一行名字。"""
+    def alone(p, q):
+        own = set(p.get("因子", "").split("、"))
+        return "、".join(n for k in p if CASES in k and k not in q and (n := k.split(CASES)[0]) not in own
+                        and not n.startswith(("营收增速", "毛利率"))) or "没有"
+    one = (alone(x, y), alone(y, x))
+    extra = [{"what": "只有一版才有的判断项", "a": one[0], "b": one[1]}] if set(one) != {"没有"} else []
+    return extra + [{"what": k, "a": x.get(k, "没有这一项"), "b": y.get(k, "没有这一项")} for k in {**x, **y}
             if x.get(k) != y.get(k) and (CASES not in k or (k in x and k in y))]
 
 
@@ -112,9 +119,9 @@ def _group(path: tuple, cn: bool) -> str:
         return "增速"
     if (k == "judged" and sub == "gm") or k == "dm":
         return "毛利率"
-    if k == "steady" or (k == "dcf" and str(sub).startswith("终值 ROIC 收敛溢价")):
-        return "稳态"
-    if k == "dcf" or (k == "o" and _DEBT.search(str(sub))):
+    if k == "steady" or (k == "dcf" and str(sub).startswith(_TERMINAL)):
+        return "稳态与终值"
+    if (k == "dcf" and not re.search("研发|非无形", str(sub))) or (k == "o" and _DEBT.search(str(sub))):
         return "折现率与净负债"
     return GROUPS[-1]
 

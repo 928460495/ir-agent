@@ -232,6 +232,7 @@ class Constant:
     name: str
     value: Decimal
     source: str
+    raw: str = field(default="", compare=False, repr=False)     # 原来的写法：带 % 的一定是比率（单位检查用）
 
 
 @dataclass

@@ -5,11 +5,13 @@
 
 公式不靠找「/ 100」这几个字，而是推算**百分数次数**：百分点（5.47）记 1 次，比率（0.0547）记 0 次，
 除以 100 减 1 次，相除相减、相乘相加；加减两边次数要一致，算到营收、毛利率时要回到 0。分不清的
-（金额、实物量、大于 1.5 的常量）记未知，未知参与的运算不下结论 —— 宁可漏，不误拦。
+（金额、实物量、大于 1.5 的常量）记未知，未知参与的运算不下结论 —— 宁可漏，不误拦。数字和没写 % 的常量可能是
+比率、也可能是百分点（或 0.01 这种换算），逐种读法都推一遍，只要有一种对得上就不报。
 """
 from __future__ import annotations
 
 import ast
+import itertools
 import re
 from dataclasses import dataclass
 from decimal import Decimal
@@ -63,8 +65,9 @@ class _Walk:
     """一条公式的推算。`None` = 未知。加减两边次数不一致时记下出错的一边，按 `keep` 那一边继续：
     「lo」= 高的那边忘了除以 100，「hi」= 低的那边多除了（整组后面还会再除）。"""
 
-    def __init__(self, fm, model, keep: str = "lo"):
+    def __init__(self, fm, model, keep: str = "lo", read: dict | None = None):
         self.fm, self.keep = fm, keep
+        self.read = read or {}           # 常量名或数字节点 → 按哪种次数读
         self.unit = {f.short: f.unit for f in model.factors}
         self.const = {c.name: c.value for c in model.constants}
         self.bad: list[tuple[ast.AST, int]] = []
@@ -81,6 +84,8 @@ class _Walk:
         return None
 
     def name(self, n: str):
+        if n in self.read:
+            return self.read[n]
         if n in self.unit:
             return _DEG.get(family(self.unit[n]))
         if n in self.const:
@@ -92,6 +97,8 @@ class _Walk:
             return self.deg(node.operand)
         if isinstance(node, ast.Call):
             return self.name(node.args[0].id)
+        if node in self.read:
+            return self.read[node]
         if (v := self.number(node)) is not None:
             return _HUNDREDS.get(abs(v), 0)
         if isinstance(node, ast.Name):
@@ -121,6 +128,20 @@ def _names_in(node) -> list[str]:
                               if isinstance(n, ast.Name) and n.id not in (PREV, BASE)))
 
 
+def _readable(fm, model) -> bool:
+    """数字与没写 % 的常量换一种读法，公式能不能对得上。"""
+    pct = {c.name for c in model.constants if re.search(r"[%％]", c.raw)}
+    small = {c.name: c.value for c in model.constants if abs(c.value) <= Decimal("1.5") and c.name not in pct}
+    used = [n for n in _names_in(fm.tree) if n in small]
+    nums = [n for n in ast.walk(fm.tree) if isinstance(n, ast.Constant) and n.value and abs(Decimal(str(n.value))) not in _HUNDREDS]
+    ways = [(x, (0, 1, _HUNDREDS[abs(small[x])]) if abs(small[x]) in _HUNDREDS else (0, 1)) for x in used] + [(n, (0, 1)) for n in nums]
+    for pick in itertools.islice(itertools.product(*(w for _, w in ways)), 4096):
+        w = _Walk(fm, model, read=dict(zip((x for x, _ in ways), pick)))
+        if not w.deg(fm.tree) and not w.bad:
+            return True
+    return False
+
+
 def formula_issues(model) -> list[Issue]:
     """公式里百分点没除以 100、比率又除以 100。旧的乘/加分解式由代码翻译，不查。"""
     if model is None or getattr(model, "legacy", False):
@@ -129,6 +150,8 @@ def formula_issues(model) -> list[Issue]:
     for target, fm in model.formulas.items():
         w = _Walk(fm, model)
         top = w.deg(fm.tree)
+        if (w.bad or top) and _readable(fm, model):
+            continue
         if w.bad and top:                    # 按「忘了除」推不回 0：换成「多除了」再推一次，推得回就按它说
             other = _Walk(fm, model, keep="hi")
             if other.deg(fm.tree) == 0:
@@ -141,9 +164,10 @@ def formula_issues(model) -> list[Issue]:
             piece = ast.get_source_segment(fm.src, node) or fm.text
             q = "、".join(f"「{n}」" for n in who)
             unit = w.unit.get(who[0], "") if who else ""
-            why = (f"{q}的单位是{unit}（1 个百分点写 1），公式里「{piece}」没有除以 100，结果会放大 100 倍"
+            is_ = f"{q}的单位是{unit}" if unit else f"{q or '这一处'}按{'百分点' if fam == 'pp' else '比率'}算"
+            why = (f"{is_}（1 个百分点写 1），公式里「{piece}」没有除以 100，结果会放大 100 倍"
                    if fam == "pp" else
-                   f"{q}的单位是{unit}（1% 写 0.01），公式里「{piece}」又除以 100，结果会缩小 100 倍")
+                   f"{is_}（1% 写 0.01），公式里「{piece}」又除以 100，结果会缩小 100 倍")
             out.append(Issue(target, why))
     return out
 
