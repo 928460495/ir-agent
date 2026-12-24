@@ -4089,6 +4089,9 @@ def _stop_for_assume_review(out: Path, arts: dict, e, *, code: str, head: str = 
     arts["判断项审核各轮记录"] = str(out / ASSUMPTIONS_ROUNDS_MD)
     # 底稿原文与 JSON 出自同一稿（2026-12-13）：停下时选定的稿优先；否则各轮记录的最后一稿
     # （循环的轮次 LoopRound 第 2、3 轮的 raw 是补丁，稿子在 draft；旧的 Round 只有 raw）
+    # 上一轮留下的正式稿不是这一轮的：留着会被当成「已经改过」而签得过去。改名备份，不删
+    if (stale := out / ASSUMPTIONS_JSON).exists():
+        stale.replace(out / "assumptions.prev.json")
     text = getattr(e, "last_draft", "") or (
         (getattr(e.rounds[-1], "draft", "") or e.rounds[-1].raw) if e.rounds else "")
     if text:
@@ -4146,7 +4149,7 @@ def _record_assume_rulings(out: Path, e, text: str) -> None:
 
 def _assume_gate(out: Path) -> str:
     """门③ 签名前：停下时点名的判断项改过没有、或写明理由没有。与停下时的底稿逐行比。都处理了返回空串。"""
-    from ir_agent import assume, rulings
+    from ir_agent import assume, disclosed, rulings
 
     def rows(name: str):
         a, _ = assume.from_json(json.loads((out / name).read_text(encoding="utf-8")))
@@ -4155,7 +4158,7 @@ def _assume_gate(out: Path) -> str:
         got.update({(k, "基期"): (v.value, v.note, str(v.bases)) for k, v in a.base_values.items()})
         return a, got
     try:
-        (a, now), (_, then) = rows(ASSUMPTIONS_JSON), rows(ASSUMPTIONS_FAILED_JSON)
+        (a, now), (old, then) = rows(ASSUMPTIONS_JSON), rows(ASSUMPTIONS_FAILED_JSON)
     except (OSError, ValueError, KeyError, TypeError, DecompositionInvalid, assume.AssumeFailed):
         return ""                       # 没有底稿可比（旧存档、人另写的），或文件本身不合法（后面会停下说明）
     m = a._m()
@@ -4175,10 +4178,19 @@ def _assume_gate(out: Path) -> str:
             return (names[hit].short, "基期") if hit else None
         return None
 
+    # 差距理由写在 gap_reasons 里就算处理；一条都没写、但改了取值的，也算（第四步按现值重新对照并提示）
+    owed = [r["id"] for r in disclosed.missing(old.disclosed_rows) if r["id"] not in a.gap_reasons]
+
+    def is_gap(x) -> bool:
+        return x["item"].endswith(disclosed.GAP_ITEM)
+
     def changed(x) -> bool:
+        if is_gap(x) and not owed:
+            return True
         keys = [k for s in x.get("sentences") or [] if (k := key(s)) in then]
         return any(now.get(k) != then[k] for k in keys) if keys else now != then
-    left = rulings.open_items(out, "DCF判断项", changed)
+    left = [{**x, "why_open": "还有差距没写理由", "how": f"在 {ASSUMPTIONS_JSON} 的 gap_reasons 里给 {'、'.join(owed)} 各写一句理由"}
+            if is_gap(x) and owed else x for x in rulings.open_items(out, "DCF判断项", changed)]
     return rulings.describe(left, ASSUMPTIONS_JSON) if left else ""
 
 
@@ -4281,6 +4293,8 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         raise SystemExit(
             f"{js} 里的分解式已不合法：{e}　——请重跑第一阶段，"
             "重新预研分解式后再填判断项。")
+    except assume.AssumeFailed as e:
+        raise SystemExit(f"{js} 有一处写法不对：{e}　——改好后再批准。")
     if not a.rows:
         raise SystemExit(
             f"{js} 里没有判断项 —— 请先跑完第一阶段。")

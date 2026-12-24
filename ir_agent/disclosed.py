@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -23,6 +24,7 @@ METRICS = ("营收", "营收增速", "毛利率", "天数", "其他")
 REPORTED, ADJUSTED = "报告口径", "调整后"
 MAX_CHARS = 30_000
 G_TOL, GM_TOL = 0.05, 0.02                 # 单点指引：差多少以内不用写理由
+GAP_ITEM = "与公司已公布事项的差距没有说明"       # 审核意见的名称；处理办法见 full._assume_gate
 INSIDE, CLOSE, GAP, NOT_COMPARABLE, NO_BASE = "在区间内", "差距不大", "差距大", "不可直接比", "中性值没有算出"
 
 # ── 选材料 ───────────────────────────────────────────────────────
@@ -129,14 +131,28 @@ def ask_text(segs: list[Segment], company: str) -> str:
 # ── 读与核 ───────────────────────────────────────────────────────
 _LINE = re.compile(r"^[\s\-*•·`]*事项\s*[:：]\s*(.+?)`?\s*$")
 _PER = re.compile(r"^(?:FY)?\s*(20\d\d)\s*(?:年|财年)?\s*(全年|年度|FY|Q[1-4]|第?[一二三四1-4]季度?|上半年|H1|前三季度?|\d{1,2}月)$", re.I)
-_VAL = re.compile(r"^([+-]?)\s*\$?\s*([\d,]*\.?\d+)\s*(%|个百分点|trillion|billion|million|万亿元?|亿美元|亿元?|百万美元|万元|元|天|周|days?|weeks?)?"
+_VAL = re.compile(r"^([+-]?)\s*\$?\s*([\d,]*\.?\d+)\s*(%|个百分点|trillion|billion|million|thousand|万亿元?|亿美元|亿元?|百万美元|百万元|千元|万元|元|天|周|days?|weeks?)?"
                   r"(?:美元)?\s*(?:±\s*([\d.]+)\s*%)?$", re.I)
 _NEG = re.compile(r"(?i)headwind|declin|decreas|lower|fewer|reduc|down |loss|drag|下降|减少|下滑|拖累|预减|降低|少")
 _POS = re.compile(r"(?i)tailwind|increas|grow|higher|additional|extra|more|benefit|up |增长|增加|上升|提高|预增|多")
 _ADJ = re.compile(r"(?i)non-?gaap|comparable|organic|currency[- ]neutral|constant[- ]currency|adjusted|调整后|扣非|扣除非经常|可比口径")
 _CN_Q = dict(zip("一二三四", "1234"))
-_US_UNIT = {"trillion": 1e6, "billion": 1e3, "million": 1.0, "亿美元": 100.0, "百万美元": 1.0}      # → 百万美元
-_CN_UNIT = {"万亿": 1e4, "万亿元": 1e4, "亿": 1.0, "亿元": 1.0, "万元": 1e-4, "元": 1e-8}              # → 亿元
+_US_UNIT = {"trillion": 1e6, "billion": 1e3, "million": 1.0, "thousand": 1e-3, "亿美元": 100.0, "百万美元": 1.0}      # → 百万美元
+_CN_UNIT = {"万亿": 1e4, "万亿元": 1e4, "亿": 1.0, "亿元": 1.0, "百万元": 1e-2, "万元": 1e-4, "千元": 1e-5, "元": 1e-8}      # → 亿元
+# 核单位、方向、期间用：都只看原文里离这个数最近的写法
+_UNIT_IN = re.compile(r"(?i)\b(trillion|billion|million|thousand)s?\b|(?<=\d)\s?(tn|bn|mn|b|m|k)\b|(万亿|亿|百万|千万|万|千(?=元)|元)")
+_SCALE = {"trillion": 1e12, "tn": 1e12, "billion": 1e9, "bn": 1e9, "b": 1e9, "million": 1e6, "mn": 1e6, "m": 1e6, "thousand": 1e3, "k": 1e3,
+          "万亿": 1e12, "亿": 1e8, "千万": 1e7, "百万": 1e6, "万": 1e4, "千": 1e3, "元": 1.0}
+_TABLE_UNIT = re.compile(r"(?i)\bin\s+(trillion|billion|million|thousand)s?\b|单位\s*[:：]?\s*(?:人民币)?\s*(亿|百万|万|千|元)")
+_BLANK = re.compile(r"(?i)more than|less than|no more|up to|lower end|high(?:er)? end|不少于|不低于|不多于|不超过|至少|至多|多元")
+_CHANGE = re.compile(r"(?i)(?:increas|decreas|declin|reduc|gr[eo]w|rose|fell|down|up|headwind|tailwind|增加|减少|增长|下降|上升|下滑)\w*"
+                     r"\s*(?:of|by|了|约|approximately|about)?\s*\$?\s*$")
+_FORWARD = re.compile(r"(?i)(?:we|company|management|is|are)\s+(?:currently |now |continues? to )?(?:expect(?!ed)|anticipat|project|forecast)"
+                      r"|(?:is|are|now|currently)\s+expected|expected to|anticipates|预计|预期将")
+_QUARTER = re.compile(r"(?i)(?:first|second|third|fourth|\bQ[1-4]|[1-4]Q)\s*(?:fiscal\s+)?(?:quarter)?(?:\s+of)?(?:\s+(?:the\s+)?(?:fiscal|full))?(?:\s+year)?"
+                      r"(?=\W|\d|$)|\bquarter\b|(?:first|second) half|季度|上半年|下半年|半年度|\d月")
+_FULL = re.compile(r"(?i)full[- ]year|fiscal(?: year)?\s*(?:20)?\d\d|\bFY\s?'?\d\d|annual|twelve months|全年|年度")
+_PATH = re.compile(r"(?:/(?:Users|private|home|tmp|var|opt))/\S+")
 
 
 def _squash(s: str) -> str:
@@ -188,8 +204,55 @@ def _value(raw: str, metric: str, us: bool) -> tuple[float, float, str, str] | N
         v /= 100
     elif metric == "天数" and unit in ("周", "week", "weeks"):
         v *= 7
-    w = abs(v) * float(spread) / 100 if spread else 0.0
+    w = 0.0 if not spread else float(spread) / 100 * (1 if metric in ("营收增速", "毛利率") else abs(v))      # 百分数的 ± 是百分点
     return round(v - w, 6), round(v + w, 6), num, sign
+
+
+def _at(num: str, quote: str) -> list[re.Match]:
+    want = float(num.replace(",", ""))
+    return [m for m in re.finditer(r"(?<![\d.])\d[\d,]*(?:\.\d+)?", quote)
+            if math.isclose(float(m.group(0).replace(",", "").rstrip(".") or "nan"), want)]
+
+
+def _scale_in(num: str, quote: str, around: str) -> float | None:
+    """原文里这个数的单位（1 = 元或美元）：先看数后面写的（$104 to $106 billion 共用一个），再看表头「in thousands」。"""
+    for m in _at(num, quote):
+        if u := _UNIT_IN.search(quote[:m.end() + 40], m.end()):
+            return _SCALE[next(g for g in u.groups() if g).lower()]
+        if (u := _UNIT_IN.search(quote, m.end())) and not re.search(r"[A-Za-z\u4e00-\u9fff]{4}", quote[m.end():u.start()]):
+            return _SCALE[next(g for g in u.groups() if g).lower()]
+    if u := _TABLE_UNIT.search(around):
+        return _SCALE[next(g for g in u.groups() if g).lower()]
+    return None
+
+
+def _direction(num: str, quote: str) -> tuple[int, bool]:
+    """（离这个数最近的增减词：-1 / 0 / 1，原文这个数是否本身带负号）。中间隔着逗号、句号的算远。"""
+    q = _BLANK.sub(lambda m: " " * len(m.group(0)), quote)
+    best, minus = (10 ** 6, 0), False
+    for n in _at(num, q):
+        a, b = n.span()
+        minus |= bool(re.search(r"(?:^|[^\d%％\s])\s*[-−]\s*\$?$|^[-−]\$?$", q[:a]) or (re.search(r"[(（]\s*\$?$", q[:a]) and re.match(r"\s*%?\s*[)）]", q[b:])))
+        b += len(re.match(r"\s*(?:%|％|percentage points?|percent|个百分点)?", q[b:]).group(0))
+        for rx, s in ((_NEG, -1), (_POS, 1)):
+            for w in rx.finditer(q):
+                gap = q[w.end():a] if w.end() <= a else q[b:w.start()]
+                best = min(best, (len(gap) + 20 * len(re.findall(r"[,;.，；。、]", gap)), s))
+    return best[1], minus
+
+
+def _whole_year(quote: str, text: str, year: int) -> bool:
+    """标成「全年」的，原文说的是不是全年：先看原文自己，没写的看它前面最近的小标题。单季、半年的不算。"""
+    ys = {int(y) if len(y) == 4 else 2000 + int(y) for y in re.findall(r"(?i)\b(20\d\d)\b|\bFY\s?'?(\d\d)\b", quote) for y in y if y}
+    if ys and year not in ys:
+        return False
+    for t in (quote, text[:max(0, text.find(quote[:20]))][-350:]):
+        q = [m.end() for m in _QUARTER.finditer(t)]
+        f = [m.end() for m in _FULL.finditer(_QUARTER.sub(lambda m: "·" * len(m.group(0)), t))
+             if not re.search(r"·\s*(?:of\s+)?$", _QUARTER.sub(lambda m: "·" * len(m.group(0)), t)[:m.start()])]
+        if q or f:
+            return bool(f) and (t is quote or not q or max(f) > max(q))
+    return True
 
 
 def _check(cells: list[str], segs: list[Segment], us: bool) -> tuple[dict | None, str]:
@@ -218,16 +281,26 @@ def _check(cells: list[str], segs: list[Segment], us: bool) -> tuple[dict | None
         a, b, num, sign = v
         if not _has_number(num, quote.replace("，", ","), words=metric == "天数"):
             return None, f"数字「{raw}」不在原文里"
+        unit = _VAL.match(raw.replace("％", "%").replace("＋", "+").replace("−", "-")).group(3) or ""
+        if metric == "营收":
+            k = _scale_in(num, quote.replace("，", ","), s.text)
+            mine = (_US_UNIT if us else _CN_UNIT)[unit.lower()] * (1e6 if us else 1e8)
+            if k is None or not math.isclose(k, mine):
+                return None, f"单位与原文对不上：「{raw}」" + ("（原文没写单位）" if k is None else "")
         if "±" in raw:
             pct = raw.split("±")[1].strip(" %％")
-            if not _has_number(pct, quote):
+            bps = metric != "营收" and re.search(r"(?i)basis points|\bbps\b|个?基点", quote) and _has_number(f"{float(pct) * 100:g}", quote)
+            if not (bps or _has_number(pct, quote)):
                 return None, f"数字「±{pct}%」不在原文里"
             low, high = a, b
             continue
-        neg, pos = bool(_NEG.search(quote)), bool(_POS.search(quote))
-        literal = re.search(r"[-−(]\s*\$?" + re.escape(num), quote)
-        if metric != "毛利率" and a and ((sign != "-" and neg and not pos) or (sign == "-" and pos and not neg and not literal)):
-            return None, f"方向对不上：原文是{'减少' if neg else '增加'}，填的是 {raw}"
+        if metric == "营收" and kind in (GUIDE, "已公布实际数"):        # 营收金额是水平，增减说的是别的数
+            if sign == "-" or any(_CHANGE.search(quote[:m.start()]) for m in _at(num, quote)):
+                return None, f"「{raw}」是变动额，不是营收"
+        elif metric != "毛利率" and a:
+            way, minus = _direction(num, quote)
+            if (sign != "-" and (minus or way < 0)) or (sign == "-" and way > 0 and not minus):
+                return None, f"方向对不上：原文是{'减少' if minus or way < 0 else '增加'}，填的是 {raw}"
         if i == 0:
             low = a
         else:
@@ -240,7 +313,9 @@ def _check(cells: list[str], segs: list[Segment], us: bool) -> tuple[dict | None
         return None, f"口径「{basis}」不在允许的几种里"
     year, span = p
     near = _squash(s.title + s.text)
-    ok = any(x in near for x in (str(year), f"fy{year % 100}", f"fy'{year % 100}"))
+    ok = any(x in near for x in (str(year), f"fy{year % 100}", f"fy'{year % 100}")) and (span != "全年" or _whole_year(quote, s.text, year))
+    if kind == "已公布实际数" and _FORWARD.search(quote):         # 原文写着「预计」，不听模型的
+        kind = GUIDE
     return dict(kind=kind, year=year, span=span, period=f"{year}{span}", metric=metric, low=low, high=high, basis=basis,
                 quote=quote, doc_id=s.doc_id, title=s.title, date=s.date, period_checked=ok,
                 as_basis=kind != GUIDE), ""
@@ -258,13 +333,20 @@ def extract(ask, docs, *, as_of, us: bool, company: str = "") -> dict:
     try:
         segs = segments(docs, as_of=as_of, us=us)
         out["sources"] = [{"title": t, "date": d} for t, d in dict.fromkeys((s.title, s.date) for s in segs)]
-        if not segs:
+        own = _own(docs, as_of)
+        if not segs:                                             # 没读到公告 ≠ 公司没有公布
+            if not own or (us and not any(_EARN_US.search(d.title) for d in own)):
+                out.update(status="failed", note=f"没有读到公司最近一年的{'业绩' if us and own else ''}公告")
+            else:
+                out["note"] = f"读到 {len(own)} 份公告，没有挑出相关段落"
             return out
         raw = ask(ask_text(segs, company)) or ""
         rows = [m.group(1) for x in raw.splitlines() if (m := _LINE.match(x))]
         if not rows:
             if re.sub(r"[\s。.`*「」]", "", raw) != "无":
                 out.update(status="failed", note="模型的回答读不出内容")
+            else:
+                out["note"] = f"看过 {len(segs)} 段"
             return out
         seen = set()
         for row in rows:
@@ -280,8 +362,35 @@ def extract(ask, docs, *, as_of, us: bool, company: str = "") -> dict:
         if not out["items"]:
             out.update(status="failed", note=f"整理出 {len(rows)} 条，原文或数字都没核对上")
     except Exception as e:                                       # noqa: BLE001 —— 这一步只是对照，不能停下整个流程
-        out.update(status="failed", note=f"{e.__class__.__name__}: {str(e)[:160]}", items=[])
+        out.update(status="failed", note=_PATH.sub("<路径>", f"{e.__class__.__name__}: {str(e)}")[:200], items=[])
     return out
+
+
+_KEYS = {"id": str, "kind": str, "year": int, "span": str, "period": str, "metric": str, "basis": str, "quote": str, "title": str,
+         "period_checked": bool, "as_basis": bool}
+
+
+def wrong(d) -> str:
+    """存盘或手改过的这一块能不能用；能用返回空串，不能用说哪里不对。"""
+    if not isinstance(d, dict):
+        return "应是一组 {…}"
+    if not isinstance(items := d.get("items", []), list) or not isinstance(rows := d.get("rows", []), list):
+        return "items、rows 应是列表"
+    for it in items:
+        if not isinstance(it, dict) or (bad := [k for k, t in _KEYS.items() if not isinstance(it.get(k), t)]):
+            return "items 里有一条缺内容或写法不对" + (f"：{'、'.join(bad)}" if isinstance(it, dict) else "")
+        if any(isinstance(it.get(k), bool) or not isinstance(it.get(k), (int, float, type(None))) for k in ("low", "high")):
+            return f"{it['id']} 的 low、high 应是数字"
+    for r in rows:
+        if not isinstance(r, dict) or not all(k in r for k in ("id", "need_reason", "reason", "period", "metric")):
+            return "rows 里有一条写法不对"
+    return ""
+
+
+def switch(v) -> bool | None:
+    """days_adjust 的写法 → 采用 / 不采用；看不懂返回 None。"""
+    t = str("" if v is None else v).strip().lower()
+    return True if t in ("true", "是", "采用", "yes", "1") else False if t in ("", "false", "否", "不采用", "no", "0") else None
 
 
 def load_or_extract(out_dir, ask, docs, *, as_of, us: bool, company: str = "") -> dict:
@@ -293,12 +402,15 @@ def load_or_extract(out_dir, ask, docs, *, as_of, us: bool, company: str = "") -
         key = ""
     try:
         old = json.loads(path.read_text(encoding="utf-8"))
-        if key and old.get("input") == key and old.get("schema") == SCHEMA and old.get("status") != "failed":
+        if key and old.get("input") == key and old.get("schema") == SCHEMA and old.get("status") in ("ok", "none") and "items" in old and not wrong(old):
             return old
     except (OSError, ValueError, AttributeError):
         pass
     d = {**extract(ask, docs, as_of=as_of, us=us, company=company), "input": key}
-    path.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        path.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError as e:
+        print(f"公司已公布事项没存成（{e.__class__.__name__}），下次会重新整理", file=sys.stderr)
     return d
 
 
@@ -342,7 +454,7 @@ def compare(d: dict, base: dict | None, reasons: dict | None) -> list[dict]:
     return out
 
 
-_REASON = re.compile(r"^[\s\-*•·`]*差异\s*[:：]\s*(D\d+)\s*[|｜]\s*(.*?)`?\s*$")
+_REASON = re.compile(r"^[\s\-*•·`]*差异\s*[:：]\s*(D\d+(?:\s*[、,，和]\s*D\d+)*)(?!\d)\s*[|｜:：]?\s*(.*?)`?\s*$")
 
 
 def split_reasons(text: str) -> tuple[str, dict]:
@@ -350,8 +462,8 @@ def split_reasons(text: str) -> tuple[str, dict]:
     keep, got = [], {}
     for x in text.splitlines():
         if m := _REASON.match(x):
-            if m.group(2).strip("。 "):
-                got[m.group(1)] = m.group(2).strip()
+            if (why := m.group(2).strip()).strip("。 ") and not re.fullmatch(r"[<＜]?理由[>＞]?", why):
+                got.update(dict.fromkeys(re.findall(r"D\d+", m.group(1)), why))
         else:
             keep.append(x)
     return "\n".join(keep), got
@@ -362,7 +474,7 @@ def missing(rows: list[dict]) -> list[dict]:
 
 
 _ROW = re.compile(r"^[\s\-*•·`\d.、]*(?:假设|费用率?|稳态|基期)[^:：]{0,8}[:：]")
-_OTHER = re.compile(r"\[\[[^\]]+\]\]|无数据|同上")
+_OTHER = re.compile(r"\[\[[^\]]+\]\]|同上")
 
 
 def issues(draft: str, d: dict, rows: list[dict]) -> list:
@@ -381,13 +493,16 @@ def issues(draft: str, d: dict, rows: list[dict]) -> list:
         quotes = [_squash(q) for q in re.findall(r"「([^」]+)」", sent.text) if len(_squash(q)) >= 6]
         guide = {q: x for q in quotes for x, it in items.items() if not it["as_basis"] and (q in (g := _squash(it["quote"])) or g in q)}
         ids = list(dict.fromkeys(ids + list(guide.values())))
+        base = re.split(r"[|｜]", sent.text)[-1]         # 依据栏写「无数据（估计）」、指引只在理由里对照的，不算拿它当依据
+        if "无数据" in base and not any(x in base for x in ids) and not any(q in _squash(base) for q in guide):
+            continue
         if ids and all(not items[x]["as_basis"] for x in ids) and len(guide) == len(set(quotes)) and not _OTHER.search(sent.text):
             out.append(Verdict("代码", f"S{k} 只拿指引当依据", "致命", f"这一行只引用了公司指引 {'、'.join(ids)}，没有别的依据",
                                suggest="指引只能用来对照：补一条账本占位符、简报原文或已公布的事实，再说明与指引的关系",
                                sentences=(k,), origin="code"))
     if todo := missing(rows):
         out.append(Verdict(
-            "代码", "与公司已公布事项的差距没有说明", "致命",
+            "代码", GAP_ITEM, "致命",
             "；".join(f"{r['id']}（{r['period']}{r['metric']}）公司给的是 {_span(r)}，中性是 {r['assumed']:.2%}，差 {r['gap'] * 100:.1f} 个百分点"
                      for r in todo),
             suggest="每条加一行，写为什么不同，不要求改数：" + "；".join(f"差异: {r['id']} | <理由>" for r in todo),
@@ -412,7 +527,8 @@ def _span(r: dict, unit: str = "") -> str:
 def _status(d: dict) -> str:
     if d.get("status") == "failed":
         return f"公司已公布事项：这次没有取到（{d.get('note') or '原因不明'}）。不等于公司没有公布，请自行查看业绩公告。"
-    return "公司已公布事项：没有已公布事项（最近一年的公告里没有业绩指引、预告、快报、经营数据或并购剥离影响）。"
+    return ("公司已公布事项：在最近一年取到的公告里没有找到业绩指引、预告、快报、经营数据或并购剥离影响"
+            f"{'（' + d['note'] + '）' if d.get('note') else ''}。不等于公司没有公布。")
 
 
 def lines(d: dict, rows: list[dict] | None = None) -> list[str]:

@@ -422,3 +422,39 @@ def test_自身历史分位进了撰写材料与清单(tmp_path, monkeypatch):
     _value_with_debate(tmp_path, monkeypatch, debate_md="", dnote="", seen=seen,
                        hist=SimpleNamespace(prompt=lambda: "SENTINEL_HIST"))
     assert "SENTINEL_HIST" in seen["relval_summary"] and "自身历史估值提醒：x" in seen["skipped"]
+
+
+def test_判断项停下后重跑_旧裁决作废_从头重做不停(tmp_path, monkeypatch):
+    from ir_agent import full, rulings
+    _setup5(monkeypatch)
+    _propose(tmp_path, _Client(Judge({("后果", "营收路径"): "致命"}, sentences={("后果", "营收路径"): (1,)}), _full_rows()))
+    assert rulings._load(tmp_path)
+    msg, arts = _propose(tmp_path, _Client(Judge(), _full_rows()))
+    assert full.ASSUMPTIONS_ART in arts, msg
+    assert rulings._load(tmp_path) == [] and full._assume_gate(tmp_path) == ""
+
+
+def test_第四步读得回网站用普通JSON写的两处改动(tmp_path, monkeypatch):
+    """网站只改 gap_reasons、days_adjust 两个键：第四步交给建模的就是改后的。"""
+    import json
+
+    from ir_agent import compare, full
+    got = {}
+    real = full._assume_gate
+
+    def edit(out):                                             # 签字前那一刻，按网站的写法改文件
+        f = out / full.ASSUMPTIONS_JSON
+        d = json.loads(f.read_text(encoding="utf-8"))
+        d["gap_reasons"], d["days_adjust"] = {"D1": "基数影响"}, True
+        f.write_text(json.dumps(d), encoding="utf-8")
+        return real(out)
+    monkeypatch.setattr(full, "_assume_gate", edit)
+    monkeypatch.setattr(compare, "auto", lambda *a: {"a": "上一版", "b": "本版", "verdict": "v"})
+    monkeypatch.setattr(compare, "for_report", lambda r: ("上一版结论不同这句", "\n\n## 与上一版比较\n表"))
+    seen: dict = {}
+    keep = full._assumption_caveats
+    monkeypatch.setattr(full, "_assumption_caveats", lambda a, *x, **k: got.update(a=a) or keep(a, *x, **k))
+    md = _value_with_debate(tmp_path, monkeypatch, debate_md="", dnote="", seen=seen)
+    assert got["a"].gap_reasons == {"D1": "基数影响"}
+    assert getattr(got["a"], "days_adjust", True) is True      # A 股没有这个开关
+    assert "上一版结论不同这句" in seen["caveat"] and "## 与上一版比较" in md

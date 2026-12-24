@@ -52,6 +52,14 @@ def _rec(d, **steps):
     (d / RI.FILE).write_text(json.dumps({"schema": 1, "steps": steps}), encoding="utf-8")
 
 
+STEPS = ("analyse", "brief", "assume", "value")
+
+
+def _all(d, **kw):
+    """四步都有记录。"""
+    _rec(d, **{k: _step(**kw) for k in STEPS})
+
+
 def test_自己比自己_没有差异(tmp_path, cal):
     d = _dir(tmp_path, "a", cal)
     r = CP.compare(d, d)
@@ -103,7 +111,7 @@ def test_结论差异_护城河_周期_三档(tmp_path, cal):
 ])
 def test_输入相同才写模型随机差异_输入有别只列不断言(tmp_path, cal, b, same, words):
     x, y = _dir(tmp_path, "a", cal), _dir(tmp_path, "b", cal, width="窄")
-    _rec(x, analyse=_step()); _rec(y, analyse=_step(**b))
+    _all(x); _all(y); _rec(y, **{**{k: _step() for k in STEPS}, "analyse": _step(**b)})
     r = CP.compare(x, y)
     assert r["inputs"]["same"] is same and words in r["verdict"]
     assert ("模型随机差异" in r["verdict"]) is same
@@ -117,6 +125,67 @@ def test_旧存档_当时没有记录_不判断原因(tmp_path, cal):
     _rec(x, analyse=_step())
     _rec(y, analyse=_step(), value=_step())                  # 只有一步有记录：也不能说输入相同
     assert CP.compare(x, y)["inputs"]["same"] is None
+
+
+def test_第一个提示词不同_不能说输入相同(tmp_path, cal):
+    x, y = _dir(tmp_path, "a", cal), _dir(tmp_path, "b", cal, width="窄")
+    _all(x, prompts={"analyse": "1"}); _all(y, prompts={"analyse": "2"})
+    r = CP.compare(x, y)
+    assert r["inputs"]["same"] is False and "第一个提示词" in r["verdict"]
+
+
+def test_两版都缺同一步_也算没有记录(tmp_path, cal):
+    x, y = _dir(tmp_path, "a", cal), _dir(tmp_path, "b", cal, width="窄")
+    _rec(x, value=_step()); _rec(y, value=_step())
+    r = CP.compare(x, y)
+    assert r["inputs"]["same"] is None and "资料与定性" in r["verdict"] and "当时没有记录" in r["verdict"]
+
+
+def test_没跑完的一步不算有记录(tmp_path, cal):
+    x, y = _dir(tmp_path, "a", cal), _dir(tmp_path, "b", cal, width="窄")
+    _all(x); _all(y, finished=False)
+    assert CP.compare(x, y)["inputs"]["same"] is None
+
+
+def test_人改的内容不同_不算输入相同(tmp_path, cal):
+    x, y = _dir(tmp_path, "a", cal), _dir(tmp_path, "b", cal, width="窄")
+    _all(x); _all(y)
+    for d, sha in ((x, "1"), (y, "2")):
+        j = json.loads((d / RI.FILE).read_text()); j["edited"] = {"drivers.md": sha}
+        (d / RI.FILE).write_text(json.dumps(j))
+    r = CP.compare(x, y)
+    assert r["inputs"]["same"] is False and "人工改动" in r["verdict"] and "drivers.md" in json.dumps(r, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("bad", [None, "x", {"docs": 3}, {"docs": [1]}, {"models": "x"}, {"facts": 3}, {"prompts": []}])
+def test_输入记录坏了_当作没有记录(tmp_path, cal, bad):
+    x, y = _dir(tmp_path, "a", cal), _dir(tmp_path, "b", cal, width="窄")
+    _all(x); _all(y)
+    j = json.loads((y / RI.FILE).read_text()); j["steps"]["brief"] = {**_step(), **bad} if isinstance(bad, dict) else bad
+    (y / RI.FILE).write_text(json.dumps(j))
+    assert CP.compare(x, y)["inputs"]["same"] is None
+
+
+def test_每股没比到_不说没有差异(tmp_path, cal):
+    x, y = _dir(tmp_path, "a", cal), _dir(tmp_path, "b", cal)
+    next(x.glob("*_DCF_*.xlsx")).write_bytes(b"x")
+    v = CP.compare(x, y)["verdict"]
+    assert "没有差异" in v and "每股价值没有比到" in v
+
+
+def test_工作簿开着时的锁文件不算工作簿(tmp_path, cal):
+    x = _dir(tmp_path, "a", cal, mtime=1000)
+    (x / f"~${CP.workbook(x).name}").write_bytes(b"x")
+    assert not CP.workbook(x).name.startswith("~$")
+
+
+def test_比较出错时不留下过期的比较(tmp_path, cal, monkeypatch):
+    _dir(tmp_path, "a", cal, mtime=1000); b = _dir(tmp_path, "b", cal, mtime=2000)
+    CP.auto(b, TS.CODE, AS_OF)
+    assert (b / CP.FILE).exists() and (b / CP.MD).exists()
+    monkeypatch.setattr(CP, "compare", lambda *a: 1 / 0)
+    assert full._compare_previous(b, TS.CODE, AS_OF, []) is None
+    assert not (b / CP.FILE).exists() and not (b / CP.MD).exists()
 
 
 def test_工作簿读不了_写明没有拆分_不报错(tmp_path, cal):
@@ -220,6 +289,68 @@ def test_重跑一步只换那一步_记录失败不拦(tmp_path, monkeypatch):
     assert step(TS.CODE, _r(), AS_OF, tmp_path) == 1
 
 
+def _runner(step, do=None):
+    @RI.recorded(step)
+    def f(code, r, as_of, out_dir, model=None):
+        return do(Path(out_dir)) if do else 1
+    return f
+
+
+def _steps(d):
+    return json.loads((d / RI.FILE).read_text(encoding="utf-8"))
+
+
+def test_签字被拦_不覆盖上一次成功的记录(tmp_path):
+    def stop(out):
+        raise SystemExit("还没署名")
+    _rec(tmp_path, value=_step(code_sha="旧代码"))
+    with pytest.raises(SystemExit):
+        _runner("value", stop)(TS.CODE, _r(), AS_OF, tmp_path)
+    assert _steps(tmp_path)["steps"]["value"]["code_sha"] == "旧代码"
+
+
+def test_写出东西后才停_记为没跑完(tmp_path):
+    def stop(out):
+        (out / "report.md").write_text("半篇", encoding="utf-8")
+        raise RuntimeError("断网")
+    _rec(tmp_path, value=_step(code_sha="旧代码"))
+    with pytest.raises(RuntimeError):
+        _runner("value", stop)(TS.CODE, _r(), AS_OF, tmp_path)
+    v = _steps(tmp_path)["steps"]["value"]
+    assert v["code_sha"] != "旧代码" and v["finished"] is False
+    _runner("value")(TS.CODE, _r(), AS_OF, tmp_path)
+    assert "finished" not in _steps(tmp_path)["steps"]["value"]
+
+
+def test_两步之间人改过的文件记下来_重新生成后清掉(tmp_path):
+    write = lambda t: lambda out: (out / "drivers.md").write_text(t, encoding="utf-8")       # noqa: E731
+    _runner("brief", write("甲"))(TS.CODE, _r(), AS_OF, tmp_path)
+    assert RI.edited(tmp_path) == {}
+    (tmp_path / "drivers.md").write_text("人改过", encoding="utf-8")
+    _runner("brief")(TS.CODE, _r(), AS_OF, tmp_path)             # 重跑读回，没有重写
+    assert set(RI.edited(tmp_path)) == {"drivers.md"}
+    _runner("assume")(TS.CODE, _r(), AS_OF, tmp_path)
+    assert set(RI.edited(tmp_path)) == {"drivers.md"}            # 一直记着
+    _all_edit = write("乙")
+
+    def regen(out):
+        _all_edit(out)
+        cost_log.append(out / cost_log.FILE, {"ts": "9999-01-01T00:00:00", "stage": "brief", "prompt_sha": "p"})
+    _runner("brief", regen)(TS.CODE, _r(), AS_OF, tmp_path)      # 调了模型重新生成
+    assert RI.edited(tmp_path) == {}
+
+
+def test_只补差异理由也算人工改动_签名人不算(tmp_path):
+    f = tmp_path / "assumptions.json"
+    _runner("assume", lambda out: f.write_text(json.dumps({"rows": [], "gap_reasons": {}, "approved_by": ""})))(TS.CODE, _r(), AS_OF, tmp_path)
+    f.write_text(json.dumps({"rows": [], "gap_reasons": {}, "approved_by": "张三", "approved_at": "2026"}, indent=2))
+    _runner("value")(TS.CODE, _r(), AS_OF, tmp_path)
+    assert RI.edited(tmp_path) == {}
+    f.write_text(json.dumps({"rows": [], "gap_reasons": {"D1": "基数"}}))
+    _runner("value")(TS.CODE, _r(), AS_OF, tmp_path)
+    assert set(RI.edited(tmp_path)) == {"assumptions.json"} and "张三" not in (tmp_path / RI.FILE).read_text(encoding="utf-8")
+
+
 def test_四步都记录_签名不变():
     import inspect
     for n in ("analyse", "brief", "assume", "valuation"):
@@ -232,6 +363,8 @@ def test_人工改动只记个数不记姓名(tmp_path, cal):
     j = assume.to_json(a, code=TS.CODE); j["approved_by"] = "张三"
     j["rows"][0]["proposed"] = {**{k: j["rows"][0][k] for k in ("bear", "bull")}, "base": "0.5"}
     (tmp_path / "assumptions.json").write_text(json.dumps(j), encoding="utf-8")
+    assert RI.human_edits(tmp_path) == 1
+    (tmp_path / "assumptions.json").write_text(json.dumps({**j, "days_adjust": "false"}), encoding="utf-8")
     assert RI.human_edits(tmp_path) == 1
 
 

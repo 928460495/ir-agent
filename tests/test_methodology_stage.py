@@ -278,3 +278,16 @@ def test_有争议后重跑审核未完成_不留旧loop_json(tmp_path, monkeypa
                                    judge=(lambda p: "乱写一通"))
     assert not (tmp_path / "drivers_loop.json").exists()
     assert not (tmp_path / "争议记录_驱动因子分解.md").exists()
+
+
+def test_drivers_md还没有时重跑_旧裁决作废_从头重做不停(tmp_path, monkeypatch):
+    """网站按「会从头重做、不停」显示：停下后人没存 drivers.md 就再跑 --brief，旧裁决条目不能拦住。"""
+    from ir_agent import full, rulings
+    _setup(monkeypatch)
+    with pytest.raises(full.MethodologyStop):
+        full._research_methodology("600584", _R(), tmp_path, _Writer(DSL, "改 S1: 模式: 水平", "改 S1: 模式: 水平"),
+                                   judge=Judge({"模式": "致命"}, sentences={"模式": (1,)}))
+    assert rulings._load(tmp_path) and not (tmp_path / full.DRIVERS_MD).exists()
+    w = _Writer(DSL)
+    m, _ = full._research_methodology("600584", _R(), tmp_path, w, judge=Judge())
+    assert m is not None and w.prompts and rulings._load(tmp_path) == [] and (tmp_path / full.DRIVERS_MD).exists()

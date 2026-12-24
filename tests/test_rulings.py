@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -206,6 +207,60 @@ class TestAssumptions:
 
     def test_旧档案_放行(self, tmp_path):
         assert full._assume_gate(tmp_path) == ""
+
+
+@pytest.mark.parametrize("reason,ok", [(123, True), (["单季数"], True), (None, False), ("  ", False)])
+def test_裁决写法不规整_不报程序错误_尾部空格不影响(tmp_path, reason, ok):
+    t = TestAssumptions(); t._setup(tmp_path, "3")
+    _rule(tmp_path, decision=R.OVERRULE + " ", reason=reason)
+    got = full._assume_gate(tmp_path)
+    assert (got == "") is ok and "没有写明理由" not in got
+    assert len(R.lines(tmp_path)) == int(ok)
+
+
+class TestGapReasons:
+    """「与公司已公布事项的差距没有说明」：理由写在 assumptions.json 的 gap_reasons 里就算处理，不要求再写一次。"""
+
+    def _setup(self, out, reasons, ids=("D1", "D3"), base="3"):
+        from ir_agent import disclosed as DI
+        t = TestAssumptions()
+        rows = [{"id": i, "metric": "营收增速", "period": "2026全年", "low": 0.1, "high": 0.1, "assumed": 0.3, "gap": 0.2,
+                 "status": DI.GAP, "need_reason": True, "reason": ""} for i in ids]
+        d = json.loads(t._json())
+        d["disclosed"] = {"schema": 1, "status": "ok", "items": [], "rows": rows}; d["gap_reasons"] = {}
+        (out / full.ASSUMPTIONS_FAILED_JSON).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        now = {**json.loads(t._json(base)), "disclosed": d["disclosed"], "gap_reasons": reasons}
+        (out / full.ASSUMPTIONS_JSON).write_text(json.dumps(now), encoding="utf-8")      # 网站：普通 JSON 写法
+        R.record(out, "DCF判断项", [E.Dispute("代码", DI.GAP_ITEM, (), anchor="g", finding="D1（…）…；D3（…）…")], t.ROW)
+
+    def test_都写了理由_放行_裁决文件记为已处理(self, tmp_path):
+        self._setup(tmp_path, {"D1": "基数影响", "D3": "剥离未计入"})
+        assert full._assume_gate(tmp_path) == ""
+        R.stamp(tmp_path, "DCF判断项", "某人")
+        x, = json.loads((tmp_path / R.FILE).read_text(encoding="utf-8"))["items"]
+        assert x["outcome"] == R.EDITED and x["by"] == "某人"
+
+    @pytest.mark.parametrize("reasons", [{}, {"D1": "基数影响"}, {"D1": "基数影响", "D3": "  "}, None])
+    def test_没写全_停下_说清写在哪里写哪几条(self, tmp_path, reasons):
+        self._setup(tmp_path, reasons)
+        got = full._assume_gate(tmp_path)
+        assert "gap_reasons" in got and "D3" in got.split("怎么处理")[1]
+        assert ("D1" in got.split("怎么处理")[1]) is not bool(reasons)
+
+    def test_别的意见不因为写了差异理由就算处理(self, tmp_path):
+        self._setup(tmp_path, {"D1": "a", "D3": "b"})
+        t = TestAssumptions()
+        R.record(tmp_path, "DCF判断项", [E.Dispute("取值", "提价", (1,), anchor="提价", finding="原文 5.47")], t.ROW)
+        assert "提价" in full._assume_gate(tmp_path)
+
+
+def test_判断项重做又停下_旧的正式稿改名备份_不能拿来签字(tmp_path):
+    t = TestAssumptions()
+    (tmp_path / full.ASSUMPTIONS_JSON).write_text(t._json("4"), encoding="utf-8")
+    e = SimpleNamespace(rounds=[], last=None, last_draft="", draft_kind="", loop=None, disputed=False, disputes=[], final=None)
+    full._stop_for_assume_review(tmp_path, {}, e, code="600183")
+    assert not (tmp_path / full.ASSUMPTIONS_JSON).exists()
+    assert (tmp_path / "assumptions.prev.json").read_text(encoding="utf-8") == t._json("4")
 
 
 class TestDrivers:

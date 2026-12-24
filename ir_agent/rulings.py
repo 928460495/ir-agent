@@ -29,6 +29,10 @@ def _load(out) -> list[dict]:
         items = json.loads(p.read_text(encoding="utf-8"))["items"]
         if not all(isinstance(x, dict) and x.get("module") and "anchor" in x for x in items):
             raise ValueError("items 里有缺 module 或 anchor 的条目")
+        for x in items:                          # 人手写的：去掉多余空格，数字、列表也当文字读
+            x["decision"] = str(x.get("decision") or "").strip()
+            r = x.get("reason")
+            x["reason"] = "；".join(map(str, r)) if isinstance(r, list) else str(r if r is not None else "")
         return items
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise SystemExit(f"{p} 读不回（{e.__class__.__name__}: {str(e)[:100]}），无法确认哪些审核意见已经处理 —— "
@@ -103,7 +107,7 @@ def describe(items: list[dict], where: str) -> str:
             rows.append(f"   怎么处理：把这一行按能读的写法补进 {where}；不需要这一行，就在 {FILE} 里把这一条的 decision "
                         f"写成「{OVERRULE}」、reason 写明为什么不要")
             continue
-        rows.append(f"   怎么处理：改 {where} 里这一处" + (
+        rows.append(f"   怎么处理：{x.get('how') or f'改 {where} 里这一处'}" + (
             f"；或在 {FILE} 里把这一条的 decision 写成「{OVERRULE}」、reason 写明理由" if x.get("can_overrule", True)
             else "（改成能读的写法，或删掉这一行）"))
     return "\n".join(rows)

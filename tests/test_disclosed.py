@@ -1,6 +1,7 @@
 """公司已公布事项与假设对照（第二批第 2 项）：原文、数字、方向由代码核；指引只作对照；取不到时写明，不拦。"""
 from __future__ import annotations
 
+import json
 from datetime import date
 from types import SimpleNamespace as NS
 
@@ -57,7 +58,18 @@ def test_A股没有这类公告_不调用模型_写没有已公布事项():
     def boom(p):
         raise AssertionError("不该调用")
     d = DI.extract(boom, [_doc("内容 2026 年", title="关于召开股东会的通知")], as_of=AS_OF, us=False, company="测试")
-    assert d["status"] == "none" and "没有已公布事项" in DI.lines(d)[-1]
+    assert d["status"] == "none" and "没有找到" in DI.lines(d)[-1] and "不等于公司没有公布" in DI.lines(d)[-1]
+
+
+@pytest.mark.parametrize("docs", [None, [], [_doc(tier="media")], [_doc(when=date(2024, 1, 1))]])
+def test_公告没读到_写没有取到_并提醒(docs):
+    d = DI.extract(lambda p: "无", docs, as_of=AS_OF, us=True, company="测试")
+    assert d["status"] == "failed" and "没有取到" in DI.lines(d)[0] and "没有取到" in DI.note(d, [])
+
+
+def test_有公告但没选出段落_或模型答无_都不说公司没有公布():
+    for d in (_run("无"), DI.extract(lambda p: "无", [_doc("Hello.")], as_of=AS_OF, us=True, company="测试")):
+        assert d["status"] == "none" and "没有找到" in DI.lines(d)[0] and "没有已公布事项" not in DI.lines(d)[0]
 
 
 # ── 核对 ──
@@ -125,6 +137,75 @@ def test_A股金额_亿元与万元():
     assert (d["items"][0]["low"], d["items"][0]["high"]) == (120.0, 130.0)
 
 
+ACT = "已公布实际数"
+
+
+def _one(t, us=True, title=None, **kw):
+    lo = kw.pop("lo"); hi = kw.pop("hi", lo)
+    d = _run(_row(lo=lo, hi=hi, q=kw.pop("q", t), **kw), docs=[_doc(("Outlook\n" if us else "") + t, title=title or ("8-K 业绩发布" if us else "2026年度业绩预告"))], us=us)
+    return d["items"][0] if d["items"] else d["rejected"][0]["why"]
+
+
+@pytest.mark.parametrize("t,lo,us,want", [
+    (QUOTE_REV, "104 million", True, "单位"),
+    ("(in thousands) Full year 2026 net sales 1,234,567", "1,234,567 million", True, "单位"),
+    ("(in thousands) Full year 2026 net sales 1,234,567", "1,234,567 thousand", True, 1234.567),
+    ("(in millions) Full year 2026 net sales 1,234,567", "1,234,567 million", True, 1234567.0),
+    ("Full year 2026 net sales 1,234,567", "1,234,567 million", True, "单位"),
+    ("Full year 2026 revenue of $104B", "104 billion", True, 104000.0),
+    ("2026年全年实现营业收入 5,230.5 百万元", "5,230.5百万元", False, 52.305),
+    ("2026年全年实现营业收入 120.5 亿元", "120.5万元", False, "单位"),
+    ("单位：万元。2026年全年营业收入 1,205,000", "1,205,000万元", False, 120.5)])
+def test_营收单位要与原文一致(t, lo, us, want):
+    it = _one(t, us, kind=ACT, lo=lo)
+    assert (want in it) if isinstance(want, str) else it["low"] == pytest.approx(want)
+
+
+@pytest.mark.parametrize("t,metric,lo,us,want", [
+    ("Net sales for fiscal 2026 were $46.4 billion, a decrease of 3 percent.", "营收", "46.4 billion", True, 46400.0),
+    ("Net sales for fiscal 2026 were $46.4 billion, a decrease of 3 percent.", "营收增速", "-3%", True, -0.03),
+    ("Net sales for fiscal 2026 were $46.4 billion, a decrease of 3 percent.", "营收增速", "3%", True, "方向"),
+    ("2026年全年实现营业收入120.5亿元，同比下降5.2%", "营收", "120.5亿元", False, 120.5),
+    ("2026年全年营业收入同比增长不少于5%", "营收增速", "5%", False, 0.05),
+    ("a 4 percent headwind to fiscal 2026 net sales growth", "营收增速", "4%", True, "方向"),
+    ("a 4 percent headwind to fiscal 2026 net sales growth", "营收增速", "-4%", True, -0.04),
+    ("In 2026 net sales grow 10 percent, including a headwind of 2 percent", "营收增速", "-10%", True, "方向"),
+    ("In 2026 net sales grow 10 percent, including a headwind of 2 percent", "营收增速", "10%", True, 0.10),
+    ("In 2026 a decline of more than 5% is expected", "营收增速", "5%", True, "方向"),
+    ("Fiscal 2026 revenue growth of (8)%", "营收增速", "-8%", True, -0.08),
+    ("Fiscal 2026 net sales increased $3 billion", "营收", "3 billion", True, "变动额"),
+    ("Fiscal 2026 net sales increased to $30 billion", "营收", "30 billion", True, 30000.0)])
+def test_方向只看离这个数最近的词_营收金额不看增减(t, metric, lo, us, want):
+    it = _one(t, us, kind=ACT, metric=metric, lo=lo)
+    assert (want in it) if isinstance(want, str) else it["low"] == pytest.approx(want)
+
+
+@pytest.mark.parametrize("t,q,ok", [
+    ("We expect fourth quarter fiscal 2026 net sales of $30 billion.", None, False),
+    ("We expect Q4 FY2026 net sales of $30 billion.", None, False),
+    ("Outlook for the fourth quarter of fiscal 2026:\nNet sales are expected to be $30 billion.", "Net sales are expected to be $30 billion.", False),
+    ("Full year 2026 outlook:\nNet sales are expected to be $30 billion.", "Net sales are expected to be $30 billion.", True),
+    ("We expect fiscal 2026 net sales of $30 billion.", None, True),
+    ("We expect fiscal 2025 net sales of $30 billion. See 2026.", "We expect fiscal 2025 net sales of $30 billion.", False)])
+def test_单季的数标成全年_算期间没核到(t, q, ok):
+    assert _one(t, lo="30 billion", q=q or t)["period_checked"] is ok
+
+
+def test_写着预计的_不能当已公布实际数():
+    it = _one(QUOTE_REV, kind=ACT, lo="104 billion", hi="106 billion")
+    assert it["kind"] == "指引" and it["as_basis"] is False
+    it = _one("Full year 2026 revenue was $30 billion, better than we expected.", kind=ACT, lo="30 billion")
+    assert it["kind"] == ACT
+
+
+@pytest.mark.parametrize("t,lo,want", [
+    ("Full year 2026 gross margin is expected to be 75.0%, plus or minus 1%.", "75.0%±1%", (0.74, 0.76)),
+    ("Full year 2026 gross margin is expected to be 75.0%, plus or minus 50 basis points.", "75.0%±0.5%", (0.745, 0.755))])
+def test_百分数的正负是百分点(t, lo, want):
+    it = _one(t, metric="毛利率", lo=lo, hi="")
+    assert (it["low"], it["high"]) == pytest.approx(want)
+
+
 # ── 取不到 ──
 
 def test_模型失败不拦_写没有取到():
@@ -188,8 +269,35 @@ def test_差异行读得出_不留在稿子里():
     assert "差异" not in text and got == {"D1": "公司历来保守，前三次都上调"}
 
 
+def test_差异行漏竖线或一行写两条_也读得出_照抄占位不算():
+    got = DI.split_reasons("差异: D1 基数影响\n差异: D2、D3 | 剥离未计入\n差异: D4 | <理由>")[1]
+    assert got == {"D1": "基数影响", "D2": "剥离未计入", "D3": "剥离未计入"}
+
+
+def test_依据栏只有指引加无数据_仍算只拿指引():
+    d = _run(_row())
+    draft = ("假设: 甲 | 第2年 | 1% | 2% | 3% | 理由 | D1；无数据（估计）\n"
+             "假设: 甲 | 第3年 | 1% | 2% | 3% | 比 D1 低，因为产能未到 | 无数据（估计）\n")
+    assert [v.sentences for v in DI.issues(draft, d, [])] == [(1,)]
+
+
+@pytest.mark.parametrize("bad", ["x", [{"id": "D1"}], [3], None])
+def test_缓存内容不对就重取_写不进去也不停(tmp_path, bad, capsys):
+    ask = lambda p: _row()                                   # noqa: E731
+    d = DI.load_or_extract(tmp_path, ask, [_doc()], as_of=AS_OF, us=True, company="测试")
+    (tmp_path / DI.FILE).write_text(json.dumps({**d, "items": bad}), encoding="utf-8")
+    assert DI.load_or_extract(tmp_path, ask, [_doc()], as_of=AS_OF, us=True, company="测试")["items"] == d["items"]
+    assert DI.load_or_extract(tmp_path / "没有这个目录", ask, [_doc()], as_of=AS_OF, us=True, company="测试")["items"] == d["items"]
+
+
+def test_失败原因不带本机路径():
+    def bad(p):
+        raise RuntimeError("读不了 /Users/someone/x.json")
+    assert "/Users" not in DI.extract(bad, [_doc()], as_of=AS_OF, us=True)["note"]
+
+
 def test_只拿指引当依据_点名那一行_另有依据则不管():
-    d = _run(_row(), _row(kind="已公布实际数", q=QUOTE_REV))
+    d = _run(_row(), _row(kind="已公布实际数", metric="营收增速", lo="9%", hi="9%", q="Net sales grew 9% this quarter."))
     draft = ("假设: 甲 | 第2年 | 1% | 2% | 3% | 理由：按 D1 指引取值\n"
              "假设: 甲 | 第3年 | 1% | 2% | 3% | 理由：高于 D1，依据 [[revenue@2025FY]]\n"
              "假设: 甲 | 第4年 | 1% | 2% | 3% | 理由：按 D2 已公布数\n")

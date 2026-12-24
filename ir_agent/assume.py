@@ -383,6 +383,11 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
         a.opex_rows = [OJ.row_from_dict(x, edits) for x in d.get("opex_rows") or []]
         a.steady_rows = [OJ.row_from_dict(x, edits) for x in d.get("steady_rows") or []]
     a.anchor_explain = str(d.get("anchor_explain") or "")
+    from ir_agent import disclosed as DI
+    if d.get("disclosed") and (bad := DI.wrong(d["disclosed"])):
+        raise AssumeFailed(f"disclosed 这一块读不回：{bad}")
+    if d.get("gap_reasons") and not isinstance(d["gap_reasons"], dict):
+        raise AssumeFailed('gap_reasons 应写成 {"D1": "理由"}')
     a.disclosed = {k: v for k, v in (d.get("disclosed") or {}).items() if k != "rows"}
     a.disclosed_rows = list((d.get("disclosed") or {}).get("rows") or [])
     a.gap_reasons = {k: str(v).strip() for k, v in (d.get("gap_reasons") or {}).items() if str(v or "").strip()}
@@ -2375,14 +2380,14 @@ _SCALAR_HEAD = """**营收与毛利率**：逐年营收增速、逐年毛利率�
 
 # 依据的写法规则。旧的乘/加清单与公式化清单共用这一段，不各写一份。
 _BASIS_RULES = (
-              "**引文只能出自三处**：你的分析简报正文、账本占位符 "
+              "**引文只能出自三处**（「公司已公布事项」里的事实另按那一节的写法）：你的分析简报正文、账本占位符 "
               "[[key@period]]、或下表「数据」列里这个因子自己采集到的"
               "原文片段/发现。下面各节（宏观、行业、可比公司、外部资料、"
               "产业链……）、本表的因子名和单位这些表头，都只是给你判断"
               "用的上下文，**不是**可引用的正文——从里面摘一句当引文"
               "（哪怕摘的是某节小标题），审核者会看到它不是可引用的出处。",
               "**优先给出代码能直接反查的依据**：账本占位符 [[key@period]]、"
-              "正文原话、下表这个因子自己采集到的证据原文，或"
+              "正文原话、下表这个因子自己采集到的证据原文、「公司已公布事项」里的事实（写成 `D4「原文」`；指引不行），或"
               "「无数据（估计）」「同上」回指——这几类代码都能反查出处。"
               "不要用省略号（…/...）缩写引文。",
               "**引文不要求逐字**：能逐字就逐字；概括也可以，但意思不能走样，"

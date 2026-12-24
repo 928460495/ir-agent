@@ -165,7 +165,7 @@ The second phase runs two more families of methods next to the DCF. Section 8 of
 
 | Method | How | The question it answers |
 |---|---|---|
-| DCF, three cases | The bear / base / bull judgment inputs a human approved at gate ③, each modeled through the three statements | Where the upper and lower bounds of the analytical judgment sit |
+| DCF, three cases | The bear / base / bull judgment inputs a human approved at gate ③, each modeled through the three statements | Roughly the worst and best of ten tries given the analytical judgment; not a guarantee of probability. The case where every input is worst (or best) at once is shown separately as a stress case |
 | Monte Carlo | Sampling from the company's own historical volatility and the growth–margin correlation; reports P5–P95, the probability of exceeding the current price, and a tornado chart | Where outcomes scatter if history's swings repeat |
 | Comparables | The same six comparables (excluding the subject), taking P25 / median / P75 of PE (TTM), PB and EV/EBITDA times the subject's own metric; EV includes minority interest | Whether the stock is expensive against its peers |
 | Industry regression | Cross-sectional regressions over the whole SW industry — PB on ROE, PE on revenue growth — giving the subject's "deserved" multiple and an 80% (P10–P90) prediction interval | How much the subject's ROE and growth are worth as a premium |

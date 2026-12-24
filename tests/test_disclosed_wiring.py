@@ -131,6 +131,23 @@ def test_研报附录带上对照_没有这块时不加():
     assert "已公布事项" not in "".join(full._assumption_caveats(_a(d={})))
 
 
+@pytest.mark.parametrize("key,bad", [("gap_reasons", "基数影响"), ("gap_reasons", ["x"]), ("disclosed", "x"), ("days_adjust", "也许"),
+                                     ("disclosed", {"items": [{**_item("D1"), "low": "0.12"}]}), ("disclosed", {"items": [], "rows": "x"})])
+def test_手改坏了_说清是哪一项_不报程序错误(key, bad):
+    if key == "days_adjust" and not US:
+        pytest.skip("天数只做美股")
+    j = json.loads(json.dumps(assume.to_json(_a(), code="X")))
+    with pytest.raises(assume.AssumeFailed, match=key):
+        assume.from_json({**j, key: bad})
+
+
+@pytest.mark.skipif(not US, reason="天数只做美股")
+@pytest.mark.parametrize("v,on", [(True, True), ("True", True), ("是", True), ("采用", True), (False, False), ("false", False), ("否", False), (None, False), ("", False)])
+def test_天数开关的几种写法(v, on):
+    j = json.loads(json.dumps(assume.to_json(_a(), code="X")))
+    assert assume.from_json({**j, "days_adjust": v})[0].days_adjust is on
+
+
 @pytest.mark.skipif(not US, reason="天数只做美股")
 def test_天数_人选采用后首年与存档一起变():
     days = dict(prev=[87, 91, 91], cur=[93, 91, 91], prev_rem=96, cur_rem=90, show=True, diff=6, diff_rem=-6, fy_end="2026-12-31",

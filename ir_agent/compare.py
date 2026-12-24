@@ -38,7 +38,7 @@ def _lines(p: Path, key: str) -> list[list[str]]:
 
 
 def workbook(d: Path) -> Path | None:
-    got = sorted(d.glob("*_DCF_*.xlsx"), key=lambda p: p.stat().st_mtime)
+    got = sorted((p for p in d.glob("*_DCF_*.xlsx") if not p.name.startswith("~$")), key=lambda p: p.stat().st_mtime)
     return got[-1] if got else None
 
 
@@ -205,7 +205,7 @@ def _docs(x: list, y: list) -> str:
 
 def inputs(a: Path, b: Path) -> dict:
     """{same: True|False|None, diffs, missing}。None = 有一版（或某一步）当时没有记录，不能说相同。"""
-    x, y = RI.read(a), RI.read(b)
+    x, y = ({k: v for k, v in RI.read(d).items() if RI.usable(v)} for d in (a, b))
     diffs = []
     for s in [k for k in _STEP if k in x and k in y]:
         p, q = x[s], y[s]
@@ -227,7 +227,17 @@ def inputs(a: Path, b: Path) -> dict:
             add("facts", *(f"{(r.get('facts') or {}).get('n', 0)} 条" for r in (p, q)))
         if p.get("docs") != q.get("docs"):
             add("docs", f"{len(p.get('docs') or [])} 份", f"{len(q.get('docs') or [])} 份；" + _docs(p.get("docs") or [], q.get("docs") or []))
-    missing = [_STEP[s] for s in _STEP if (s in x) != (s in y)]
+        if s == "analyse":          # 只比最前面那个：后面的提示词带着模型前面写的话，本来就会不同
+            m, n = (r.get("prompts") or {} for r in (p, q))
+            k = next(iter(m), None)
+            if k in n and m[k] != n[k]:
+                add("prompts", m[k][:7], n[k][:7])
+    m, n = RI.edited(a), RI.edited(b)
+    if x and y and m != n:
+        def names(e):
+            return "、".join(sorted(e)) or "没有"
+        diffs.append({"step": "人改过的文件", "what": _LABEL["human_edits"], "a": names(m), "b": names(n) + ("（改的内容不同）" if set(m) == set(n) else "")})
+    missing = [_STEP[s] for s in _STEP if not (s in x and s in y)]       # 两版都缺的步骤也说不准
     if not x or not y:
         missing = ["前一版" if not x else "", "后一版" if not y else ""]
         missing = [m for m in missing if m]
@@ -236,9 +246,9 @@ def inputs(a: Path, b: Path) -> dict:
 
 # ── 合起来 ───────────────────────────────────────────────────────
 
-def _verdict(inp: dict, changed: bool) -> str:
+def _verdict(inp: dict, changed: bool, compared: bool = True) -> str:
     if not changed:
-        return "两版结论没有差异。"
+        return "两版结论没有差异。" if compared else "能比的几项没有差异；每股价值没有比到。"
     if inp["diffs"]:
         what = "、".join(dict.fromkeys(d["what"] for d in inp["diffs"]))
         tail = f"（{'、'.join(inp['missing'])}当时没有记录）" if inp["missing"] else ""
@@ -257,7 +267,7 @@ def compare(a, b) -> dict:
     con, inp = _differ({**x, **paths[0]}, {**y, **paths[1]}), inputs(a, b)
     changed = bool(con) or bool(ps["diff"])
     return {"schema": 1, "a": a.name, "b": b.name, "code": code, "inputs": inp, "conclusions": con, "per_share": ps,
-            "verdict": _verdict(inp, changed),
+            "verdict": _verdict(inp, changed, ps["diff"] is not None),
             "material": bool({"护城河", "行业周期"} & {c["what"] for c in con}) or abs(ps["pct"] or 0) >= MATERIAL}
 
 
@@ -298,11 +308,11 @@ def previous(out: Path, code: str, as_of: date) -> Path | None:
 
 
 def auto(out, code: str, as_of: date) -> dict | None:
-    """有上一版就比较并写 `compare.json`、`compare.md`；没有就不显示（顺手删掉上次留下的）。"""
+    """有上一版就比较并写 `compare.json`、`compare.md`；没有就不显示。"""
     out = Path(out)
+    for f in (FILE, MD):                                    # 先删：比较没做成时，不能留着过期的
+        (out / f).unlink(missing_ok=True)
     if (p := previous(out, code, as_of)) is None:
-        for f in (FILE, MD):
-            (out / f).unlink(missing_ok=True)
         return None
     r = compare(p, out)
     (out / FILE).write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
