@@ -227,8 +227,9 @@ _PCT_NUM = re.compile(r"(-?\d+(?:\.\d+)?)\s*(?:%|个?百分点|pp)", re.I)
 
 def _row_key(name: str, model) -> str:
     """短名、完整名算同一个因子；费用率、稳态值按原名。"""
-    from ir_agent import assume
+    from ir_agent import assume, opex_judg
 
+    name = opex_judg.internal(name)
     names = {x: f.key for f in (model.factors if model is not None else []) for x in (f.short, f.label) if x}
     hit = assume.pick(name, list(names)) if names else None
     return names[hit] if hit else name.strip()

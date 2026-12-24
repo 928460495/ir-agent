@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from ir_agent import mdview
 from ir_agent.labels import driver_label
-from ir_agent.lineparse import keyed, pick
+from ir_agent.lineparse import keyed, moat_trend, pick
 
 TITLES = {"macro_view": "宏观定性", "strategy": "战略分析", "value_chain": "产业链"}
 REVIEW_HEAD = "审核意见"
@@ -85,7 +85,7 @@ def _spec_of(kind: str, p: list[str]) -> _Spec:
             return _NINE
         if len(p) >= 5 and pick(p[0], list(_CH)) is not None:        # 九段漏字段：不猜各段是什么
             return _Spec(("",) * len(p), (1,))
-    if kind == "护城河" and len(p) >= 7 and (p[3] in ("加强", "不变", "减弱") or not p[3].strip(" —-–")):
+    if kind == "护城河" and len(p) >= 7 and moat_trend(p) is not None:
         return _MOAT7
     return _SPECS[kind]
 

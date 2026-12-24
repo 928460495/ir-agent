@@ -132,10 +132,10 @@ class TestCache:
         m = PM.classify(lambda: (ME, PEERS), ask, tmp_path / "c.json", report="r")
         assert not m.ok and not (tmp_path / "c.json").exists()
 
-    def test_没归成也记下_同一年报不反复花钱(self, tmp_path):
+    def test_没归成不落盘_重跑第一步再问(self, tmp_path):
         ask, calls = self._client("乱写")
         assert not PM.classify(lambda: (ME, PEERS), ask, tmp_path / "c.json", report="r").ok
-        assert not PM.classify(lambda: (ME, PEERS), ask, tmp_path / "c.json", report="r").ok and len(calls) == 1
+        assert not PM.classify(lambda: (ME, PEERS), ask, tmp_path / "c.json", report="r").ok and len(calls) == 2
 
     def test_旧存档_没有模型也没有存档_返回空(self, tmp_path):
         assert PM.classify(lambda: (ME, PEERS), None, tmp_path / "c.json", report="r") is None
@@ -152,7 +152,7 @@ from ir_agent.sources import em_mainop
 
 
 def _r(tmp_path, ask=None):
-    r = SimpleNamespace(store=SimpleNamespace(root=tmp_path), annual_url="年报1", period="2025FY")
+    r = SimpleNamespace(store=SimpleNamespace(root=tmp_path), annual_url="年报1", period="2025FY", peer_file=tmp_path / "out" / PM.FILE)
     if ask:
         r.ask_peers = ask
     return r
@@ -193,7 +193,7 @@ def test_归类失败_照旧并写明(tmp_path, monkeypatch):
 def test_人改过的归类照用(tmp_path, monkeypatch):
     import json
     _select(_r(tmp_path, lambda p: RAW), monkeypatch)
-    f = next((tmp_path / "_cache").glob("peer_match_*.json"))
+    f = tmp_path / "out" / PM.FILE
     d = json.loads(f.read_text(encoding="utf-8"))
     next(x for x in d["rows"] if x["code"] == "002463")["class"] = "同业务"
     f.write_text(json.dumps(d), encoding="utf-8")

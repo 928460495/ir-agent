@@ -329,7 +329,7 @@ def ask_handoff():
         if asked or not hasattr(view, "handoffs"):
             return []
         asked.append(True)
-        if view.handoffs or re.search(r"交接\s*[*＊]{0,2}\s*[:：]", draft):      # 写了但读不进去：另有一条说明
+        if view.handoffs or re.search(r"交接\s*[*＊]{0,2}\s*[:：][^\n]*\|", draft):      # 写了但读不进去：另有一条说明
             return []
         from ir_agent import handoff
         return [Verdict("代码", "没有写交接行", "致命", "没有写「交接:」行：后面填估值假设的人不知道这份分析要进哪个数",

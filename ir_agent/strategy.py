@@ -29,7 +29,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from enum import Enum
 
-from ir_agent.lineparse import keyed, pick
+from ir_agent.lineparse import keyed, moat_trend, pick
 from ir_agent.ledger import FactLedger, LookAheadError
 from ir_agent.sources.external import attribute
 from ir_agent.basis import Basis, validate
@@ -82,7 +82,6 @@ _ANCHOR_NOTE = {
 
 INTENSITY = ("高", "中", "低")
 STRENGTH = ("宽", "窄", "无")
-TREND = ("加强", "不变", "减弱")
 _DASH = re.compile(r"^[\s—\-–]*$")
 
 
@@ -467,7 +466,8 @@ def parse(text: str, corpus=None) -> StrategyView:
         if kind is not MoatKind.NONE and strength is None:
             note(f"护城河「{kind.value}」的宽度「{p[1]}」不是 {'/'.join(STRENGTH)} 之一")
         # 七段的新写法靠第四段认：旧稿三段，依据里可能带 |
-        more = p[2:6] if len(p) >= 7 and (p[3] in TREND or _DASH.match(p[3])) else []
+        trend = moat_trend(p)
+        more = [] if trend is None else [p[2], trend, *p[4:6]]
         bases, cites = _b(p[2 + len(more):], f"护城河「{kind.value}」")
         view.moats.append(MoatView(kind, strength or p[1], bases, cites, *("" if _DASH.match(x) else x for x in more)))
 

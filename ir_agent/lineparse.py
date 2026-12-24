@@ -63,6 +63,22 @@ def keyed(name: str) -> re.Pattern[str]:
                       rf"({_BODY}|.+?)`?[ \t]*$", re.MULTILINE)
 
 
+MOAT_TREND = ("加强", "不变", "减弱")
+
+
+def moat_trend(p: list[str]) -> str | None:
+    """护城河一行是不是七段的新写法：是则返回趋势（写「—」的给空串），不是（旧的三段，依据里可能带 |）返回 None。
+    第四段允许带修饰，如「略减弱」「不变（近年稳定）」。"""
+    if len(p) < 7:
+        return None
+    if re.fullmatch(r"[—\-–\s]+", p[3]):
+        return ""
+    if (hit := pick(p[3], MOAT_TREND)):
+        return hit
+    got = [t for t in MOAT_TREND if t in p[3]]
+    return got[0] if len(got) == 1 and len(p[3]) <= 8 else None
+
+
 def pick(field: str, allowed) -> str | None:
     """从一个字段里取出它属于哪个合法取值；取不到返回 None。
 

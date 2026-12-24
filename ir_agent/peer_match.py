@@ -4,7 +4,8 @@
 只比产品名称也不行 —— 一家写「生猪」、一家写「肉猪类」就对不上（2026-12-24 试算）。所以由模型用一次短调用
 归类，代码核对每家都有归类、引用的产品名确实在资料里，再按「同业务 → 部分重叠」、同类按市值远近选取。
 
-归类失败不停流程：退回按市值就近，并写明。结果按公司与年报落盘，同一年报重跑、后面各步都读回，不再调用。"""
+归类失败不停流程：退回按市值就近，并写明。归成的结果按公司与年报落盘，同一年报重跑不再调用；另存一份在这份研报的
+目录里（`FILE`），后面各步只认这一份 —— 否则别的研报归过类，会把没归过类的旧存档的可比公司也换掉。"""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ MIN_OWN = 4                       # 这两类不足四家时按市值补足到 D
 NEAR = 20                         # 送去归类的：市值最近的 20 家，加产品名相近的
 SIMILAR = 10
 OTHER_SIC = 5                     # 美股：同 SIC 之外、同一 FF49 行业的
+FILE = "可比归类.json"
 FILLED = "按市值补足"
 FAILED = "归类没有成功，这次仍按市值选取。"
 RULE_NOTE = "可比公司选取规则已更新：先看主营业务是否相同，再看市值远近。"
@@ -57,7 +59,7 @@ def by_distance(target: Sized, sized: list[Sized]) -> list[Sized]:
     rank = {s.code: i for i, s in enumerate(ordered)}
     me = rank.get(target.code)
     others = [s for s in ordered if s.code != target.code]
-    return others if me is None else sorted(others, key=lambda s: abs(rank[s.code] - me))
+    return others if me is None or target.market_cap <= 0 else sorted(others, key=lambda s: abs(rank[s.code] - me))
 
 
 def shortlist(target: Candidate, peers: list[Candidate]) -> list[Candidate]:
@@ -144,10 +146,32 @@ def load(cache: Path, report: str) -> Match | None:
         return None
 
 
+def _write(path: Path, report: str, m: Match, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"report": report, "ok": m.ok, "rows": rows, "notes": m.notes}, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def for_report(build, ask, cache: Path, own: Path | None, *, report: str) -> Match | None:
+    """这份研报用的归类。第一步（有 `ask`）归类并存进研报目录，没归成也存（后面各步的说法才一致）；
+    后面各步只读研报目录里的。"""
+    if ask is None:
+        return load(own, report) if own is not None else None
+    m = classify(build, ask, cache, report=report)
+    if own is not None:
+        if m.ok:
+            own.parent.mkdir(parents=True, exist_ok=True)
+            own.write_text(cache.read_text(encoding="utf-8"), encoding="utf-8")
+        else:
+            _write(own, report, m, [])
+    return m
+
+
 def classify(build, ask, cache: Path, *, report: str) -> Match | None:
     """归类一次并落盘。`build`：() → (标的, 候选)，要用时才取数；`ask`：提示词 → 回答，None = 这一步不许调模型、
-    只读存下的。返回 None = 没归过类（旧存档、没有模型），调用方照旧规则、不写任何说明。"""
-    if (m := load(cache, report)) is not None or ask is None:
+    只读存下的。返回 None = 没归过类（旧存档、没有模型），调用方照旧规则、不写任何说明。
+    没归成的不落盘：一次答坏不能让这份年报以后都不再归类，下次重跑第一步再问（一次短调用）。"""
+    m = load(cache, report)
+    if ask is None or (m is not None and m.ok):
         return m
     try:
         target, peers = build()
@@ -156,11 +180,11 @@ def classify(build, ask, cache: Path, *, report: str) -> Match | None:
         m = check(ask(prompt(target, peers)), target, peers)
     except Exception as e:                                  # noqa: BLE001 —— 归类失败不停流程；不落盘，下次再试
         return Match(notes=[f"调用没有成功（{e.__class__.__name__}）"], ok=False)
-    cache.parent.mkdir(parents=True, exist_ok=True)
+    if not m.ok:
+        return m
     rows = [{"code": p.sized.code, "name": p.sized.name, "class": m.cls.get(p.sized.code, ("", ""))[0],
              "why": m.cls.get(p.sized.code, ("", ""))[1], "business": p.business} for p in peers]
-    cache.write_text(json.dumps({"report": report, "ok": m.ok, "rows": rows, "notes": m.notes},
-                                ensure_ascii=False, indent=1), encoding="utf-8")
+    _write(cache, report, m, rows)
     return m
 
 

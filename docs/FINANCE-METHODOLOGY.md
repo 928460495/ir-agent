@@ -72,7 +72,7 @@
 | 现金 vs 利润 | 利润是会计口径，现金才是真金白银，两者长期背离是警讯 | 经营现金流 ÷ 净利润 < 0.7 触发提示 | FINC6600 §5.3 | `operators/quality.py` 的 `CASH_CONVERSION_WARN` |
 | 盈余质量三问 | ① 经营现金流能否覆盖资本开支 ② 它高于还是低于净利润 ③ 它稳不稳定 | 第三问看波动，最容易被漏掉 | CFA 教材（FINC6600 §5.5） | `operators/quality.py` |
 | Altman Z | 用五个财务比率合成一个破产风险分数 | `Z = 1.2A + 1.4B + 3.3C + 0.6D + 0.999E`；< 1.81 困境区，1.81–2.99 灰区 | Edward Altman (1968) | `operators/quality.py` 的 `altman_z` |
-| ROIC 对比 WACC | 投入资本回报率低于资本成本，就是在毁灭价值 | `ROIC = EBIT(1−t) / (营运资本 + 固定资产净额)` | Damodaran / CFA 标准口径 | `operators/ratios.py` |
+| ROIC 对比 WACC | 投入资本回报率低于资本成本，就是在毁灭价值 | `ROIC = EBIT(1−t) / (股东权益 + 有息负债 − 现金)` | Damodaran / CFA 标准口径 | `operators/ratios.py` |
 | 共同比报表 | 各项除以营收或总资产，便于跨公司、跨年度比 | 定性 | FINC6600 §5.4 | 看板与研报 |
 
 **口径取舍**：ROIC 的分子分母必须对应同一群出资人——分子用税后 EBIT（息前，归全体出资人），

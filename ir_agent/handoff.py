@@ -199,7 +199,7 @@ def wrong_replies(d) -> str:
 
 def clean_replies(d: dict | None) -> dict:
     """人手写的：值一律当文字读，去掉多余空格。"""
-    return {str(k).strip(): {x: str("" if v.get(x) is None else v[x]).strip() for x in ("decision", "reason", "factor", "years", "effect")}
+    return {str(k).strip(): {x: _empty(str("" if v.get(x) is None else v[x]).strip()) for x in ("decision", "reason", "factor", "years", "effect")}
             for k, v in (d or {}).items()}
 
 
@@ -252,8 +252,11 @@ def _lack(r: dict) -> str:
 
 
 def _sign(s: str) -> int:
-    m = re.search(r"([+＋\-−–])\s*\d", s or "")
-    return 0 if not m else 1 if m.group(1) in "+＋" else -1
+    """回应写的是加还是减：正负号（「1-2」「55%-56%」里的是区间，不算），或「降低 1 个百分点」这样的词。"""
+    if (m := re.search(r"(?:^|[^\d%％\s])\s*([+＋\-−–])\s*\d", s or "")):
+        return 1 if m.group(1) in "+＋" else -1
+    m = re.search(r"(提高|上调|增加|上升|降低|下调|减少|下降)了?\s*约?\s*\d", s or "")
+    return 0 if not m else 1 if m.group(1) in ("提高", "上调", "增加", "上升") else -1
 
 
 def rows(d: dict, replies: dict, names: list[str] | None = None) -> list[dict]:
@@ -402,6 +405,23 @@ def note(rs: list[dict]) -> str:
     return "交接表的疑点：" + "；".join(n) if n else ""
 
 
+def _said(rs: list[dict]) -> list[tuple]:
+    return [tuple(r.get(k) or "" for k in ("id", "decision", "reason", "lack")) for r in rs]
+
+
+def broken(path: Path) -> str:
+    """交接表或回应的写法不对、签名时会读不回的原因；没问题、没有文件、文件本身坏了都是空串。"""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(d, dict):
+        return ""
+    if d.get("handoff") and (why := wrong(d["handoff"])):
+        return f"handoff 这一块读不回：{why}"
+    return wrong_replies(d[KEY]) if d.get(KEY) else ""
+
+
 def save_synced(path: Path, now: list[dict], *, save: bool = True) -> tuple[list[dict], list[dict]]:
     """签字前：按三份稿子现在的内容重新对照 `assumptions.json` 里的回应 → (还没回应的, 这次对不上的旧回应)。
 
@@ -412,7 +432,8 @@ def save_synced(path: Path, now: list[dict], *, save: bool = True) -> tuple[list
     replies = clean_replies(d.get(KEY))
     new, kept, gone = sync({k: v for k, v in d["handoff"].items() if k != "rows"}, replies, now)
     rs = rows(new, kept)
-    if save and ({x["id"] for x in now} != {x["id"] for x in d["handoff"].get("items") or []} or gone):
+    if save and ({x["id"] for x in now} != {x["id"] for x in d["handoff"].get("items") or []} or gone
+                 or (d["handoff"].get("rows") and _said(rs) != _said(d["handoff"]["rows"]))):         # 人刚写了回应：对照表跟着更新，网站看的是它
         d["handoff"], d[KEY] = {**new, "rows": rs}, kept
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")

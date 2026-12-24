@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 
 YEARS = 10
+TAX_OK = (-0.1, 0.5)               # 实际税率在这以外的年份，税后回报率失真（可口可乐 2017 年税改，81%）
 JUMP = 0.4                        # 投入资本与营收之比一年变动超过四成：多半是科目缺失或换了口径
 ENOUGH, BAD_YEARS = 7, 3          # 判「宽」至少要有的可用年份；低于资本成本达到几年就提示
 NARROW_MAX = 0.03
@@ -39,7 +40,11 @@ def _year(ledger, period: str, as_of: date) -> dict:
     if any(v is None for v in got.values()):
         return {**row, "why": "科目不全"}
     debt = R._debt_of(f)
-    row["invested"] = float(got["total_equity"].value + debt - got["cash_and_equivalents"].value)
+    row["invested"], row["debt"] = float(got["total_equity"].value + debt - got["cash_and_equivalents"].value), float(debt)
+    tp, tax = got["total_profit"].value, got["income_tax"].value
+    rate = float(tax / tp) if tp > 0 else None              # 亏损年份的税率没有意义，不据此剔除
+    if rate is not None and not TAX_OK[0] <= rate <= TAX_OK[1]:
+        row["tax_why"] = f"这一年实际税率 {rate:.0%}，不正常，回报率跟着失真"
     if row["invested"] <= 0:
         return {**row, "why": "投入资本为负"}
     if (hit := R._market(f).get("roic")) and hit[0] is not None:
@@ -56,6 +61,35 @@ def _year(ledger, period: str, as_of: date) -> dict:
     return row
 
 
+def _flag_jumps(rows: list[dict]) -> None:
+    """投入资本与营收对不上的年份标出来。既与上一年比，也与最近一个可用的年份比，都对不上才标 ——
+    只有一年数据坏了时，恢复正常的那一年不受牵连。
+
+    有息负债突然消失是另一回事：真用现金还债，投入资本（权益 + 负债 − 现金）不会变；变了就是科目缺失，
+    一直标到负债重新出现为止（否则连缺五年只标第一年，后四年虚高的回报率都成了依据）。"""
+    good = prev = None
+    had = 0.0                                               # 负债消失前有多少；0 = 没有这回事
+    for b in rows:
+        if b["why"] or b["roic"] is None:
+            prev = None
+            continue
+        jumps = []
+        for a in (prev, good):
+            if a is not None:
+                raw = b["invested"] / a["invested"]
+                rel = raw * a["revenue"] / b["revenue"] if a["revenue"] and b["revenue"] else raw
+                jumps.append((raw - 1, abs(raw - 1) > JUMP and abs(rel - 1) > JUMP))
+        if jumps and all(x for _, x in jumps):
+            b["why"] = f"投入资本变动 {jumps[0][0]:+.0%}，与营收对不上：多半是科目缺失、换了口径，或一次大额融资、回购"
+            if prev is not None and jumps[0][0] < 0 < prev["debt"] and b["debt"] <= prev["debt"] * .1:
+                had = prev["debt"]
+        elif had and b["debt"] <= had * .1:
+            b["why"] = "有息负债从前面某一年起突然消失，投入资本偏小，多半是科目缺失"
+        if not b["why"]:
+            good, had = b, 0.0
+        prev = b
+
+
 def build(ledger, as_of: date, wacc: float | None = None, years: int = YEARS) -> dict:
     """{rows, wacc, peer}。`why` 非空的年份不作依据；`rows` 为空表示账本里没有年度数据。"""
     from ir_agent.operators import ratios as R
@@ -65,13 +99,11 @@ def build(ledger, as_of: date, wacc: float | None = None, years: int = YEARS) ->
     except Exception:                                   # noqa: BLE001 —— 证据表是附带的，取不到就没有
         periods = []
     rows = [_year(ledger, p, as_of) for p in periods]
-    for a, b in zip(rows, rows[1:]):
-        if b["why"] or b["roic"] is None or not a["invested"] or a["invested"] <= 0:
-            continue
-        raw = b["invested"] / a["invested"]
-        rel = raw * a["revenue"] / b["revenue"] if a["revenue"] and b["revenue"] else raw
-        if abs(raw - 1) > JUMP and abs(rel - 1) > JUMP:
-            b["why"] = f"投入资本一年变动 {raw - 1:+.0%}，与营收对不上：多半是科目缺失、换了口径，或一次大额融资、回购"
+    _flag_jumps(rows)
+    for r in rows:
+        tax_why = r.pop("tax_why", "")
+        r["why"] = r["why"] or tax_why
+        r.pop("debt", None)
     rows = [r for r in rows[-years:] if r["roic"] is not None or r["gm"] is not None]
     peer = {}
     if rows:
@@ -142,7 +174,7 @@ def strategy_facts(moats: list, ev: dict) -> list[str]:
         lack = [n for n, v in (("能维持多少年", m.years), ("趋势", m.trend), ("最强的反面证据", m.counter),
                                ("什么情况说明判断错了", m.wrong)) if not v]
         if lack:
-            out.append(f"护城河「{m.kind.value}」没有写：{'、'.join(lack)}")
+            out.append(f"护城河「{m.kind.value}」没有写或没有读到：{'、'.join(lack)}（这一行应有七段，第四段写 加强 / 不变 / 减弱）")
     if width([{"strength": m.strength} for m in moats]) == "宽" and ev.get("rows"):
         n, bad = usable(ev), below(ev)
         if n < ENOUGH:
@@ -164,6 +196,12 @@ def _om_hist(judg: dict, market: str) -> list[tuple[float, str]]:
     """与工作簿同口径的历史营业利润率：毛利率 − 税金及附加 − 各费用率。毛利率历史末尾可能带中报，按年份个数截。"""
     from ir_agent import opex_judg as OJ
     h, gm = (judg or {}).get("opex_hist") or {}, (judg or {}).get("gm_hist") or []
+    if (gy := (judg or {}).get("gm_years")):               # A 股：缺营业成本的年份只从毛利率历史里剔除，按年份对齐
+        by = dict(zip(gy, gm))
+        h = {**h, "years": h.get("years") or []}
+        keep = [i for i, y in enumerate(h["years"]) if y in by]
+        gm = [by[h["years"][i]] for i in keep]
+        h = {k: [v[i] for i in keep if i < len(v)] for k, v in h.items()}
     years, tsur, out = h.get("years") or [], float((judg or {}).get("tsur") or 0) if market == "cn" else 0.0, []
     for i, y in enumerate(years[:len(gm)]):
         cost = [h[x][i] for x in OJ.OPEX_ITEMS.get(market, ()) if i < len(h.get(x) or [])]

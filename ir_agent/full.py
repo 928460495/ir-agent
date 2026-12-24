@@ -1343,8 +1343,8 @@ def _match_peers(code: str, r, build):
     r.peer_match = None
     if getattr(r, "store", None) is None:
         return None
-    r.peer_match = peer_match.classify(
-        build, getattr(r, "ask_peers", None), Path(r.store.root) / "_cache" / f"peer_match_{code}.json",
+    r.peer_match = peer_match.for_report(
+        build, getattr(r, "ask_peers", None), Path(r.store.root) / "_cache" / f"peer_match_{code}.json", getattr(r, "peer_file", None),
         report=str(getattr(r, "annual_url", "") or r.period))
     return r.peer_match
 
@@ -1675,6 +1675,7 @@ UNREVIEWED_BANNER = "> ⚠ 本分解式人工修改后未经审核（与审核�
 HUMAN_SIGNED = "人工修改（签名确认）"
 DISPUTED = "待人工裁决"
 # 门① 要人看过、改完才能签名的定性稿；里面还有 `【待人工裁决：…】` 标记就拒绝签名（spec 5.5）
+from ir_agent.peer_match import FILE as PEER_FILE              # noqa: E402 —— 这份研报自己的可比归类
 MOAT_JSON = "护城河证据.json"            # 写战略稿时看的多年证据表（网站的表格用）
 GATE1_FILES = ("macro_view.md", "strategy.md", "value_chain.md")
 # 门① 定性三段在 state.json（md / pr）里的键
@@ -3385,6 +3386,7 @@ def run_views(code: str, r, as_of: date, out_dir: str | Path, *, snapshot_dir: s
     out = Path(out_dir)
     notes = notes if notes is not None else []
     md, _pr = _restore_state(out)
+    r.peer_file = out / PEER_FILE
     notes += _analyse_facts(code, r, as_of, snapshot_dir)[2]
     notes += _restore_corpus(r, out, md, sections=False)
     arts: dict[str, str] = {}
@@ -3417,7 +3419,7 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
 
     # 可比公司归类是事实层里唯一要问模型的一处：入口只在这一步挂上，后面各步重建事实时读回存下的归类
     peer_client = _client_for(out, "peers", role="peers", model=model, retries=1)
-    r.ask_peers = peer_client
+    r.ask_peers, r.peer_file = peer_client, out / PEER_FILE
     md, pr, facts_skipped = _analyse_facts(code, r, as_of, snapshot_dir)
     skipped += facts_skipped
 
@@ -3825,6 +3827,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
     method_client = _client_for(out, "brief-method", model=model, tools=["WebSearch", "WebFetch"])
 
     md, pr = _restore_state(out)
+    r.peer_file = out / PEER_FILE
     _analyse_facts(code, r, as_of, snapshot_dir)      # 重建派生事实，不调模型
     # **读回必须排在 `_build_evidence` 之前**：它把年报正文按调用时刻抄成
     # 字符串，晚了核验面就没有年报。
@@ -4004,6 +4007,7 @@ def run_assume(code: str, r, as_of: date, out_dir: str | Path,
     # 只存在于内存账本；判断项的依据完全可以合法地引用它们，而本次调用是
     # 一个新进程。与 `run_valuation` 里那条同源的实测教训（600584 端到端）：
     # 不重建的话，校验时账本还没建好，合法的依据会被判为不存在。
+    r.peer_file = out / PEER_FILE
     _analyse_facts(code, r, as_of, snapshot_dir)
     skipped += _restore_corpus(r, out, md, sections=False)
 
@@ -4350,6 +4354,10 @@ def _handoff_left(out: Path, *, save: bool) -> tuple[list[dict], list[dict]]:
 
 
 def _handoff_pending(out: Path) -> list[dict]:
+    from ir_agent import handoff
+
+    if (bad := handoff.broken(out / ASSUMPTIONS_JSON)):         # 读不回：签名会停，这里也要说
+        return [{"id": "", "why": bad}]
     return [{"id": x["id"], "why": f"交接表这一条没有回应：{x['lack']}"} for x in _handoff_left(out, save=False)[0]]
 
 
@@ -4361,7 +4369,7 @@ def _assume_pending(out: Path) -> list[dict]:
 
 def _assume_left(out: Path) -> list[dict]:
     """判断项还没处理的审核意见，与停下时的底稿逐行比；关口与 `rulings.pending` 共用。"""
-    from ir_agent import assume, disclosed, handoff, rulings
+    from ir_agent import assume, disclosed, handoff, opex_judg, rulings
 
     def rows(name: str):
         a, _ = assume.from_json(json.loads((out / name).read_text(encoding="utf-8")))
@@ -4379,6 +4387,7 @@ def _assume_left(out: Path) -> list[dict]:
     def key(sentence: str):
         if (h := assume._LINE.search(sentence)):
             p = assume._cells(h.group(1))
+            p[0] = opex_judg.internal(p[0])
             hit = assume.pick(p[0], list(names)) if names else None
             y = re.search(r"\d+", p[1]) if len(p) > 1 else None
             items = {r.driver.split(":")[-1] for r in a.opex_rows + a.steady_rows}
@@ -4542,6 +4551,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     #
     # 这一层不调模型，代价只是几次网络抓取，提前跑没有副作用。
     print("重建分析层事实（不调模型）…", file=sys.stderr)
+    r.peer_file = out / PEER_FILE
     _, _, facts_skipped = _analyse_facts(code, r, as_of, snapshot_dir)
     skipped += facts_skipped
     # 开放网络文档：读回第一阶段落盘的，**不重新采集**。重跑 discover

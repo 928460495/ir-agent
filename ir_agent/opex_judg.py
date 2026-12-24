@@ -58,6 +58,12 @@ def show(item: str) -> str:
     return SHOWN.get(item, item)
 
 
+def internal(cell: str) -> str:
+    """一格开头的显示名换回内部名；人和模型两种都会写。"""
+    txt = cell.strip().lstrip("*＊ ")
+    return next((k + txt[len(v):] for k, v in SHOWN.items() if txt.startswith(v)), cell)
+
+
 def _is_cost(item: str) -> bool:
     """成本项：悲观 ≥ 中性 ≥ 乐观。毛利率与 ROIC 溢价是收益项，方向相反。"""
     return item.endswith("费用率") or item == TERM_TAX
