@@ -261,20 +261,23 @@ def _parse_nine(p: list[str], view: MacroView, corpus) -> None:
 
 
 def cross_check(view: MacroView, ledger: FactLedger, as_of: date) -> list[str]:
-    """政策取向 vs 期限利差形态。形态判定复用 cycle，不在这里重写。"""
+    """政策取向 vs 政策利率最近一次变动的方向（`cycle.policy_direction`）。有方向的信号全部相反才说相反；
+    信号之间不一致，只要求说明更看重哪一个；都没有方向就不说话。"""
     from ir_agent import cycle
 
     if view.stance is None or view.stance is Stance.NEUTRAL:
         return []
-    got = cycle.policy_shape(ledger, as_of)
-    if got is None:
+    got = cycle.policy_direction(ledger, as_of)
+    if not got.has_rate:
+        return ["没有核对政策方向：取不到政策利率"]
+    led = [s for s in got.signals if s.way]
+    said = "；".join(s.text for s in led)
+    if len({s.way for s in led}) > 1:
+        return [f"判断政策取向为「{view.stance.value}」，而政策信号彼此不一致（{said}）：正文需说明更看重哪一个、为什么"]
+    if not led or led[0].way == view.stance.value:
         return []
-    shape, implied = got
-    if implied == view.stance.value:
-        return []
-    return [f"判断政策取向为「{view.stance.value}」，而期限利差呈{shape}，"
-            f"按利差口径对应「{implied}」—— 方向相反。"
-            f"要么判断有误，要么利差被别的因素主导，正文需说明是哪一种"]
+    return [f"判断政策取向为「{view.stance.value}」，而{said}，对应「{led[0].way}」—— 方向相反。"
+            "要么判断有误，要么有别的依据，正文需说明是哪一种"]
 
 
 def facts(view: MacroView, ledger: FactLedger, as_of: date, corpus=None) -> list[str]:
@@ -314,7 +317,7 @@ def facts(view: MacroView, ledger: FactLedger, as_of: date, corpus=None) -> list
     if flat:
         out += [f"依据核验不过：{p}" for p in validate(flat, ledger=ledger, body="",
                                                       as_of=as_of, corpus=corpus)]
-    out += [f"与期限利差交叉核对：{x}" for x in cross_check(view, ledger, as_of)]
+    out += [f"政策取向核对：{x}" for x in cross_check(view, ledger, as_of)]
     return out
 
 
@@ -331,7 +334,7 @@ def checklist(view: MacroView) -> list[tuple[str, str]]:
 
 
 RULES = Q.make_rules("宏观定性", """\
-- 取向：宽松/中性/收紧与证据是否一致；与账本里的利率、信用数据（如期限利差形态，代码
+- 取向：宽松/中性/收紧与证据是否一致；与账本里的利率、信用数据（政策利率最近一次变动、期限利差是否倒挂，代码
   给了交叉核对结果）是否矛盾。没给出政策取向也在这条判。
 - 行业：行业周期一行的依据是否引用了行业资料（行业官方统计占位符、同业聚合的行业增速、已入库的
   领先指标资料），而不是凭印象；阶段与行业官方统计给出的方向是否一致，不一致时是否说明了更信哪个、
@@ -422,7 +425,7 @@ PROMPT = """基于下面的宏观资料与行业敏感度，给出政策取向�
 - 顺风逆风都要写：同一时期若有方向相反的力量（如需求回升而原料涨价），两条都写，不要只写一边。
 - 描述性文字里**不要写具体数字**（如「处于 91% 历史分位」）。这些描述会原样进入研报撰写环节，
   而那里的数字一律要求可溯源到账本。需要数字时用给你的占位符，否则改成不带数字的说法。
-- 你的政策取向会与期限利差形态交叉核对，方向相反时需说明缘由。
+- 你的政策取向会与政策利率最近一次变动的方向核对，方向相反时需说明缘由。
 
 {review_note}
 {sensitivity}
@@ -515,6 +518,8 @@ def assess(client, corpus, ledger: FactLedger, as_of: date,
     evidence = for_prompt(corpus, macro_prompt)
     if industry:
         evidence = industry + "\n\n" + evidence           # 审核者看到与撰写者相同的行业资料
+    from ir_agent import cycle
+    evidence = cycle.policy_direction(ledger, as_of).for_prompt() + "\n\n" + evidence
     if sensitivity:
         evidence = sensitivity + "\n\n" + evidence        # 审核者看到与撰写者相同的敏感度段
     prompt = PROMPT.format(evidence=evidence, basis_rules=Q.writer_rules(annual_tag),

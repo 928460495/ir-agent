@@ -139,7 +139,7 @@ def test_账本在披露日之前拒绝给出宏观事实(monkeypatch):
 # ── 降级 ─────────────────────────────────────────────────────
 
 def test_单项失败不拖垮其余(monkeypatch):
-    def fake(rep, size):
+    def fake(rep, size, *a):
         if "GDP" in rep:
             raise macro.MacroUnavailable("GDP 挂了")
         return [_row("2026年07月份", "2026-07-01",
@@ -151,7 +151,7 @@ def test_单项失败不拖垮其余(monkeypatch):
 
 
 def test_全部失败才抛错(monkeypatch):
-    def boom(rep, size):
+    def boom(rep, size, *a):
         raise macro.MacroUnavailable(f"{rep} 挂了")
 
     monkeypatch.setattr(macro, "_get", boom)

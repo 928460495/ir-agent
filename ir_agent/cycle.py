@@ -151,10 +151,8 @@ FLAT_SPREAD = Decimal("0.005")      # 平坦与陡峭的分界
 
 
 def policy_shape(ledger: FactLedger, as_of: date) -> tuple[str, str] | None:
-    """期限利差的形态与其对应的政策取向，返回 (形态, 取向)。
-
-    单独成函数是因为宏观定性判断也要用它做交叉印证 —— 同一个概念两处
-    各写一遍，迟早会像 EBIT 那样一处加回利息、一处没加。
+    """期限利差的形态与其对应的政策取向，返回 (形态, 取向)。只供周期阶段打分用；
+    核对宏观稿的政策取向用下面的 `policy_direction`（第三批第 3 项）。
     """
     ten = dict(_series(ledger, "rate.cgb_10y", as_of, n=90))
     two = dict(_series(ledger, "rate.cgb_2y", as_of, n=90))
@@ -167,6 +165,63 @@ def policy_shape(ledger: FactLedger, as_of: date) -> tuple[str, str] | None:
     if lvl < FLAT_SPREAD:
         return "平坦", "收紧"
     return "陡峭", "宽松"
+
+
+# ── 政策取向的核对（第三批第 3 项）────────────────────────────
+# 期限利差平坦或陡峭同时受增长预期、期限溢价影响，不能单独说明政策在放松还是收紧；只有倒挂才算一个信号。
+# 方向看政策利率**最近一次变动**：用十二个月净变动，会把「先降后加」读成宽松。上面的阶段打分不受影响。
+POLICY_WINDOW = 365                 # 最近一次变动在多少天以内才算有方向
+POLICY_STALE = 100                  # 利率序列最新一条早于这么多天：序列断了，不能当作「没有变动」
+_POLICY_RATES = (("rate.fed_upper", "联邦基金利率目标上限", True), ("rate.lpr_1y", "一年期贷款市场报价利率", True),
+                 ("rate.rrr_large", "大型金融机构存款准备金率", False))      # 准备金率只在调整时才有一条，不查断更
+
+
+@dataclass(frozen=True)
+class PolicySignal:
+    name: str
+    way: str                        # 收紧 / 宽松；空串 = 没有方向
+    text: str                       # 带占位符，不含裸数字
+
+
+@dataclass(frozen=True)
+class PolicyRead:
+    signals: tuple[PolicySignal, ...]
+    has_rate: bool                  # 取到了至少一个政策利率
+
+    def for_prompt(self) -> str:
+        head = "政策方向（代码按政策利率最近一次变动读出；你的政策取向会与它核对）"
+        if not self.has_rate:
+            return head + "\n  取不到政策利率，这次不核对"
+        return "\n".join([head, *(f"  {s.text}" for s in self.signals)])
+
+
+def policy_direction(ledger: FactLedger, as_of: date) -> PolicyRead:
+    """政策利率最近一次变动的方向，加期限利差是否倒挂。账本里有哪国的数就读哪国的。"""
+    out, has = [], False
+    for key, name, regular in _POLICY_RATES:
+        ser = _series(ledger, key, as_of, n=800)
+        if not ser or (regular and (as_of - date.fromisoformat(ser[-1][0])).days > POLICY_STALE):
+            continue
+        has = True
+        moves = [(p, v - ser[i][1]) for i, (p, v) in enumerate(ser[1:]) if v != ser[i][1]]
+        ref = f"{name} [[{key}@{ser[-1][0]}]]"
+        if moves and (as_of - date.fromisoformat(moves[-1][0])).days <= POLICY_WINDOW:
+            up = moves[-1][1] > 0
+            out.append(PolicySignal(name, "收紧" if up else "宽松", f"{ref}，近一年内最近一次变动是{'上调' if up else '下调'}"))
+        else:
+            out.append(PolicySignal(name, "", f"{ref}，近一年内没有变动，不给方向"))
+    if (gap := _term_gap(ledger, as_of)) is not None:
+        out.append(PolicySignal("期限利差", "收紧" if gap < 0 else "",
+                                "期限利差倒挂，通常对应偏紧" if gap < 0 else "期限利差没有倒挂，不给方向"))
+    return PolicyRead(tuple(out), has)
+
+
+def _term_gap(ledger: FactLedger, as_of: date) -> Decimal | None:
+    if ser := _series(ledger, "macro.term_spread", as_of, n=1):
+        return ser[-1][1]
+    ten, two = (dict(_series(ledger, k, as_of, n=90)) for k in ("rate.cgb_10y", "rate.cgb_2y"))
+    common = sorted(set(ten) & set(two), key=period_key)
+    return ten[common[-1]] - two[common[-1]] if common else None
 
 
 def policy(ledger: FactLedger, as_of: date) -> Signal | None:

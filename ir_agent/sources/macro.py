@@ -76,11 +76,11 @@ def _quarter_period(time_label: str, report_date: date) -> tuple[str, date]:
             _end_of_month(date(year, end_month, 1)) + QUARTERLY_LAG)
 
 
-def _get(report: str, size: int) -> list[dict]:
+def _get(report: str, size: int, sort: str = "REPORT_DATE") -> list[dict]:
     def call():
         r = requests.get(API, params={
             "reportName": report, "columns": "ALL", "pageSize": size,
-            "sortColumns": "REPORT_DATE", "sortTypes": -1,
+            "sortColumns": sort, "sortTypes": -1,
         }, headers=_HEADERS, timeout=TIMEOUT)
         r.raise_for_status()
         return r.json()
@@ -291,12 +291,29 @@ def fetch_money(size: int = 24) -> list[Fact]:
     return facts
 
 
+def fetch_policy(size: int = 36) -> list[Fact]:
+    """政策利率：一年期贷款市场报价利率（每月一次）与大型金融机构存款准备金率（调整时才有一条）。
+    period 与 as_of 都是公布日，当天可见。"""
+    facts: list[Fact] = []
+
+    def put(key, day, v):
+        facts.append(Fact(key=key, value=v / 100, unit="ratio", period=day.isoformat(), as_of=day,
+                          source_id=SOURCE_ID, method=Method.REPORTED))
+    for row in _get("RPTA_WEB_RATE", size, "TRADE_DATE"):
+        if (v := _dec(row.get("LPR1Y"))) is not None and row.get("TRADE_DATE"):
+            put("rate.lpr_1y", date.fromisoformat(str(row["TRADE_DATE"])[:10]), v)
+    for row in _get("RPT_ECONOMY_DEPOSIT_RESERVE", 12):
+        if (v := _dec(row.get("INTEREST_RATE_BA"))) is not None:
+            put("rate.rrr_large", _report_date(row), v)
+    return facts
+
+
 def fetch_macro(size: int = 24) -> tuple[list[Fact], list[str]]:
     """全部宏观事实，与没取到的指标及原因。任一子项失败不影响其余 —— 宏观是背景信息，缺一项不该阻断研究，
     但缺了哪个要说出来。全部失败才抛。"""
     facts: list[Fact] = []
     errors: list[str] = []
-    for name, fn in (("GDP", fetch_gdp), ("CPI", fetch_cpi), ("PPI", fetch_ppi), ("PMI", fetch_pmi), ("货币供应量", fetch_money)):
+    for name, fn in (("GDP", fetch_gdp), ("CPI", fetch_cpi), ("PPI", fetch_ppi), ("PMI", fetch_pmi), ("货币供应量", fetch_money), ("政策利率", fetch_policy)):
         try:
             facts.extend(fn(size))
         except MacroUnavailable as e:

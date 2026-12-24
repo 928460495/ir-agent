@@ -34,6 +34,8 @@ def _rates(ten, two):
         for key, v in (("rate.cgb_10y", ten), ("rate.cgb_2y", two)):
             led.put(Fact(key=key, value=D(str(v)), unit="ratio", period=p,
                          as_of=d, source_id="t", method=Method.REPORTED))
+        led.put(Fact(key="rate.lpr_1y", value=D("0.03"), unit="ratio", period=p, as_of=d, source_id="t",
+                     method=Method.REPORTED))                # 近一年没有变动：不给方向
     return led
 
 
@@ -96,7 +98,7 @@ def test_传导少于两条_记进事实():
 
 def test_合法输入没有事实():
     v = MV.parse(_out())
-    assert v.read_notes == [] and MV.facts(v, FactLedger(), AS_OF, corpus=_corpus()) == []
+    assert v.read_notes == [] and MV.facts(v, _rates("0.030", "0.020"), AS_OF, corpus=_corpus()) == []
 
 
 def test_引文找不到_不再记核验不过():
@@ -114,7 +116,7 @@ def test_出处由代码判定():
     assert v.stance_bases[0].kind is BasisKind.EXTERNAL
 
 
-# ── 与期限利差交叉印证 ───────────────────────────────────────
+# ── 与政策利率、期限利差核对 ───────────────────────────────────────
 
 def test_说宽松而利差倒挂则方向相反():
     led = _rates(ten="0.020", two="0.026")          # 倒挂 → 收紧
@@ -133,12 +135,11 @@ def test_中性不参与交叉印证():
     assert MV.cross_check(MV.parse(_out("中性")), led, AS_OF) == []
 
 
-def test_无利率数据时跳过():
-    assert MV.cross_check(MV.parse(_out()), FactLedger(), AS_OF) == []
+def test_无利率数据时写明没有核对():
+    assert MV.cross_check(MV.parse(_out()), FactLedger(), AS_OF) == ["没有核对政策方向：取不到政策利率"]
 
 
-def test_形态判定与cycle共用一份实现():
-    """同一个概念两处各写一遍，迟早会像 EBIT 那样一处加回利息一处没加。"""
+def test_阶段打分用的利差形态():
     from ir_agent import cycle
     assert cycle.policy_shape(_rates("0.020", "0.026"), AS_OF) == ("倒挂", "收紧")
     assert cycle.policy_shape(_rates("0.030", "0.020"), AS_OF) == ("陡峭", "宽松")
