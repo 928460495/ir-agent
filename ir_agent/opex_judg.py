@@ -20,6 +20,8 @@ OPEX_ITEMS: dict[str, tuple[str, ...]] = {
 JUDGED_YEARS = 5
 ROIC_PREMIUM = "终值ROIC溢价"
 STEADY_GM = "稳态毛利率"
+# 给人看的名字：它说的是第 10 年以后**新增投资**的回报比资本成本高多少。内部名不变，旧文件照读
+SHOWN = {ROIC_PREMIUM: "长期新增投资的超额回报"}
 TERM_TAX = "终值所得税率"            # 选填，仅 A 股：不写按法定 25%（2026-12-24）
 STATUTORY_TAX, PREFERRED_TAX, NORMAL_AT_STATUTORY = 0.25, 0.15, 0.24
 
@@ -52,6 +54,10 @@ def terminal_tax(a, normal: float | None) -> tuple[float, str]:
     return t, ""
 
 
+def show(item: str) -> str:
+    return SHOWN.get(item, item)
+
+
 def _is_cost(item: str) -> bool:
     """成本项：悲观 ≥ 中性 ≥ 乐观。毛利率与 ROIC 溢价是收益项，方向相反。"""
     return item.endswith("费用率") or item == TERM_TAX
@@ -60,6 +66,7 @@ def _is_cost(item: str) -> bool:
 def _name(cell: str, allowed: tuple[str, ...]) -> str | None:
     """按最长的合法名匹配开头（「稳态研发费用率」不能被「研发费用率」先认走）。"""
     txt = cell.strip().lstrip("*＊ ").replace(" ", "")
+    txt = next((k + txt[len(v):] for k, v in SHOWN.items() if txt.startswith(v)), txt)
     return next((x for x in sorted(allowed, key=len, reverse=True) if txt.startswith(x)), None)
 
 
@@ -163,7 +170,7 @@ def check(a) -> tuple[list[str], list[str]]:
             problems.append(f"{where}三档方向不对（应 悲观 ≤ 中性 ≤ 乐观：{r.bear} / {r.base} / {r.bull}）")
         if item == ROIC_PREMIUM and min(r.bear, r.base, r.bull) < 0:
             # 负溢价 = 终值 ROIC 低于终值 WACC，增长毁灭价值；A 股工作簿没有降级保护，终值会失真
-            problems.append(f"{ROIC_PREMIUM}不应为负（{r.bear} / {r.base} / {r.bull}）：成熟后 ROIC 低于 WACC "
+            problems.append(f"{show(ROIC_PREMIUM)}（{ROIC_PREMIUM}）不应为负（{r.bear} / {r.base} / {r.bull}）：成熟后 ROIC 低于 WACC "
                             "时增长不创造价值，应给 0 或正数")
     return blocking, problems
 
@@ -252,8 +259,9 @@ def prompt_section(market: str, judg: dict) -> str:
         "",
         f"稳态值（各一行，年份写「稳态」）：{'、'.join(steady)}。第 6–10 年是过渡期，代码按规则把"
         "增速线性回落到永续增长率、把毛利率与各费用率线性收敛到你给的稳态值 —— **你不用填第 6–10 年**。"
-        "稳态值是公司成熟后的长期水平，参照同业成熟公司；终值ROIC溢价是成熟后投入资本回报率超出 WACC"
-        "的部分（护城河越宽越高，参照 3%）。",
+        "稳态值是公司成熟后的长期水平，参照同业成熟公司；终值ROIC溢价就是长期新增投资的超额回报：第 10 年以后"
+        "每一笔新投资的回报率比 WACC 高多少。按护城河能维持的年数和多年证据给，理由里写清楚：没有护城河接近 0；"
+        "窄护城河只对应约十年，十年后还给正数要说明原因；宽护城河才支持长期为正。给得越高，等于让超额回报永远保持下去。",
         "",
         "**三档方向**：费用率是成本项，**悲观 ≥ 中性 ≥ 乐观**（悲观费用率更高）；稳态毛利率与终值ROIC溢价"
         "是收益项，悲观 ≤ 中性 ≤ 乐观。单位一律带 %（如 38.3%）。",
@@ -346,10 +354,11 @@ def describe_lines(a) -> list[str]:
             lines.append(f"| {lab} | {r.bear:.2%} | {r.base:.2%} | {r.bull:.2%} | {r.note or '—'} | {ref(r)} |")
         lines.append("")
     if a.steady_rows:
-        lines += ["## 稳态值（第 6–10 年过渡期线性收敛的目标；终值 ROIC = 终值 WACC + 溢价）", "",
+        lines += ["## 稳态值（第 6–10 年过渡期线性收敛的目标；长期新增投资的回报率 = 长期 WACC + 超额回报，"
+                      f"超额回报在 assumptions.json 里叫「{ROIC_PREMIUM}」）", "",
                   "| 稳态项 | 悲观 | 中性 | 乐观 | 理由 | 依据 |", "| --- | --- | --- | --- | --- | --- |"]
         for r in (x for x in a.steady_rows if row_label(x) != TERM_TAX):
-            lines.append(f"| {row_label(r)} | {r.bear:.2%} | {r.base:.2%} | {r.bull:.2%} | {r.note or '—'} | {ref(r)} |")
+            lines.append(f"| {show(row_label(r))} | {r.bear:.2%} | {r.base:.2%} | {r.bull:.2%} | {r.note or '—'} | {ref(r)} |")
         lines.append("")
     lines += describe_lines_tax(a)
     gm_case: dict = {}

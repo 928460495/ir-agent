@@ -293,6 +293,9 @@ def rows(d: dict, replies: dict, names: list[str] | None = None) -> list[dict]:
 
 
 def _match(factor: str, names: list[str]) -> list[str]:
+    from ir_agent.opex_judg import SHOWN                # 内部名与显示名都认
+    for old, new in SHOWN.items():
+        factor = factor.replace(new, old)
     parts = [x for x in re.split(r"[、,，/＋+]|和|与", factor) if x.strip()]
     return [n for n in names if any(_norm(n) == _norm(x) or (len(_norm(n)) >= 2 and _norm(n) in _norm(x)) for x in [factor, *parts])]
 

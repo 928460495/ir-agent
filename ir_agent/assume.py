@@ -315,6 +315,8 @@ def to_json(a: "AssumptionSet", **extra) -> dict:
     if a.handoff:                                      # 前面分析交接过来的结论与逐条回应（人可改 handoff_replies）
         out["handoff"] = {**a.handoff, "rows": a.handoff_rows}
         out["handoff_replies"] = a.handoff_replies
+    if a.moat:                                         # 护城河判断、多年证据与对照提示（只提示，人不用改）
+        out["moat"] = {**a.moat, "hints": a.moat_hints}
     return out
 
 
@@ -402,6 +404,11 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
     a.handoff = {k: v for k, v in (d.get("handoff") or {}).items() if k != "rows"}
     a.handoff_rows = list((d.get("handoff") or {}).get("rows") or [])
     a.handoff_replies = H.clean_replies(d.get(H.KEY))
+    from ir_agent import moat_evidence as ME
+    if d.get("moat") and (bad := ME.wrong(d["moat"])):
+        raise AssumeFailed(f"moat 这一块读不回：{bad}")
+    a.moat = {k: v for k, v in (d.get("moat") or {}).items() if k != "hints"}
+    a.moat_hints = list((d.get("moat") or {}).get("hints") or [])
     return a, edits
 
 
@@ -487,6 +494,9 @@ class AssumptionSet:
     handoff: dict = field(default_factory=dict)
     handoff_replies: dict = field(default_factory=dict)
     handoff_rows: list = field(default_factory=list)
+    # 护城河判断、多年证据与历史极值（`moat_evidence`，第三批第 6 项）、对照提示（派生量，check() 重算）
+    moat: dict = field(default_factory=dict)
+    moat_hints: list = field(default_factory=list)
 
     def _m(self) -> FormulaModel | None:
         if self.model is None and self.decomps:
@@ -587,6 +597,9 @@ class AssumptionSet:
         if self.handoff:
             from ir_agent import handoff as H
             lines += H.lines(self.handoff, self.handoff_rows) + [""]
+        if self.moat:
+            from ir_agent import moat_evidence as ME
+            lines += ME.lines(self.moat, self.moat_hints) + [""]
         m = self._m()
         if m is not None and not m.legacy:
             lines += self._describe_formula()
@@ -2000,6 +2013,8 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     a.disclosed_rows = DI.compare(a.disclosed, _base_path(a), a.gap_reasons)
     from ir_agent import handoff as H
     a.handoff_rows = H.rows(a.handoff, a.handoff_replies, _judged_names(a))
+    from ir_agent import moat_evidence as ME
+    a.moat_hints = ME.hints(a, a.moat, (_base_path(a) or {}).get("growth")) if a.moat else []
     from ir_agent import opex_judg as OJ
     ob, op = OJ.check(a)
     facts.blocking += ob
@@ -2625,6 +2640,9 @@ def build_prompt(judg: dict, labels: list[str], context: str,
     if judg.get("handoff"):
         from ir_agent import handoff as H
         head = head + "\n\n" + H.prompt(judg["handoff"])
+    if judg.get("moat"):
+        from ir_agent import moat_evidence as ME
+        head = head + "\n\n" + ME.prompt(judg["moat"])
     if anchor_y1_of(anchor) is not None:
         head = _anchor_prompt(anchor, decomposed=m is not None) + "\n\n" + head
     if year_frame:

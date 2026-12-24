@@ -33,6 +33,7 @@ class _Spec:
 
 _NINE = _Spec(("渠道", "事件", "传导路径", "落点", "影响", "强度", "时滞", "新增或延续", "依据"), (1,), (4,), (0, 3, 6, 7))
 _OLD4 = _Spec(("事件", "传导路径", "影响", "依据"), (0,), (2,))
+_MOAT7 = _Spec(("类型", "宽度", "能维持多少年", "趋势", "最强的反面证据", "什么情况说明判断错了", "依据"), (0,), (1,), (2, 3))
 _SPECS: dict[str, _Spec] = {
     "政策取向": _Spec(("取向", "理由"), (), (0,), fmt="政策取向"),
     "行业周期": _Spec(("阶段", "与总量周期", "依据"), (), (0, 1), fmt="行业周期"),
@@ -84,6 +85,8 @@ def _spec_of(kind: str, p: list[str]) -> _Spec:
             return _NINE
         if len(p) >= 5 and pick(p[0], list(_CH)) is not None:        # 九段漏字段：不猜各段是什么
             return _Spec(("",) * len(p), (1,))
+    if kind == "护城河" and len(p) >= 7 and (p[3] in ("加强", "不变", "减弱") or not p[3].strip(" —-–")):
+        return _MOAT7
     return _SPECS[kind]
 
 

@@ -955,6 +955,22 @@ def _load_macro_view(r, as_of: date, client, macro_pr: str, *, industry: str = "
     return _marked_summary(view), _marked_summary(view), ""
 
 
+def _moat_table(r, as_of: date, out: Path | None) -> dict:
+    """护城河的多年证据表（第三批第 6 项），存一份给网站。算不出时给空表：战略稿照写，只是没有这张表。"""
+    from ir_agent import moat_evidence as ME
+
+    try:
+        moat = ME.build(r.ledger, as_of)
+        if moat["rows"]:                                    # 账本里有年度数据才去校准（要取数，约十秒）
+            moat["wacc"] = ME.wacc_of(_year_cal(r.code, r, as_of))
+            if out is not None:
+                (out / MOAT_JSON).write_text(json.dumps({"schema": 1, **moat}, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:                                  # noqa: BLE001 —— 附带的证据，不能拖垮战略稿
+        print(f"护城河多年证据表没有算出来（{e.__class__.__name__}: {str(e)[:100]}）", file=sys.stderr)
+        return {"rows": [], "wacc": None, "peer": {}}
+    return moat
+
+
 def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None,
                    sink: list | None = None, catalog: str = "") -> tuple[str, str, str]:
     """战略分析: 护城河、五力、关键不确定性 → 情景驱动因子。撰写者 + 审核者（子项目四）。"""
@@ -964,9 +980,10 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
     if sections is None and r.corpus is None:
         return "", "", sec_err or "战略分析（无任何定性证据）"
 
-    def run():
+    def run():                      # 读回旧稿时不走这里：多年证据表只在撰写时算
+        moat = _moat_table(r, as_of, out)
         return strategy.assess(client, r.ledger, r.period, as_of, sections, spot,
-                               judge=client, catalog=catalog, corpus=r.corpus,
+                               judge=client, catalog=catalog, corpus=r.corpus, moat=moat,
                                annual_tag=_annual_tag(r), concentration=getattr(r, "concentration", ""))[0]
     r.sections = sections           # 先挂上：争议记录渲染章节编号要页码
     if out is None:
@@ -1658,6 +1675,7 @@ UNREVIEWED_BANNER = "> ⚠ 本分解式人工修改后未经审核（与审核�
 HUMAN_SIGNED = "人工修改（签名确认）"
 DISPUTED = "待人工裁决"
 # 门① 要人看过、改完才能签名的定性稿；里面还有 `【待人工裁决：…】` 标记就拒绝签名（spec 5.5）
+MOAT_JSON = "护城河证据.json"            # 写战略稿时看的多年证据表（网站的表格用）
 GATE1_FILES = ("macro_view.md", "strategy.md", "value_chain.md")
 # 门① 定性三段在 state.json（md / pr）里的键
 GATE1_KEYS = ("宏观定性", "战略", "产业链")
@@ -3028,7 +3046,7 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
               if getattr(a, "residuals", None) and getattr(a, "model", None) is not None else "")
     if (not unverified and not estimated and not anchor_note and not rebased
             and not anchored and not anchor_doubt and not tested and not getattr(a, "disclosed", None)
-            and not getattr(a, "handoff", None)):
+            and not getattr(a, "handoff", None) and not getattr(a, "moat", None)):
         return "", ""
 
     says: list[str] = []
@@ -3078,12 +3096,17 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
                      + ("；这次没有取到，正文不要写成公司没有公布" if known.get("status") == "failed" else "") + "。")
     if (handed := getattr(a, "handoff", None)):
         parts.append("**前面各节的结论怎样进估值，逐条列在附录**：没有采用的结论，估值一节不能写成已经计入。")
+    if getattr(a, "moat", None) and a.moat_hints:
+        parts.append("**护城河与长期假设对照有疑点，列在附录**：估值一节要交代长期超额回报、稳态利润率凭什么成立。")
     prompt_line = "".join(parts)
 
     body: list[str] = ["", "---", "", "## ⚠ 判断项依据核验", ""]
     if handed:
         from ir_agent import handoff as H
         body += H.lines(handed, a.handoff_rows) + [""]
+    if getattr(a, "moat", None):
+        from ir_agent import moat_evidence as ME
+        body += ME.lines(a.moat, a.moat_hints) + [""]
     if known:
         from ir_agent import disclosed as DI
         body += DI.lines(known, a.disclosed_rows) + [""]
@@ -4123,6 +4146,9 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     cal["judg"]["disclosed"] = _disclosed(code, r, out, as_of, cal, model, payer=client)
     from ir_agent import handoff
     cal["judg"]["handoff"] = handoff.block(handoff.load(out))
+    from ir_agent import moat_evidence as ME
+    cal["judg"]["moat"] = ME.block(out, ME.build(r.ledger, as_of, wacc=ME.wacc_of(cal)), cal["judg"], market="cn",
+                                   industry_growth=float(ig) if (ig := assume._latest(r.ledger, "industry.revenue_cagr", as_of)) is not None else None)
     if notes is not None and (line := _disclosed_note(cal["judg"]["disclosed"])):
         notes.append(line)
     # 审核者的账本事实目录：原判断项假设辩论靠它发现过「应付账款天数在同业 17
@@ -4580,6 +4606,9 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
             skipped.append(line)
         if a.handoff.get("stale"):
             skipped.append(handoff.describe([], ASSUMPTIONS_JSON, a.handoff["stale"]).replace("\n", ""))
+    if a.moat_hints:
+        from ir_agent import moat_evidence as ME
+        skipped.append(ME.note(a.moat_hints))
     skipped += [f"单位提示：{x}" for x in a.unit_hints]
     if hasattr(a.model, "hay") and not a.model.legacy:
         _attach_hay(a, r)
@@ -4614,6 +4643,10 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         skipped.append(f"估值（{e.__class__.__name__}: {str(e)[:160]}）")
     else:
         arts["DCF 模型"] = dcf_res.workbook
+        if getattr(dcf_res, "moat_hint", ""):                # 要建完模才知道；进附录
+            from ir_agent.opex_judg import ROIC_PREMIUM
+            a.moat_hints.append({"item": ROIC_PREMIUM, "text": dcf_res.moat_hint})
+            skipped.append(f"长期回报提示：{dcf_res.moat_hint}")
         md["估值"] = dcf_res.summary()
         for f in dcf.to_facts(dcf_res, as_of):
             r.ledger.put(f)

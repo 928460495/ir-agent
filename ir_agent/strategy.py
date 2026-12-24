@@ -35,6 +35,7 @@ from ir_agent.sources.external import attribute
 from ir_agent.basis import Basis, validate
 from ir_agent import provenance
 from ir_agent import handoff
+from ir_agent import moat_evidence as ME
 from ir_agent import qual_review as Q
 
 
@@ -81,6 +82,8 @@ _ANCHOR_NOTE = {
 
 INTENSITY = ("高", "中", "低")
 STRENGTH = ("宽", "窄", "无")
+TREND = ("加强", "不变", "减弱")
+_DASH = re.compile(r"^[\s—\-–]*$")
 
 
 
@@ -91,11 +94,20 @@ class MoatView:
     strength: str                       # 宽 / 窄 / 无
     bases: list[Basis] = field(default_factory=list)
     cites: list = field(default_factory=list)       # 转述指向的文章标题
+    # 第三批第 6 项：能维持多少年、趋势、最强的反面证据、什么情况说明判断错了。旧稿没有，都为空
+    years: str = ""
+    trend: str = ""
+    counter: str = ""
+    wrong: str = ""
 
     def describe(self) -> str:
         if self.kind is MoatKind.NONE:
             return "未识别出明显护城河"
         return f"{self.kind.value}（{self.strength}护城河）"
+
+    def detail(self) -> str:
+        return "；".join(f"{n}{v}" for n, v in (("能维持", self.years), ("趋势", self.trend), ("最强的反面证据：", self.counter),
+                                               ("说明判断错了的情况：", self.wrong)) if v)
 
 
 @dataclass(frozen=True)
@@ -169,6 +181,7 @@ class StrategyView:
         lines = ["战略分析"]
         if self.moats:
             lines.append("  护城河　" + "；".join(m.describe() for m in self.moats))
+            lines += [f"    {m.kind.value}：{d}" for m in self.moats if (d := m.detail())]
         for f in self.forces:
             lines.append(f"  · {f.describe()}")
         if self.unquantified:
@@ -292,7 +305,7 @@ def annual_text(sections) -> str:
 
 def for_prompt(ledger: FactLedger, period: str, as_of: date,
                sections, spot: str | None = None, corpus=None, annual_tag: str = "年报",
-               concentration: str = "") -> str:
+               concentration: str = "", moat: dict | None = None) -> str:
     """给模型的战略分析口径: 年报摘录 + 外部资料 + 可用的量化锚点。
 
     定性证据有两个来源，且**都必须是代码实际取回的**: 年报摘录与外部
@@ -365,6 +378,8 @@ def for_prompt(ledger: FactLedger, period: str, as_of: date,
                      "结论强度应相应说明")
     if concentration:
         lines.append("\n" + concentration)
+    if moat and (text := ME.for_strategy(moat)):
+        lines.append("\n" + text)
     return "\n".join(lines)
 
 
@@ -374,7 +389,11 @@ PROMPT = """基于下面的年报原文与账本事实，做战略分析。
 后续的估值练习提供输入**。因此本节的产出不是几段文字，而是三样东西。
 
 **一、护城河**（至多两条，宁缺毋滥）
-格式：`护城河: <成本优势|网络效应|无形资产|转换成本|有效规模|无明显护城河> | <宽|窄|无> | <依据>`
+格式（七段，用 | 分隔）：`护城河: <成本优势|网络效应|无形资产|转换成本|有效规模|无明显护城河> | <宽|窄|无> | <能维持多少年> | <加强|不变|减弱> | <最强的反面证据> | <什么情况说明判断错了> | <依据>`
+- 宽窄的定义：窄 = 大概率能维持十年；宽 = 十年很有把握、二十年大概率。达不到就写「无」。
+- 能维持多少年：写范围，要与宽窄对得上。趋势看护城河本身在变强还是变弱，不是看行业景气。
+- 反面证据要真的不利于这条判断，不能写套话；「什么情况说明判断错了」写以后能观察到的事。这两段不写数字。
+- 判断要看材料里的多年证据表，不能只引用最近一年。「无明显护城河」的第三到第六段写「—」。
 
 **二、波特五力**（五条都要给，名称必须逐字照抄，不要改写）
 格式：`五力: <{forces}> | <高|中|低> | <对本司有利|中性|对本司不利> | <依据>`
@@ -447,8 +466,10 @@ def parse(text: str, corpus=None) -> StrategyView:
         strength = pick(p[1], STRENGTH)
         if kind is not MoatKind.NONE and strength is None:
             note(f"护城河「{kind.value}」的宽度「{p[1]}」不是 {'/'.join(STRENGTH)} 之一")
-        bases, cites = _b(p[2:], f"护城河「{kind.value}」")
-        view.moats.append(MoatView(kind, strength or p[1], bases, cites))
+        # 七段的新写法靠第四段认：旧稿三段，依据里可能带 |
+        more = p[2:6] if len(p) >= 7 and (p[3] in TREND or _DASH.match(p[3])) else []
+        bases, cites = _b(p[2 + len(more):], f"护城河「{kind.value}」")
+        view.moats.append(MoatView(kind, strength or p[1], bases, cites, *("" if _DASH.match(x) else x for x in more)))
 
     for m in _FORCE.finditer(text):
         p = _cells(m.group(1))
@@ -503,9 +524,10 @@ def parse(text: str, corpus=None) -> StrategyView:
 
 
 def facts(view: StrategyView, ledger: FactLedger, evidence: str, as_of: date,
-          corpus=None) -> list[str]:
+          corpus=None, moat: dict | None = None) -> list[str]:
     """代码核对出的事实，交审核者（子项目四：此前这些是驳回理由）。`evidence` 是
-    年报摘录原文 —— REPORT 引文对着它核验，外部引文对着语料库。"""
+    年报摘录原文 —— REPORT 引文对着它核验，外部引文对着语料库。`moat`：多年证据表，只在撰写时给 ——
+    读回旧稿时不给，旧稿没有新的四段不算缺。"""
     out: list[str] = []
     if not view.moats:
         out.append("没有给出护城河判断（「无明显护城河」也是结论，方法论要求显式说出）")
@@ -524,12 +546,15 @@ def facts(view: StrategyView, ledger: FactLedger, evidence: str, as_of: date,
     prose = {**{f"不确定性「{u.what[:12]}」": u.what + "|" + u.direction
                 for u in view.uncertainties},
              **{f"公告「{e.title[:16]}」": e.note for e in view.events},
+             **{f"护城河「{m.kind.value}」": m.counter + "|" + m.wrong for m in view.moats if m.counter or m.wrong},
              **handoff.prose(view.handoffs)}
     bad = audit_prose(prose)
     if bad:
         out.append("描述里有账本外的数字：" + "、".join(bad))
     out += share_doubts(prose, ledger, as_of)
     out += handoff.facts(view.handoffs)
+    if moat is not None:
+        out += ME.strategy_facts(view.moats, moat)
     items = (*view.moats, *view.forces, *view.uncertainties, *view.handoffs)
     attribute(items, evidence, corpus)
     flat = [b for x in items for b in x.bases]
@@ -558,6 +583,9 @@ def checklist(view: StrategyView) -> list[tuple[str, str]]:
 
 RULES = Q.make_rules("战略分析", """\
 - 护城河：类型与宽度有没有证据支撑；「无明显护城河」也判是否成立。一条都没给也在这里判。
+  窄 = 大概率能维持十年，宽 = 十年很有把握、二十年大概率：对照多年证据表，看宽窄、维持年数、趋势说不说得通；
+  反面证据是不是真的不利、「什么情况说明判断错了」以后能不能观察到。代码事实里的疑点要逐条表态；表里标了
+  「不作依据」的年份不能拿来支持或反驳。
 - 五力：高/中/低与「对本司有利/中性/不利」是否一致；依据能否支撑；**与账本数据是否
   矛盾** —— 应付账款周转天数短，常规理解是对上游议价**弱**（无力占用供应商资金），
   不是强势；应收天数短、合同负债多才是对下游强势；毛利率分位也要对照。没给出的力判「未给出」。
@@ -571,10 +599,11 @@ RULES = Q.make_rules("战略分析", """\
 def assess(client, ledger: FactLedger, period: str, as_of: date,
            sections, spot: str | None = None, *, judge, catalog: str = "",
            corpus=None, max_rounds: int = Q.MAX_ROUNDS,
-           annual_tag: str = "年报", concentration: str = "") -> tuple[StrategyView, str]:
+           annual_tag: str = "年报", concentration: str = "",
+           moat: dict | None = None) -> tuple[StrategyView, str]:
     """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核者答不全抛
     `qual_review.ReviewStop`；三轮仍有致命项不抛，争议在 `view.disputes`；模型接口错误原样抛出。"""
-    evidence = for_prompt(ledger, period, as_of, sections, spot, corpus, annual_tag, concentration)
+    evidence = for_prompt(ledger, period, as_of, sections, spot, corpus, annual_tag, concentration, moat)
     annual = annual_text(sections)
     prompt = PROMPT.format(drivers="、".join(MAPPABLE_DRIVERS),
                            forces="|".join(f.value for f in Force),
@@ -587,7 +616,7 @@ def assess(client, ledger: FactLedger, period: str, as_of: date,
         # 公告只共享正文；「每一条都要有一行」与格式留在提示词里
         shared=(evidence, block.partition(EVENT_BODIES)[2]),
         read=lambda raw: parse(raw, corpus),
-        facts=lambda v: facts(v, ledger, annual, as_of, corpus),
+        facts=lambda v: facts(v, ledger, annual, as_of, corpus, moat=moat or {}),
         checklist=checklist, kinds=KINDS, rules=RULES, catalog=catalog,
         hay=materials, ledger=ledger, as_of=as_of, max_rounds=max_rounds,
         corpus=corpus, annual=annual,

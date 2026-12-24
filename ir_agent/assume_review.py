@@ -184,7 +184,9 @@ RULES = """你是研究总监，正在审核一份 **DCF 判断项**（营收与
   —— 处在经营杠杆释放期的公司（费用率逐年单向下降），取历史均值等于让营业利润率倒退回几年前；
   成熟公司费用率平稳，平线是合理的。
 - 稳态值（取值、依据两类下的各稳态项）：公司成熟后的长期水平，第 6–10 年按线性收敛过去。
-  稳态毛利率与费用率应参照同业成熟公司；终值ROIC溢价体现护城河（参照 3%），过高等于把超额回报永续化。
+  稳态毛利率与费用率应参照同业成熟公司；终值ROIC溢价（长期新增投资的超额回报）要与护城河
+  的宽窄、能维持的年数对得上：没有护城河接近 0，窄只对应约十年，宽才支持长期为正；过高等于把超额回报永续化。
+  代码事实里的「护城河判断与多年证据」列出了对不上的地方，逐条看理由有没有回答。
 - 营业利润率（合成类）：代码给的三档路径（毛利率 − 各费用率）是否与历史趋势衔接、是否单调拉开；
   稳态营业利润率（后果类）：放到同业成熟水平下看是否可能。
 - 公司已公布事项（代码事实里有对照表时；写进对应因子的「取值」或「补充」）：**指引只作对照**，不能单独当依据，也不要求改数去
@@ -269,6 +271,9 @@ def facts_for_judge(a, *, balances=(), ledger=None, as_of=None, anchor=None,
     if a.handoff:
         from ir_agent import handoff as H
         lines += ["", "【前面分析交接过来的结论与回应】", *H.lines(a.handoff, a.handoff_rows)]
+    if a.moat:
+        from ir_agent import moat_evidence as ME
+        lines += ["", "【护城河判断与多年证据】", *ME.lines(a.moat, a.moat_hints)]
     if m is not None and ledger is not None:
         decl = MR.ledger_decl_lines(m, ledger=ledger, as_of=as_of)
         if decl:
@@ -665,6 +670,9 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
     if judg.get("handoff"):                      # 理由里可以引用交接表里的幅度
         from ir_agent import handoff as H
         extra.append(H.prompt(judg["handoff"]))
+    if judg.get("moat"):                         # 理由里可以引用多年证据表里的数
+        from ir_agent import moat_evidence as ME
+        extra.append(ME.prompt(judg["moat"]))
     last: list = [None]                      # 最后一次读得出的稿（停下时当底稿）
     seen = {"draft": ""}                     # 当前稿原文：未核数字事实按它编句号
 
@@ -683,6 +691,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         a.method_review = list(method_review or [])
         a.disclosed = judg.get("disclosed") or {}
         a.handoff = judg.get("handoff") or {}
+        a.moat = judg.get("moat") or {}
         a.normal_tax = (judg or {}).get("tax")
         facts = assume.check(a, len(labels), ledger=ledger, body=body, as_of=as_of,
                              decomps=decomps, base_margin=base_margin, anchor=anchor,

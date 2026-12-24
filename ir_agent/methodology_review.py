@@ -286,6 +286,11 @@ def match_item(rest: str, cands: list[str], kind: str = "") -> tuple[str, int] |
     for s in cands:
         if rest.startswith(s) and rest[len(s):].lstrip()[:1] in ("：", ":"):
             return s, len(s)
+    from ir_agent.opex_judg import SHOWN                # 清单里是内部名，给人看的是另一个名字：两个都认
+    for s in cands:
+        new = SHOWN.get(s)
+        if new and rest.startswith(new) and rest[len(new):].lstrip()[:1] in ("：", ":"):
+            return s, len(new)
     colons = [i for i, c in enumerate(rest) if c in "：:"]
     for s in cands:
         ns = _norm(s)

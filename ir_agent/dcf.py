@@ -180,6 +180,8 @@ class DcfResult:
     stress_ps: dict = field(default_factory=dict)
     # `spread.compute` 的结果：收窄比例、单项影响、同组相关系数改成 0 与 0.6 时的取值。空 = 没有判断项或没算出
     spread: dict = field(default_factory=dict)
+    # 第 10 年算出来的回报率低于长期资本成本、却假设以后有超额回报时的一句提示（`moat_evidence`，只提示）
+    moat_hint: str = ""
     # 终值 WACC（终值 Beta 向 1，2026-11-16）。终值 ROIC 要与它比，不是与明确期 WACC 比 —— PLTR 研报曾写「终值
     # ROIC 10.40% 低于 WACC 10.92%，不创造超额价值」，实际终值 WACC 8.40%，ROIC 高出 2%（2026-11-17）。
     wacc_term: Decimal | None = None
@@ -925,6 +927,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
 
     from ir_agent import rate_inputs as RI
     r_alerts, r_infos = rate_alerts(cal, ledger, as_of, False)
+    from ir_agent import moat_evidence as ME
     ev0 = Decimal(str(dv["ev0"]))
     res = DcfResult(
         code=code, workbook=str(wb),
@@ -942,6 +945,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         beta=Decimal(str(inp["dcf"]["Beta（5年"])),
         mc=mc,
         scenario_ps=scenario_ps, stress_ps=stress_ps, spread=(sp_block if ps3 else {}),
+        moat_hint=ME.terminal_hint(dv) if getattr(assumptions, "moat", None) else "",
         wacc_term=(Decimal(str(dv["wacc_term"])) if dv.get("wacc_term") is not None else None),
         nonop_fin_net=(Decimal(str(round((cal.get("fin_bridge") or {}).get("net", 0) * 1e8, 2)))
                        if (cal.get("fin_bridge") or {}).get("kind") == "finance" else None),
