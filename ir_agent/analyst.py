@@ -145,8 +145,8 @@ def catalog_label(key: str) -> str:
     """事实目录里的中文名：登记表优先，A 股分部与产销量键按键文本生成，其余原样。"""
     if key in LABELS:
         return LABELS[key]
-    from ir_agent.sources import segments
-    return segments.label(key) or key
+    from ir_agent.sources import concentration, segments
+    return segments.label(key) or concentration.label(key) or key
 
 
 @dataclass

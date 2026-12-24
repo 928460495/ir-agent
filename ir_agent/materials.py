@@ -98,7 +98,7 @@ RULES_TEXT = """\
 # 带「待人工裁决」标记的句子不得作依据：紧跟规则给，各方只拿到这一份（write_body 里不再另拼）
 _RULES_BLOCK = RULES_TEXT + "\n\n" + review_prompts.DISPUTE_NOTE.rstrip()
 
-PR_ORDER = ("宏观", "商业周期", "行业", "分部", "可比", "外部资料")
+PR_ORDER = ("宏观", "商业周期", "行业", "分部", "集中度", "可比", "外部资料")
 # `pr` 里这几段是第一层定稿的摘要：对应文件在就不重复收；因子数据与 factors.json 重复，不收
 _PR_DUP = {"宏观定性": "macro_view.md", "战略": "strategy.md", "产业链": "value_chain.md"}
 _PR_SKIP = {"因子数据"}

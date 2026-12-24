@@ -786,6 +786,49 @@ def _segments_cache(r, code: str, as_of: date) -> Path:
     return Path(r.store.root) / "_cache" / f"segments_{code}_{as_of.isoformat()}.json"
 
 
+def _load_concentration(code: str, r, as_of: date) -> tuple[str, str, str]:
+    """客户与供应商集中度进账本与战略、产业链的材料（`sources/concentration.py`）。只在 FY 运行。
+
+    第一次取到就落盘（`_cache/concentration_*`），之后各阶段读回、不再取。取不到不停：材料里写明「没有取到」。"""
+    from ir_agent.ledger import Fact, Method
+    from ir_agent.sources import concentration as C
+
+    period = str(getattr(r, "period", "") or "")
+    if not period.endswith("FY") or getattr(r, "store", None) is None or getattr(r, "ledger", None) is None:
+        return "", "", ""
+    cache = Path(r.store.root) / "_cache" / f"concentration_{code}_{as_of.isoformat()}.json"
+    err = ""
+    try:
+        if cache.exists():
+            d = json.loads(cache.read_text(encoding="utf-8"))
+            c, sid, seen = C.from_json(d), d["source_id"], date.fromisoformat(d["as_of"])
+        else:
+            c, sid, seen = _read_concentration(code, r, as_of)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({**C.to_json(c), "source_id": sid, "as_of": seen.isoformat()},
+                                        ensure_ascii=False, indent=1), encoding="utf-8")
+        for f in C.facts(c, period, seen, sid):
+            r.ledger.put(f)
+    except Exception as e:                                  # noqa: BLE001
+        c, err = None, f"客户与供应商集中度没有取到（{e.__class__.__name__}），不能据此说客户或供应商分散"
+    r.concentration = C.render(c, period)
+    return r.concentration, r.concentration, err
+
+
+def _read_concentration(code: str, r, as_of: date) -> tuple:
+    """返回（集中度，快照编号，披露日）。"""
+    from datetime import datetime
+
+    from ir_agent.sources import annual_pdf, annual_segments
+    from ir_agent.sources import concentration as C
+
+    if not getattr(r, "annual_url", ""):
+        raise LookupError("没有年报")
+    c = C.parse_annual("\n".join(annual_segments.pages_of(annual_pdf._download(r.annual_url, _annual_cache_dir()))))
+    sid = r.store.save(source="annual_concentration", payload=C.to_json(c), url=r.annual_url, fetched_at=datetime.now())
+    return c, sid, r.ledger.get("revenue", r.period, as_of).as_of
+
+
 def _segments_summary(facts) -> str:
     from ir_agent.sources.segments import AXIS_CN
 
@@ -924,7 +967,7 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
     def run():
         return strategy.assess(client, r.ledger, r.period, as_of, sections, spot,
                                judge=client, catalog=catalog, corpus=r.corpus,
-                               annual_tag=_annual_tag(r))[0]
+                               annual_tag=_annual_tag(r), concentration=getattr(r, "concentration", ""))[0]
     r.sections = sections           # 先挂上：争议记录渲染章节编号要页码
     if out is None:
         view = run()
@@ -956,7 +999,7 @@ def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
     def run():
         return VC.analyse(client, r.corpus, r.ledger, r.period, as_of, sections,
                           judge=client, catalog=catalog,
-                          annual_tag=_annual_tag(r))[0]
+                          annual_tag=_annual_tag(r), concentration=getattr(r, "concentration", ""))[0]
     if out is None:
         view = run()
     else:
@@ -1681,6 +1724,7 @@ def _analyse_facts(code: str, r, as_of: date, snapshot_dir):
     take("商业周期", lambda: _load_cycle(r, as_of))
     take("行业", lambda: _load_industry(code, r, as_of))
     take("分部", lambda: _load_segments(code, r, as_of))       # 分部收入与产销量（spec 2026-12-05 6.1）
+    take("集中度", lambda: _load_concentration(code, r, as_of))
     take("可比", lambda: _load_comps(code, r, as_of, snapshot_dir))
     take("外部资料", lambda: _load_external(code, r, as_of))
     return md, pr, skipped

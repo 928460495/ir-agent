@@ -291,7 +291,8 @@ def annual_text(sections) -> str:
 
 
 def for_prompt(ledger: FactLedger, period: str, as_of: date,
-               sections, spot: str | None = None, corpus=None, annual_tag: str = "年报") -> str:
+               sections, spot: str | None = None, corpus=None, annual_tag: str = "年报",
+               concentration: str = "") -> str:
     """给模型的战略分析口径: 年报摘录 + 外部资料 + 可用的量化锚点。
 
     定性证据有两个来源，且**都必须是代码实际取回的**: 年报摘录与外部
@@ -362,6 +363,8 @@ def for_prompt(ledger: FactLedger, period: str, as_of: date,
         lines.append("\n  公司之外的资料：本次未取到 —— "
                      "外部视角缺位，战略判断全部来自公司自述，"
                      "结论强度应相应说明")
+    if concentration:
+        lines.append("\n" + concentration)
     return "\n".join(lines)
 
 
@@ -391,6 +394,8 @@ PROMPT = """基于下面的年报原文与账本事实，做战略分析。
 - 占位符只能用下面列出的那些。
 - 年报未设的章节，相关判断**明说无据**，不要凭印象补足。
 - 描述性文字里**不要写具体数字**（如「处于 91% 历史分位」）。这些描述会原样进入研报撰写环节，而那里的数字一律要求可溯源到账本。需要数字时用给你的占位符，否则改成不带数字的说法。
+- 买方、供应方议价与关键不确定性涉及客户或供应商集中度时，引用资料里给的占位符并说清占什么的比例；
+  资料写着没有取到的，直说没有取到，不能写成「客户分散」「供应商分散」。
 - 判断与数字打架时（例如年报自述成本优势、而毛利率处于同业低分位），
   **把矛盾写出来**，那正是研报该说的东西。
 
@@ -566,10 +571,10 @@ RULES = Q.make_rules("战略分析", """\
 def assess(client, ledger: FactLedger, period: str, as_of: date,
            sections, spot: str | None = None, *, judge, catalog: str = "",
            corpus=None, max_rounds: int = Q.MAX_ROUNDS,
-           annual_tag: str = "年报") -> tuple[StrategyView, str]:
+           annual_tag: str = "年报", concentration: str = "") -> tuple[StrategyView, str]:
     """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核者答不全抛
     `qual_review.ReviewStop`；三轮仍有致命项不抛，争议在 `view.disputes`；模型接口错误原样抛出。"""
-    evidence = for_prompt(ledger, period, as_of, sections, spot, corpus, annual_tag)
+    evidence = for_prompt(ledger, period, as_of, sections, spot, corpus, annual_tag, concentration)
     annual = annual_text(sections)
     prompt = PROMPT.format(drivers="、".join(MAPPABLE_DRIVERS),
                            forces="|".join(f.value for f in Force),

@@ -310,6 +310,8 @@ PROMPT = """基于下面的资料，梳理本公司所处的产业链。
 - 资料里没讲到的环节，**不要凭常识补全**。产业链看起来完整但其中一环
   是编的，比缺一环更糟。
 - 描述性文字里**不要写具体数字**（如「处于 91% 历史分位」）。这些描述会原样进入研报撰写环节，而那里的数字一律要求可溯源到账本。需要数字时用给你的占位符，否则改成不带数字的说法。
+- 上游、下游的描述必须交代供应商、客户集中度：引用资料里给的占位符并说清占什么的比例；资料写着没有取到的，
+  直说没有取到，不能写成「客户分散」「供应商分散」。集中不等于议价弱。
 - 议价判断会与账本里的应付/应收天数同业分位交叉核对，方向相反时你需要
   说明缘由。
 
@@ -320,7 +322,7 @@ PROMPT = """基于下面的资料，梳理本公司所处的产业链。
 
 
 def for_prompt(corpus, ledger: FactLedger, period: str, as_of: date,
-               sections=None, annual_tag: str = "年报") -> str:
+               sections=None, annual_tag: str = "年报", concentration: str = "") -> str:
     lines = ["产业链分析的资料"]
     if sections is not None:
         for s in sections.sections.values():
@@ -370,15 +372,18 @@ def for_prompt(corpus, ledger: FactLedger, period: str, as_of: date,
         refs.append(f"[[{key}@{period}]]")
     if refs:
         lines.append("\n  可交叉印证的账本事实（同业分位）：" + "　".join(refs))
+    if concentration:
+        lines.append("\n" + concentration)
     return "\n".join(lines)
 
 
 def analyse(client, corpus, ledger: FactLedger, period: str, as_of: date,
             sections=None, *, judge, catalog: str = "",
-            max_rounds: int = Q.MAX_ROUNDS, annual_tag: str = "年报") -> tuple[ChainView, str]:
+            max_rounds: int = Q.MAX_ROUNDS, annual_tag: str = "年报",
+            concentration: str = "") -> tuple[ChainView, str]:
     """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核者答不全抛
     `qual_review.ReviewStop`；三轮仍有致命项不抛，争议在 `view.disputes`；模型接口错误原样抛出。"""
-    evidence = for_prompt(corpus, ledger, period, as_of, sections, annual_tag)
+    evidence = for_prompt(corpus, ledger, period, as_of, sections, annual_tag, concentration)
     body = "\n".join(
         [s.text for s in (sections.sections.values() if sections else [])])
     prompt = PROMPT.format(evidence=evidence, basis_rules=Q.writer_rules(annual_tag),
