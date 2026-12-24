@@ -20,6 +20,7 @@ OWN = CLASSES[:2]                 # 可以进可比的两类
 MIN_OWN = 4                       # 这两类不足四家时按市值补足到 DEFAULT_N 家
 NEAR = 20                         # 送去归类的：市值最近的 20 家，加产品名相近的
 SIMILAR = 10
+OTHER_SIC = 5                     # 美股：同 SIC 之外、同一 FF49 行业的
 FILLED = "按市值补足"
 FAILED = "归类没有成功，这次仍按市值选取。"
 RULE_NOTE = "可比公司选取规则已更新：先看主营业务是否相同，再看市值远近。"
