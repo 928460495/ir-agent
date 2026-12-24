@@ -127,7 +127,7 @@ class Uncertainty:
         return f"{self.what} → {self.driver}（不利时{self.direction}）"
 
 
-# 战略分析可映射到的驱动因子 —— 与 valuation/derive.py 的假设项对齐。
+# 战略分析可映射到的驱动因子 —— 与判断项（assume.py、opex_judg.py）里能填的对齐。
 # 不在此列的「驱动因子」一律驳回: 映射不到可调参数的不确定性，
 # 在情景分析里没有出口。
 MAPPABLE_DRIVERS = {

@@ -405,8 +405,8 @@ class Test方法论一致性:
         assert "不做三者的合成分数" in doc
 
     def test_HHI阈值对应司法部指南(self):
-        """DOJ/FTC 横向合并指南: <1500 分散、1500–2500 中度、>2500 高度
-        （0–10000 标度）。折算到 0–1 即 0.15 / 0.25。"""
+        """司法部与 FTC 2023 年《合并指南》§2.1（司法部 HHI 说明页）：1000–1800 中度集中、
+        高于 1800 高度集中（0–10000 标度）。折算到 0–1 即 0.10 / 0.18。"""
         from ir_agent.industry_profile import (HHI_MODERATE,
                                                HHI_UNCONCENTRATED)
-        assert HHI_UNCONCENTRATED == D("0.15") and HHI_MODERATE == D("0.25")
+        assert HHI_UNCONCENTRATED == D("0.10") and HHI_MODERATE == D("0.18")

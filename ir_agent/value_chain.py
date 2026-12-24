@@ -61,7 +61,7 @@ class Power(str, Enum):
 #   对上游议价强 ⟹ 能占用供应商资金 ⟹ 应付天数**高于**同业中位数
 #   对下游议价强 ⟹ 能先收钱后发货 ⟹ 应收天数**低于**同业中位数
 #
-# 两条都是会计恒等式层面的直接含义，不是经验规律。
+# 两条都只是间接信号：天数还受付款条款、业务结构、季节与年末安排影响。方向相反时要解释，不能当成定论。
 BARGAIN_ANCHORS: dict[Role, tuple[str, bool]] = {
     Role.UPSTREAM: ("payable_days.percentile", True),      # True = 应偏高
     Role.DOWNSTREAM: ("receivable_days.percentile", False),

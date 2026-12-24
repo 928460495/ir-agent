@@ -4,7 +4,10 @@
 什么样的行业**。课程把后者放在前者之前:
 
 > 行业的结构性因素导致长期的盈利能力差异。
-> **McGahan & Porter (1997): 行业效应对盈利能力的重要性高于公司特有效应。**
+
+这是「行业分析不能省」的理由，**不是**「行业比公司自身更重要」。McGahan & Porter (1997) 把美国上市公司
+各业务单元盈利能力的差异拆开：行业占 19%，业务单元自身占 32%，母公司占 4%，年份占 2%；制造业里行业的占比
+更低，服务、零售、运输等更高。所以行业与公司自身两边都要看（2026-12-24 更正：此前这里写反了）。
 
 **不增加任何网络调用。** 逐家同业的完整报表在行业聚合时已经取过一次，
 那里只用了 revenue 一个字段。本模块复用同一批数据。
@@ -38,9 +41,11 @@ from ir_agent.ledger import Fact, FactLedger, LookAheadError, Method
 
 SOURCE_ID = "industry_profile"
 
-# 集中度分档（HHI，美国司法部/FTC 横向合并指南的口径）
-HHI_UNCONCENTRATED = Decimal("0.15")
-HHI_MODERATE = Decimal("0.25")
+# 集中度分档（HHI）。依据：美国司法部、FTC 2023 年《合并指南》§2.1 —— 1,000–1,800 点为中度集中、高于
+# 1,800 点为高度集中（司法部 HHI 说明页 justice.gov/atr/herfindahl-hirschman-index，2026-12-24 核对）。
+# 这是反垄断审查用的线，按相关市场算；这里按上市同业算，只作参考。2010 年版用的是 1,500 / 2,500。
+HHI_UNCONCENTRATED = Decimal("0.10")
+HHI_MODERATE = Decimal("0.18")
 
 # 收入弹性的分界。**这是标准经济学口径，不是自定阈值**:
 # 需求收入弹性 > 1 为周期品（cyclic good），0–1 为非周期品（noncyclic），
