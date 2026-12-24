@@ -473,6 +473,21 @@ def missing(rows: list[dict]) -> list[dict]:
     return [r for r in rows or [] if r["need_reason"] and not r["reason"].strip()]
 
 
+def touched(row: dict, d: dict, then: dict | None, now: dict | None) -> bool:
+    """这条差距对应的中性值改过没有：那一年的那一项；公司给的是营收金额时，前面几年的增速也算（金额由它们累乘）。
+
+    `then`、`now`：改之前、之后的中性路径（同 `compare` 的 `base`）。值没变，差距就不可能变小，所以不用另外判断差距还大不大。
+    算不出时返回 False —— 写理由总能放行。"""
+    it = next((x for x in (d or {}).get("items") or [] if x["id"] == row["id"]), {})
+    year = it.get("year") or next((int(y) for y in re.findall(r"20\d\d", row.get("period") or "")), None)
+    if not then or not now or then["years"] != now["years"] or year not in then["years"]:
+        return False
+    i = then["years"].index(year)
+    k = "gm" if row["metric"] == "毛利率" else "growth"
+    first = 0 if it.get("metric") == "营收" else i
+    return any(abs(a - b) > 1e-9 for a, b in zip(then[k][first:i + 1], now[k][first:i + 1]))
+
+
 _ROW = re.compile(r"^[\s\-*•·`\d.、]*(?:假设|费用率?|稳态|基期)[^:：]{0,8}[:：]")
 _OTHER = re.compile(r"\[\[[^\]]+\]\]|同上")
 

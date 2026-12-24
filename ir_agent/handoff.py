@@ -405,10 +405,6 @@ def note(rs: list[dict]) -> str:
     return "交接表的疑点：" + "；".join(n) if n else ""
 
 
-def _said(rs: list[dict]) -> list[tuple]:
-    return [tuple(r.get(k) or "" for k in ("id", "decision", "reason", "lack")) for r in rs]
-
-
 def broken(path: Path) -> str:
     """交接表或回应的写法不对、签名时会读不回的原因；没问题、没有文件、文件本身坏了都是空串。"""
     try:
@@ -422,20 +418,52 @@ def broken(path: Path) -> str:
     return wrong_replies(d[KEY]) if d.get(KEY) else ""
 
 
+def _names(d: dict) -> list[str] | None:
+    """判断项里真有的因子与科目名；判断项读不回时返回 None（不核对落在哪里，别处会停下说明）。"""
+    from ir_agent import assume
+
+    try:
+        return assume._judged_names(assume.from_json(d)[0])
+    except Exception:                                    # noqa: BLE001 —— 只影响提示，不影响还缺什么
+        return None
+
+
+def _synced(d: dict, now: list[dict]) -> tuple[dict, dict, list[dict]] | None:
+    """按稿子现在的内容重新对照 → (新的表，带 rows；还对得上的回应；这次对不上的)。没有交接表或写坏时返回 None。
+
+    签名关口、`rulings.pending`、给网站的 `current` 都从这里取。"""
+    if not d.get("handoff") or wrong(d["handoff"]) or wrong_replies(d.get(KEY) or {}):
+        return None                                      # 写法不对的，后面 from_json 会停下说明
+    new, kept, gone = sync({k: v for k, v in d["handoff"].items() if k != "rows"}, clean_replies(d.get(KEY)), now)
+    return {**new, "rows": rows(new, kept, _names(d))}, kept, gone
+
+
+def current(out) -> dict | None:
+    """给网站用，**只读**：现在过签名关口的话，对照表会是什么样 → {"items", "rows", "stale"}。
+
+    没有 assumptions.json、没有交接表、写坏了都返回 None，不抛错；写坏的原因由 `rulings.pending` 给出。"""
+    from ir_agent.full import ASSUMPTIONS_JSON
+
+    try:
+        got = _synced(json.loads((Path(out) / ASSUMPTIONS_JSON).read_text(encoding="utf-8")), load(out))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    return {k: got[0][k] for k in ("items", "rows", "stale")} if got else None
+
+
 def save_synced(path: Path, now: list[dict], *, save: bool = True) -> tuple[list[dict], list[dict]]:
     """签字前：按三份稿子现在的内容重新对照 `assumptions.json` 里的回应 → (还没回应的, 这次对不上的旧回应)。
 
-    `assumptions.json` 里没有 handoff（旧存档、人另写的）→ 不查。稿子没变时不写文件；`save=False` 只算不写。"""
+    `assumptions.json` 里没有 handoff（旧存档、人另写的）→ 不查。对照结果没变时不写文件；`save=False` 只算不写。"""
     d = json.loads(path.read_text(encoding="utf-8"))
-    if not d.get("handoff") or wrong(d["handoff"]) or wrong_replies(d.get(KEY) or {}):
-        return [], []                                    # 写法不对的，后面 from_json 会停下说明
-    replies = clean_replies(d.get(KEY))
-    new, kept, gone = sync({k: v for k, v in d["handoff"].items() if k != "rows"}, replies, now)
-    rs = rows(new, kept)
-    if save and ({x["id"] for x in now} != {x["id"] for x in d["handoff"].get("items") or []} or gone
-                 or (d["handoff"].get("rows") and _said(rs) != _said(d["handoff"]["rows"]))):         # 人刚写了回应：对照表跟着更新，网站看的是它
-        d["handoff"], d[KEY] = {**new, "rows": rs}, kept
+    if (got := _synced(d, now)) is None:
+        return [], []
+    new, kept, gone = got
+    old = d["handoff"]                                   # 人刚写了回应、改了稿子或因子：网站看的对照表跟着更新
+    if save and (new["items"] != (old.get("items") or []) or new["stale"] != (old.get("stale") or [])
+                 or (old.get("rows") and new["rows"] != old["rows"])):
+        d["handoff"], d[KEY] = new, kept
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
-    return missing(rs), gone
+    return missing(new["rows"]), gone

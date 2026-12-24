@@ -2050,6 +2050,20 @@ def _base_path(a: AssumptionSet) -> dict | None:
     return {"years": years[:n], "growth": g[:n], "gm": m[:n], "revenue": a.disclosed.get("base_revenue")}
 
 
+def path_for_diff(a: AssumptionSet) -> dict | None:
+    """存盘的判断项的中性路径，**只用来比较两份稿子改没改，不能当数值用**。
+
+    第 0 年的营收、毛利率在账本里，没存进 assumptions.json；分解式要从「上期」推时就算不出。这里补上固定的起点，两份稿子补的一样。"""
+    import copy
+
+    b = copy.copy(a)
+    if b.base_revenue is None:
+        b.base_revenue = Decimal(str(a.disclosed.get("base_revenue") or 1000))
+    if b.base_margin is None:
+        b.base_margin = Decimal("0.4")
+    return _base_path(b)
+
+
 def _basis_problems(a: AssumptionSet, *, ledger: FactLedger, body: str,
                     as_of: date, decomps) -> list[str]:
     """逐条核验依据。核验不过的行打上 `basis_unverified`（清单上显著标 ⚠），
