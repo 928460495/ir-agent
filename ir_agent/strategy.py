@@ -34,6 +34,7 @@ from ir_agent.ledger import FactLedger, LookAheadError
 from ir_agent.sources.external import attribute
 from ir_agent.basis import Basis, validate
 from ir_agent import provenance
+from ir_agent import handoff
 from ir_agent import qual_review as Q
 
 
@@ -154,6 +155,7 @@ class StrategyView:
     moats: list[MoatView] = field(default_factory=list)
     forces: list[ForceView] = field(default_factory=list)
     uncertainties: list[Uncertainty] = field(default_factory=list)
+    handoffs: list = field(default_factory=list)       # 交给估值的结论（`handoff`，第三批第 2 项）
     unquantified: list[Force] = field(default_factory=list)
     # 须逐条回应的重大公告（`material_events`，读数时按语料库定）与撰写者的回应
     expected_events: list = field(default_factory=list)
@@ -382,6 +384,7 @@ PROMPT = """基于下面的年报原文与账本事实，做战略分析。
 
 {events}
 
+**最后、**{handoff}
 {basis_rules}
 
 **要求**
@@ -489,6 +492,8 @@ def parse(text: str, corpus=None) -> StrategyView:
         if not reply:
             note(f"公告「{title}」判了{decision}，没写影响或理由")
         view.events.append(EventReply(title, decision, reply))
+    view.handoffs, notes = handoff.read(text, "战略", corpus)
+    view.read_notes += notes
     return view
 
 
@@ -513,12 +518,14 @@ def facts(view: StrategyView, ledger: FactLedger, evidence: str, as_of: date,
 
     prose = {**{f"不确定性「{u.what[:12]}」": u.what + "|" + u.direction
                 for u in view.uncertainties},
-             **{f"公告「{e.title[:16]}」": e.note for e in view.events}}
+             **{f"公告「{e.title[:16]}」": e.note for e in view.events},
+             **handoff.prose(view.handoffs)}
     bad = audit_prose(prose)
     if bad:
         out.append("描述里有账本外的数字：" + "、".join(bad))
     out += share_doubts(prose, ledger, as_of)
-    items = (*view.moats, *view.forces, *view.uncertainties)
+    out += handoff.facts(view.handoffs)
+    items = (*view.moats, *view.forces, *view.uncertainties, *view.handoffs)
     attribute(items, evidence, corpus)
     flat = [b for x in items for b in x.bases]
     # 整稿都用转述时没有可核对的引文 —— validate([]) 会报「未提供任何依据」，对转述是假事实。
@@ -528,7 +535,7 @@ def facts(view: StrategyView, ledger: FactLedger, evidence: str, as_of: date,
     return out
 
 
-KINDS = ("护城河", "五力", "不确定性", "公告", "自洽")
+KINDS = ("护城河", "五力", "不确定性", "公告", "自洽", "交接")
 
 
 def checklist(view: StrategyView) -> list[tuple[str, str]]:
@@ -541,7 +548,7 @@ def checklist(view: StrategyView) -> list[tuple[str, str]]:
            for i, u in enumerate(view.uncertainties, 1)]
     unc += [("不确定性", f"第{i}条（未给出）") for i in range(len(unc) + 1, 3)]
     ev = [("公告", f"第{i}条 {t[:24].rstrip()}") for i, t in enumerate(view.expected_events, 1)]
-    return items + unc + ev + [("自洽", "护城河、五力与不确定性")]
+    return items + unc + ev + [("自洽", "护城河、五力与不确定性")] + handoff.check_items(view.handoffs)
 
 
 RULES = Q.make_rules("战略分析", """\
@@ -553,7 +560,7 @@ RULES = Q.make_rules("战略分析", """\
   如何变化」方向对不对。
 - 公告：每条重大公告有没有回应；采用的，影响说得对不对、有没有落到护城河 / 五力 / 不确定性里；不采用的，
   理由成不成立。没回应、或明显影响估值判断却不采用且理由站不住的，判致命。
-- 自洽：护城河、五力、不确定性三部分是否彼此矛盾（例如宽护城河却五力全不利）。""")
+- 自洽：护城河、五力、不确定性三部分是否彼此矛盾（例如宽护城河却五力全不利）。""" + handoff.RULES)
 
 
 def assess(client, ledger: FactLedger, period: str, as_of: date,
@@ -567,7 +574,7 @@ def assess(client, ledger: FactLedger, period: str, as_of: date,
     prompt = PROMPT.format(drivers="、".join(MAPPABLE_DRIVERS),
                            forces="|".join(f.value for f in Force),
                            evidence=evidence, events=events_block(corpus), basis_rules=Q.writer_rules(annual_tag),
-                           review_note=Q.REVIEW_NOTE)
+                           review_note=Q.REVIEW_NOTE, handoff=handoff.writer("战略"))
     block = events_block(corpus)
     materials = evidence + ("\n\n" + block if block else "")      # 审核者看得到同一批公告正文
     view, res, rounds, disputes = Q.run(

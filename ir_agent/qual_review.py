@@ -320,6 +320,23 @@ def provenance_facts(draft: str, *, corpus, annual: str, as_of,
     return out
 
 
+def ask_handoff():
+    """没写「交接:」行 → 只在第一次核对时退回撰写者补一次；以后不再退回，只作事实交审核者（第三批第 2 项）。
+    所以它不会一路留到第三轮、变成要人裁决的争议。"""
+    asked: list[bool] = []
+
+    def ask(draft: str, view) -> list[Verdict]:
+        if asked or not hasattr(view, "handoffs"):
+            return []
+        asked.append(True)
+        if view.handoffs or re.search(r"交接\s*[*＊]{0,2}\s*[:：]", draft):      # 写了但读不进去：另有一条说明
+            return []
+        from ir_agent import handoff
+        return [Verdict("代码", "没有写交接行", "致命", "没有写「交接:」行：后面填估值假设的人不知道这份分析要进哪个数",
+                        suggest=f"新增至少一行，只交接正文已有的结论：`{handoff.FORMAT}`", new=True, origin="code")]
+    return ask
+
+
 def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
         checklist, kinds: tuple, rules: str, catalog: str = "", hay: str = "",
         ledger=None, as_of=None, max_rounds: int = MAX_ROUNDS, corpus=None,
@@ -356,9 +373,10 @@ def run(writer, judge, *, name: str, prompt: str, materials: str, read, facts,
             sections=sections, annual_tag=annual_tag) + (
             number_facts(seen["draft"]) if as_of is not None else [])
 
+    ask = ask_handoff() if max_rounds > 1 and start_draft is None else lambda draft, view: []
     stage = RL.Stage(
         name=name, prompt=prompt, read=_read, facts=_facts, checklist=checklist,
-        code_issues=lambda draft, view: code_issues_for(
+        code_issues=lambda draft, view: ask(draft, view) + code_issues_for(
             draft, corpus=corpus, annual=annual, ledger=ledger, as_of=as_of,
             sections=sections, annual_tag=annual_tag),
         rules=rules, kinds=kinds, materials=materials, catalog=catalog, hay=hay,

@@ -47,7 +47,7 @@ def _out(links=None, powers=None, size=True):
         f"环节: 下游 | 经销商与终端 | 先款后货 | 「{Q_DOWN}」"]
     powers = powers if powers is not None else ["议价: 上游 | 强", "议价: 下游 | 强"]
     s = [f"行业规模: 规模以上白酒企业营业收入 | 7803 | 亿元 | 2025FY | 「{Q_SIZE}」"] if size else []
-    return "\n".join([*links, *powers, *s])
+    return "\n".join([*links, *powers, *s, f"交接: 需求变化影响出货 | 销量 | 第2-3年 | 降低 | 无法量化：资料没有给出幅度 | 「{Q_UP}」"])
 
 
 class _Client:
@@ -301,7 +301,7 @@ def test_审核清单按方法论生成():
     """用户决定 5：环节固定 3 条、议价固定 2 条、行业规模给了才列。"""
     assert VC.checklist(VC.parse(_out(size=False))) == [
         ("环节", "上游"), ("环节", "本环节"), ("环节", "下游"),
-        ("议价", "对上游"), ("议价", "对下游")]
+        ("议价", "对上游"), ("议价", "对下游"), ("交接", "交给估值的结论")]
     assert ("规模", "行业规模") in VC.checklist(VC.parse(_out()))
 
 

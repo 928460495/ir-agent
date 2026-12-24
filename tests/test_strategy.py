@@ -38,7 +38,7 @@ def _out(moats=None, forces=None, uncerts=None):
     uncerts = uncerts if uncerts is not None else [
         f"不确定性: 渠道去库存 | revenue_growth | 下调 | 「{QUOTE}」",
         f"不确定性: 提价能力减弱 | gross_margin | 下调 | 「{QUOTE}」"]
-    return "\n".join([*moats, *forces, *uncerts])
+    return "\n".join([*moats, *forces, *uncerts, f"交接: 需求变化影响出货 | 销量 | 第2-3年 | 降低 | 无法量化：资料没有给出幅度 | 「{QUOTE}」"])
 
 
 class _Client:
@@ -249,7 +249,7 @@ def test_审核清单按方法论生成():
     items = strategy.checklist(strategy.parse(_out(uncerts=[])))
     assert [s for k, s in items if k == "五力"] == [f.value for f in Force]
     assert [s for k, s in items if k == "不确定性"] == ["第1条（未给出）", "第2条（未给出）"]
-    assert items[-1] == ("自洽", "护城河、五力与不确定性")
+    assert items[-2:] == [("自洽", "护城河、五力与不确定性"), ("交接", "交给估值的结论")]
 
 
 def test_规则写明应付天数短是议价弱():

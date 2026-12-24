@@ -72,7 +72,7 @@ def test_BASIS_RULES_要求写编号_不再教标题写法():
 
 
 def test_撰写提示词_美股用10K_A股逐字不变():
-    prompt = VC.PROMPT.format(evidence="E", basis_rules=Q.writer_rules("10-K"), review_note="")
+    prompt = VC.PROMPT.format(evidence="E", basis_rules=Q.writer_rules("10-K"), review_note="", handoff="")
     assert "〔10-K〕" in prompt
 
 

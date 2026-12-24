@@ -312,6 +312,9 @@ def to_json(a: "AssumptionSet", **extra) -> dict:
     if a.disclosed:                                    # 公司已公布事项与逐条对照（网站的对照表用）
         out["disclosed"] = {**a.disclosed, "rows": a.disclosed_rows}
         out["gap_reasons"] = a.gap_reasons
+    if a.handoff:                                      # 前面分析交接过来的结论与逐条回应（人可改 handoff_replies）
+        out["handoff"] = {**a.handoff, "rows": a.handoff_rows}
+        out["handoff_replies"] = a.handoff_replies
     return out
 
 
@@ -391,6 +394,14 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
     a.disclosed = {k: v for k, v in (d.get("disclosed") or {}).items() if k != "rows"}
     a.disclosed_rows = list((d.get("disclosed") or {}).get("rows") or [])
     a.gap_reasons = {k: str(v).strip() for k, v in (d.get("gap_reasons") or {}).items() if str(v or "").strip()}
+    from ir_agent import handoff as H
+    if d.get("handoff") and (bad := H.wrong(d["handoff"])):
+        raise AssumeFailed(f"handoff 这一块读不回：{bad}")
+    if d.get(H.KEY) and (bad := H.wrong_replies(d[H.KEY])):
+        raise AssumeFailed(bad)
+    a.handoff = {k: v for k, v in (d.get("handoff") or {}).items() if k != "rows"}
+    a.handoff_rows = list((d.get("handoff") or {}).get("rows") or [])
+    a.handoff_replies = H.clean_replies(d.get(H.KEY))
     return a, edits
 
 
@@ -472,6 +483,10 @@ class AssumptionSet:
     disclosed: dict = field(default_factory=dict)
     gap_reasons: dict = field(default_factory=dict)
     disclosed_rows: list = field(default_factory=list)
+    # 三份定性稿交接过来的结论（`handoff`，第三批第 2 项）、「回应:」行、逐条对照（派生量，check() 重算）
+    handoff: dict = field(default_factory=dict)
+    handoff_replies: dict = field(default_factory=dict)
+    handoff_rows: list = field(default_factory=list)
 
     def _m(self) -> FormulaModel | None:
         if self.model is None and self.decomps:
@@ -569,6 +584,9 @@ class AssumptionSet:
         if self.disclosed:
             from ir_agent import disclosed as DI
             lines += ["📣 " + x if i == 0 else x for i, x in enumerate(DI.lines(self.disclosed, self.disclosed_rows))] + [""]
+        if self.handoff:
+            from ir_agent import handoff as H
+            lines += H.lines(self.handoff, self.handoff_rows) + [""]
         m = self._m()
         if m is not None and not m.legacy:
             lines += self._describe_formula()
@@ -910,6 +928,8 @@ def parse(text: str, years: int,
 
     from ir_agent import disclosed as DI
     text, reasons = DI.split_reasons(text)
+    from ir_agent import handoff as H
+    text, replies, bad_replies = H.split_replies(text)
     explain = anchor_explain_of(text)
     text = "\n".join(x for x in text.splitlines() if not _ANCHOR_EXPLAIN_RE.match(x))
     market = "us" if us else "cn"
@@ -918,8 +938,8 @@ def parse(text: str, years: int,
          else _parse_factors(rest, years, decomps, factor_data, as_of))
     a.market = market
     a.opex_rows, a.steady_rows, notes = OJ.parse(mine, market, min(years, OJ.JUDGED_YEARS))
-    a.read_notes += notes
-    a.anchor_explain, a.gap_reasons = explain, reasons
+    a.read_notes += notes + bad_replies
+    a.anchor_explain, a.gap_reasons, a.handoff_replies = explain, reasons, replies
     return a
 
 
@@ -1978,6 +1998,8 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     facts.problems += _basis_problems(a, ledger=ledger, body=body, as_of=as_of,
                                       decomps=decomps)
     a.disclosed_rows = DI.compare(a.disclosed, _base_path(a), a.gap_reasons)
+    from ir_agent import handoff as H
+    a.handoff_rows = H.rows(a.handoff, a.handoff_replies, _judged_names(a))
     from ir_agent import opex_judg as OJ
     ob, op = OJ.check(a)
     facts.blocking += ob
@@ -1987,6 +2009,13 @@ def check(a: AssumptionSet, years: int, *, ledger: FactLedger, body: str,
     facts.problems += [f"单位提示：{x}" for x in a.unit_hints]
     a.facts = facts
     return facts
+
+
+def _judged_names(a: AssumptionSet) -> list[str]:
+    """判断项里真能填的因子与科目名（核对「回应:」落在哪里用）。"""
+    m = a._m()
+    names = [x for f in m.factors for x in (f.label, f.short) if x] if m is not None else list(DRIVERS)
+    return list(dict.fromkeys(names + [r.driver.split(":")[-1] for r in a.opex_rows + a.steady_rows]))
 
 
 def _base_path(a: AssumptionSet) -> dict | None:
@@ -2593,6 +2622,9 @@ def build_prompt(judg: dict, labels: list[str], context: str,
     if judg.get("disclosed"):
         from ir_agent import disclosed as DI
         head = head + "\n\n" + DI.prompt(judg["disclosed"])
+    if judg.get("handoff"):
+        from ir_agent import handoff as H
+        head = head + "\n\n" + H.prompt(judg["handoff"])
     if anchor_y1_of(anchor) is not None:
         head = _anchor_prompt(anchor, decomposed=m is not None) + "\n\n" + head
     if year_frame:

@@ -2883,7 +2883,8 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
     tested = (backtest.summary(a.residuals, a.model)
               if getattr(a, "residuals", None) and getattr(a, "model", None) is not None else "")
     if (not unverified and not estimated and not anchor_note and not rebased
-            and not anchored and not anchor_doubt and not tested and not getattr(a, "disclosed", None)):
+            and not anchored and not anchor_doubt and not tested and not getattr(a, "disclosed", None)
+            and not getattr(a, "handoff", None)):
         return "", ""
 
     says: list[str] = []
@@ -2931,9 +2932,14 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
     if (known := getattr(a, "disclosed", None)):     # 对照表在附录；正文只交代口径，不带数字（第二批第 2 项）
         parts.append("**公司已公布事项与假设的逐条对照列在附录**：指引只作对照，不能写成估值依据"
                      + ("；这次没有取到，正文不要写成公司没有公布" if known.get("status") == "failed" else "") + "。")
+    if (handed := getattr(a, "handoff", None)):
+        parts.append("**前面各节的结论怎样进估值，逐条列在附录**：没有采用的结论，估值一节不能写成已经计入。")
     prompt_line = "".join(parts)
 
     body: list[str] = ["", "---", "", "## ⚠ 判断项依据核验", ""]
+    if handed:
+        from ir_agent import handoff as H
+        body += H.lines(handed, a.handoff_rows) + [""]
     if known:
         from ir_agent import disclosed as DI
         body += DI.lines(known, a.disclosed_rows) + [""]
@@ -3968,6 +3974,8 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     base_margin = (_fact_value(r.ledger, "gross_margin", latest_annual, as_of)
                   if latest_annual else None)
     cal["judg"]["disclosed"] = _disclosed(code, r, out, as_of, cal, model, payer=client)
+    from ir_agent import handoff
+    cal["judg"]["handoff"] = handoff.block(handoff.load(out))
     if notes is not None and (line := _disclosed_note(cal["judg"]["disclosed"])):
         notes.append(line)
     # 审核者的账本事实目录：原判断项假设辩论靠它发现过「应付账款天数在同业 17
@@ -4149,7 +4157,14 @@ def _record_assume_rulings(out: Path, e, text: str) -> None:
 
 def _assume_gate(out: Path) -> str:
     """门③ 签名前：停下时点名的判断项改过没有、或写明理由没有。与停下时的底稿逐行比。都处理了返回空串。"""
-    from ir_agent import assume, disclosed, rulings
+    from ir_agent import assume, disclosed, handoff, rulings
+
+    # 交接表先对：稿子在门① 之后改过，旧回应可能对不上（第三批第 2 项）。旧存档没有这块时什么都不做。
+    try:
+        todo, gone = handoff.save_synced(out / ASSUMPTIONS_JSON, handoff.load(out))
+    except (OSError, ValueError, AttributeError):
+        todo, gone = [], []             # 文件本身不合法：后面会停下说明
+    said = handoff.describe(todo, ASSUMPTIONS_JSON, gone) if todo else ""
 
     def rows(name: str):
         a, _ = assume.from_json(json.loads((out / name).read_text(encoding="utf-8")))
@@ -4160,7 +4175,7 @@ def _assume_gate(out: Path) -> str:
     try:
         (a, now), (old, then) = rows(ASSUMPTIONS_JSON), rows(ASSUMPTIONS_FAILED_JSON)
     except (OSError, ValueError, KeyError, TypeError, DecompositionInvalid, assume.AssumeFailed):
-        return ""                       # 没有底稿可比（旧存档、人另写的），或文件本身不合法（后面会停下说明）
+        return said                     # 没有底稿可比（旧存档、人另写的），或文件本身不合法（后面会停下说明）
     m = a._m()
     names = {x: f for f in (m.factors if m is not None else []) for x in (f.short, f.label) if x}
 
@@ -4184,14 +4199,19 @@ def _assume_gate(out: Path) -> str:
     def is_gap(x) -> bool:
         return x["item"].endswith(disclosed.GAP_ITEM)
 
+    def is_hand(x) -> bool:
+        return x["item"].endswith(handoff.ITEM)
+
     def changed(x) -> bool:
+        if is_hand(x):                  # 该说的在 said 里，不重复列
+            return True
         if is_gap(x) and not owed:
             return True
         keys = [k for s in x.get("sentences") or [] if (k := key(s)) in then]
         return any(now.get(k) != then[k] for k in keys) if keys else now != then
     left = [{**x, "why_open": "还有差距没写理由", "how": f"在 {ASSUMPTIONS_JSON} 的 gap_reasons 里给 {'、'.join(owed)} 各写一句理由"}
             if is_gap(x) and owed else x for x in rulings.open_items(out, "DCF判断项", changed)]
-    return rulings.describe(left, ASSUMPTIONS_JSON) if left else ""
+    return "\n".join(x for x in (said, rulings.describe(left, ASSUMPTIONS_JSON) if left else "") if x)
 
 
 def _assumption_caveat_note(a) -> str:
@@ -4384,6 +4404,12 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         from ir_agent import disclosed as DI
         if (line := DI.note(a.disclosed, a.disclosed_rows)):
             skipped.append(line)
+    if a.handoff:                         # 同上：疑点只提示；对不上的旧回应说明没有沿用
+        from ir_agent import handoff
+        if (line := handoff.note(a.handoff_rows)):
+            skipped.append(line)
+        if a.handoff.get("stale"):
+            skipped.append(handoff.describe([], ASSUMPTIONS_JSON, a.handoff["stale"]).replace("\n", ""))
     skipped += [f"单位提示：{x}" for x in a.unit_hints]
     if hasattr(a.model, "hay") and not a.model.legacy:
         _attach_hay(a, r)

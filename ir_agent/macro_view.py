@@ -33,6 +33,7 @@ from ir_agent.lineparse import keyed, pick
 from ir_agent.ledger import FactLedger
 from ir_agent.sources.external import attribute
 from ir_agent.basis import Basis, validate
+from ir_agent import handoff
 from ir_agent import qual_review as Q
 
 
@@ -113,6 +114,7 @@ class MacroView:
     industry_cycle: IndustryCycle | None = None
     channels: list[Channel] = field(default_factory=list)
     tracks: list[Track] = field(default_factory=list)
+    handoffs: list = field(default_factory=list)       # 交给估值的结论（`handoff`，第三批第 2 项）
     excluded: list[tuple[str, str]] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     # 子项目四：代码读数时的事实（读不出的行……）、审核结论、各轮记录。不进 summary
@@ -214,6 +216,8 @@ def parse(text: str, corpus=None) -> MacroView:
         p = _cells(m.group(1))
         if len(p) >= 2 and p[0]:
             view.excluded.append((p[0], p[1]))
+    view.handoffs, notes = handoff.read(text, "宏观", corpus)
+    view.read_notes += notes
     return view
 
 
@@ -296,12 +300,14 @@ def facts(view: MacroView, ledger: FactLedger, as_of: date, corpus=None) -> list
     prose = {**{f"传导「{c.driver[:12]}」": c.driver + "|" + c.path + "|" + c.sensitivity
                 for c in view.channels},
              **{f"跟踪「{t.indicator[:12]}」": t.indicator + "|" + t.falsifier for t in view.tracks},
-             **({"行业周期": view.industry_cycle.basis} if view.industry_cycle else {})}
+             **({"行业周期": view.industry_cycle.basis} if view.industry_cycle else {}),
+             **handoff.prose(view.handoffs)}
     bad = audit_prose(prose)
     if bad:
         out.append("描述里有账本外的数字：" + "、".join(bad))
     out += share_doubts(prose, ledger, as_of)
-    holder = [view] + view.channels
+    out += handoff.facts(view.handoffs)
+    holder = [view] + view.channels + view.handoffs
     attribute(holder, "", corpus)
     flat = [b for x in holder for b in x.bases]
     # 整稿都用转述时没有可核对的引文 —— validate([]) 会报「未提供任何依据」，对转述是假事实。
@@ -312,7 +318,7 @@ def facts(view: MacroView, ledger: FactLedger, as_of: date, corpus=None) -> list
     return out
 
 
-KINDS = ("取向", "行业", "传导", "遗漏")
+KINDS = ("取向", "行业", "传导", "遗漏", "交接")
 
 
 def checklist(view: MacroView) -> list[tuple[str, str]]:
@@ -321,7 +327,7 @@ def checklist(view: MacroView) -> list[tuple[str, str]]:
     items = [("取向", "政策取向"), ("行业", "行业周期")]
     items += [("传导", f"第{i}条 {c.driver}") for i, c in enumerate(view.channels, 1)] \
         or [("传导", "传导路径（未给出）")]
-    return items + [("遗漏", "宏观因素")]
+    return items + [("遗漏", "宏观因素")] + handoff.check_items(view.handoffs)
 
 
 RULES = Q.make_rules("宏观定性", """\
@@ -335,7 +341,7 @@ RULES = Q.make_rules("宏观定性", """\
   另核：渠道与链条是否相符；落点变量是否真是链条终点；敏感度理由是否引用了敏感度段的占位符、
   方向与数值是否一致；「新增 / 延续」是否判对（延续性因素多半已体现在近期报表与股价里）；
   这条传导对应的跟踪指标能否提前反映它；排除渠道的理由是否成立。
-- 遗漏：有没有漏掉对本行业最要紧的宏观因素。""")
+- 遗漏：有没有漏掉对本行业最要紧的宏观因素。""" + handoff.RULES)
 
 
 PROMPT = """基于下面的宏观资料与行业敏感度，给出政策取向，以及宏观因素到本行业、本公司的传导路径。
@@ -408,6 +414,7 @@ PROMPT = """基于下面的宏观资料与行业敏感度，给出政策取向�
 乍看相关、但你判断对本行业不重要的渠道写一行，审核者就不会误以为你漏了：
 `排除: <渠道> | <为什么对本行业不重要>`
 
+**五、**{handoff}
 {basis_rules}
 
 **要求**
@@ -511,7 +518,7 @@ def assess(client, corpus, ledger: FactLedger, as_of: date,
     if sensitivity:
         evidence = sensitivity + "\n\n" + evidence        # 审核者看到与撰写者相同的敏感度段
     prompt = PROMPT.format(evidence=evidence, basis_rules=Q.writer_rules(annual_tag),
-                           review_note=Q.REVIEW_NOTE, sensitivity="")
+                           review_note=Q.REVIEW_NOTE, sensitivity="", handoff=handoff.writer("宏观"))
     view, res, rounds, disputes = Q.run(
         client, judge, name="宏观定性", prompt=prompt, materials=evidence, shared=(evidence,),
         read=lambda raw: parse(raw, corpus),

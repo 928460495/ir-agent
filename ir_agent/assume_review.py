@@ -190,6 +190,9 @@ RULES = """你是研究总监，正在审核一份 **DCF 判断项**（营收与
 - 公司已公布事项（代码事实里有对照表时；写进对应因子的「取值」或「补充」）：**指引只作对照**，不能单独当依据，也不要求改数去
   凑；看差距的理由是否成立。剥离或并购、天数、已公布实际数是事实：对哪一年有影响、那一年的取值与理由有没有交代。表里写
   「没有取到」时，不能推断公司没有公布。
+- 交接过来的结论（代码事实里有对照表时；写进对应因子的「取值」或「补充」）：采用的，取值里是不是真的反映了，方向与
+  幅度说不说得通；不采用的，理由成不成立；代码点出的「算了两遍」「方向相反」「不会起作用」是否属实。**不采用本身不是错**，
+  幅度也不必照抄。
 
 """
 RULES += "\n" + RP.REVIEW_NUMBERS + "\n" + RP.REVIEW_BASIS + "\n" + RP.REVIEW_FORMAT
@@ -263,6 +266,9 @@ def facts_for_judge(a, *, balances=(), ledger=None, as_of=None, anchor=None,
     if a.disclosed:
         from ir_agent import disclosed as DI
         lines += ["", "【公司已公布事项】", *DI.lines(a.disclosed, a.disclosed_rows)]
+    if a.handoff:
+        from ir_agent import handoff as H
+        lines += ["", "【前面分析交接过来的结论与回应】", *H.lines(a.handoff, a.handoff_rows)]
     if m is not None and ledger is not None:
         decl = MR.ledger_decl_lines(m, ledger=ledger, as_of=as_of)
         if decl:
@@ -545,6 +551,9 @@ def code_issues(draft: str, *, hay: str, catalog: str = "", history: str = "",
     if view is not None and view.disclosed:            # 5. 与公司已公布事项的对照（第二批第 2 项）
         from ir_agent import disclosed as DI
         out += DI.issues(draft, view.disclosed, view.disclosed_rows)
+    if view is not None and view.handoff:              # 6. 交接过来的结论逐条回应了没有（第三批第 2 项）
+        from ir_agent import handoff as H
+        out += H.issues(view.handoff_rows)
     sources = [x for x in (hay, catalog, history, *extra) if x]
     owns = _own_values(draft)
     for k, sent, text, own, is_row in _checked_sentences(draft):
@@ -653,6 +662,9 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
     if judg.get("disclosed"):
         from ir_agent import disclosed as DI
         extra.append(DI.prompt(judg["disclosed"]))
+    if judg.get("handoff"):                      # 理由里可以引用交接表里的幅度
+        from ir_agent import handoff as H
+        extra.append(H.prompt(judg["handoff"]))
     last: list = [None]                      # 最后一次读得出的稿（停下时当底稿）
     seen = {"draft": ""}                     # 当前稿原文：未核数字事实按它编句号
 
@@ -670,6 +682,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         a.base_margin = base_margin
         a.method_review = list(method_review or [])
         a.disclosed = judg.get("disclosed") or {}
+        a.handoff = judg.get("handoff") or {}
         a.normal_tax = (judg or {}).get("tax")
         facts = assume.check(a, len(labels), ledger=ledger, body=body, as_of=as_of,
                              decomps=decomps, base_margin=base_margin, anchor=anchor,

@@ -36,6 +36,7 @@ from ir_agent.ledger import Fact, FactLedger, LookAheadError, Method
 from ir_agent.sources.external import attribute
 from ir_agent.basis import Basis, BasisKind, validate
 from ir_agent import provenance
+from ir_agent import handoff
 from ir_agent import qual_review as Q
 
 
@@ -114,6 +115,7 @@ class ChainView:
     links: list[Link] = field(default_factory=list)
     power: dict[Role, Power] = field(default_factory=dict)
     size: SizeClaim | None = None
+    handoffs: list = field(default_factory=list)       # 交给估值的结论（`handoff`，第三批第 2 项）
     conflicts: list[str] = field(default_factory=list)
     # 子项目四：代码读数时的事实、审核结论、各轮记录。
     read_notes: list[str] = field(default_factory=list)
@@ -204,6 +206,8 @@ def parse(text: str, corpus=None) -> ChainView:
                                     period=p[3], bases=bases, cites=cites))
     external = [c for c in claims if any(b.kind is not BasisKind.FACT for b in c.bases)]
     view.size = (external or claims or [None])[0]
+    view.handoffs, notes = handoff.read(text, "产业链", corpus)
+    view.read_notes += notes
     return view
 
 
@@ -245,7 +249,7 @@ def facts(view: ChainView, ledger: FactLedger, evidence: str, as_of: date,
             out.append(f"没有给出对{role.value}的议价判断")
     from ir_agent.citation import audit_prose
 
-    prose = {f"环节「{x.name[:12]}」": x.name + x.note for x in view.links}
+    prose = {**{f"环节「{x.name[:12]}」": x.name + x.note for x in view.links}, **handoff.prose(view.handoffs)}
     if view.size:
         prose["行业规模口径"] = view.size.label
     bad = audit_prose(prose)
@@ -254,7 +258,8 @@ def facts(view: ChainView, ledger: FactLedger, evidence: str, as_of: date,
     from ir_agent.citation import share_doubts
 
     out += share_doubts(prose, ledger, as_of)
-    items = list(view.links) + ([view.size] if view.size else [])
+    out += handoff.facts(view.handoffs)
+    items = list(view.links) + ([view.size] if view.size else []) + view.handoffs
     attribute(items, evidence, corpus)
     flat = [b for x in items for b in x.bases]
     # 整稿都用转述时没有可核对的引文 —— validate([]) 会报「未提供任何依据」，对转述是假事实。
@@ -266,14 +271,14 @@ def facts(view: ChainView, ledger: FactLedger, evidence: str, as_of: date,
     return out
 
 
-KINDS = ("环节", "议价", "规模")
+KINDS = ("环节", "议价", "规模", "交接")
 
 
 def checklist(view: ChainView) -> list[tuple[str, str]]:
     """按方法论生成（用户决定 5）：环节固定 3 条、议价固定 2 条、行业规模给了才列。"""
     items = [("环节", r.value) for r in Role]
     items += [("议价", "对上游"), ("议价", "对下游")]
-    return items + ([("规模", "行业规模")] if view.size else [])
+    return items + ([("规模", "行业规模")] if view.size else []) + handoff.check_items(view.handoffs)
 
 
 RULES = Q.make_rules("产业链", """\
@@ -282,7 +287,7 @@ RULES = Q.make_rules("产业链", """\
 - 议价：强/均衡/弱与证据是否一致；与账本周转天数是否一致 —— 对上游议价强应体现为
   应付天数高于同业中位（占用供应商资金），对下游议价强应体现为应收天数低于同业中位
   （先款后货）；代码给了交叉核对结果。没给出的判「未给出」。
-- 规模：口径、数值、单位、期间是否对得上原文；口径不明的规模不能用。""")
+- 规模：口径、数值、单位、期间是否对得上原文；口径不明的规模不能用。""" + handoff.RULES)
 
 
 PROMPT = """基于下面的资料，梳理本公司所处的产业链。
@@ -298,6 +303,7 @@ PROMPT = """基于下面的资料，梳理本公司所处的产业链。
 格式：`行业规模: <口径描述> | ⟨数值⟩ | <单位> | <期间如2025FY> | <依据>`
 数值照抄原文并加数字标签，如 `| ⟨7803⟩ | 亿元 |`；代码会拿它去依据所引的出处里找。
 
+**四、**{handoff}
 {basis_rules}
 
 **要求**
@@ -376,7 +382,7 @@ def analyse(client, corpus, ledger: FactLedger, period: str, as_of: date,
     body = "\n".join(
         [s.text for s in (sections.sections.values() if sections else [])])
     prompt = PROMPT.format(evidence=evidence, basis_rules=Q.writer_rules(annual_tag),
-                           review_note=Q.REVIEW_NOTE)
+                           review_note=Q.REVIEW_NOTE, handoff=handoff.writer("产业链"))
     view, res, rounds, disputes = Q.run(
         client, judge, name="产业链", prompt=prompt, materials=evidence, shared=(evidence,),
         read=lambda raw: parse(raw, corpus),
