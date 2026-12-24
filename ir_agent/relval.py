@@ -134,6 +134,10 @@ _BD_LABEL = {"cn": {0: "同申万三级", 1: "同申万二级"},
              "us": {0: "同四位 SIC", 1: "同三位 SIC", 2: "同一 FF 行业"}}
 
 
+def labels(market: str, by_business: bool) -> dict[int, str]:
+    return {0: "同业务", 1: "部分重叠", 2: "同行业补足"} if by_business else _BD_LABEL[market]
+
+
 def business_distance(a: tuple[str, ...], b: tuple[str, ...], market: str) -> int | None:
     """只看分类层级，全行业同一规则。A 股：0 = 同三级、1 = 同二级，再远不算（底线二级，
     `taxonomy.widen` 同一条线）；美股：0 = 同四位 SIC、1 = 同三位、2 = 同 FF49（样本本就是同一 FF49）。
@@ -154,7 +158,18 @@ def _market(code: str) -> str:
     return "cn"                     # 本仓只做 A 股（us-ir-agent 按代码分市场）
 
 
-def select_by_drivers(kind: str, sample: list[PeerObs], target: PeerObs, k: int = RELVAL_K
+def _distance(p: PeerObs, target: PeerObs, market: str, rel: dict | None) -> int | None:
+    """业务距离。按主营业务归过类（`rel`：代码 → 业务关系）时用归类：0 = 同业务、1 = 部分重叠、2 = 其余同行业
+    （只用来补足），上下游不算可比；没归过类时看行业分类。"""
+    far = business_distance(target.path, p.path, market)
+    if not rel:
+        return far
+    if (kind := rel.get(p.code)) in ("同业务", "部分重叠"):
+        return ("同业务", "部分重叠").index(kind)
+    return None if kind == "上下游" or far is None else 2
+
+
+def select_by_drivers(kind: str, sample: list[PeerObs], target: PeerObs, k: int = RELVAL_K, rel: dict | None = None
                       ) -> tuple[list[PeerObs], list[tuple[str, int, float]], str]:
     """在「该倍数适用且驱动齐全」的行业样本里，按（业务距离，基本面距离）排序取前 k 家。
 
@@ -164,7 +179,7 @@ def select_by_drivers(kind: str, sample: list[PeerObs], target: PeerObs, k: int 
     """
     mk = _market(target.code)
     drv = DRIVERS[kind]
-    if any(getattr(target, d) is None for d in drv) or not target.path:
+    if any(getattr(target, d) is None for d in drv) or not (target.path or rel):
         return [], [], f"{LABEL[kind]}：本司缺驱动数据或行业路径，无从按基本面挑可比"
     cands: list[tuple[PeerObs, int]] = []
     for p in sample:
@@ -172,9 +187,11 @@ def select_by_drivers(kind: str, sample: list[PeerObs], target: PeerObs, k: int 
             continue
         if any(getattr(p, d) is None for d in drv):
             continue
-        bd = business_distance(target.path, p.path, mk)
+        bd = _distance(p, target, mk, rel)
         if bd is not None:
             cands.append((p, bd))
+    if rel and len(own := [x for x in cands if x[1] < 2]) >= MIN_BAND:
+        cands = own                                     # 同业务、部分重叠够四家就不用别的凑
     if len(cands) < MIN_BAND:
         return [], [], f"{LABEL[kind]}：业务与基本面可比不足四家"
     scales: dict[str, float] = {}
@@ -190,17 +207,17 @@ def select_by_drivers(kind: str, sample: list[PeerObs], target: PeerObs, k: int 
     ranked = sorted(((p, bd, dist(p)) for p, bd in cands), key=lambda x: (x[1], x[2], x[0].code))[:k]
     far = max(bd for _, bd, _ in ranked)
     note = (f"{LABEL[kind]}：按业务距离与{'、'.join(_DRV_CN[d] for d in drv)}挑可比，"
-            f"最远用到{_BD_LABEL[mk][far]}")
+            f"最远用到{labels(mk, bool(rel))[far]}")
     return [p for p, _, _ in ranked], [(p.code, bd, ds) for p, bd, ds in ranked], note
 
 
-def near_count(kind: str, sample: list[PeerObs], target: PeerObs) -> int:
-    """业务距离 0（同申万三级 / 同四位 SIC）里该倍数适用且驱动齐全的家数 —— 不足 k 家时要用上一级补。"""
+def near_count(kind: str, sample: list[PeerObs], target: PeerObs, rel: dict | None = None) -> int:
+    """业务距离 0（同申万三级 / 同四位 SIC；归过类的是同业务与部分重叠）里该倍数适用且驱动齐全的家数 —— 不足 k 家时要用上一级补。"""
     mk = _market(target.code)
     return sum(1 for p in sample
                if p.code != target.code and multiples(p)[kind] is not None
                and all(getattr(p, d) is not None for d in DRIVERS[kind])
-               and business_distance(target.path, p.path, mk) == 0)
+               and _distance(p, target, mk, rel) in ((0, 1) if rel else (0,)))
 
 
 _DRV_CN = {"growth": "营收增速", "roe3y": "三年平均 ROE", "ebitda_margin": "EBITDA 利润率"}
@@ -501,6 +518,7 @@ class RelvalResult:
     # 各倍数实际用的可比名单，及按驱动挑选时的 [(代码, 业务距离, 基本面距离)]（退回的倍数没有）
     comps_by_kind: dict[str, list[PeerObs]] = field(default_factory=dict)
     selection: dict[str, list[tuple[str, int, float]]] = field(default_factory=dict)
+    by_business: bool = False       # 业务距离按主营业务归类（第三批第 5 项），否则按行业分类
 
     def summary(self) -> str:
         """进撰写提示词。**只用占位符**，原因文字不含数字 —— 与估值摘要同一契约。"""

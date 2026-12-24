@@ -19,7 +19,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 import requests
@@ -102,6 +102,14 @@ class Selection:
     universe: int
     dropped: list[tuple[str, str]]
     target_cap: Decimal | None = None
+    how: dict[str, str] = field(default_factory=dict)     # 代码 → 业务关系或「按市值补足」；空 = 只按市值选的
+    why: dict[str, str] = field(default_factory=dict)     # 代码 → 归类的一句依据
+    note: str = ""                                        # 补足了几家、归类没有成功
+
+    def rows(self) -> list[dict]:
+        """给网站的可比名单：业务关系、为什么选。只按市值选的没有这两项。"""
+        return [{"code": s.code, "name": s.name, "relation": self.how.get(s.code, ""),
+                 "why": self.why.get(s.code, "")} for s in self.chosen]
 
     @property
     def codes(self) -> list[str]:
@@ -109,12 +117,15 @@ class Selection:
 
     def summary(self) -> str:
         yi = lambda v: f"{v / Decimal('1e8'):,.0f} 亿"      # noqa: E731
-        lines = [f"可比公司 {len(self.chosen)} 家"
-                 f"（自 {self.universe} 家同业中按市值就近选取）"]
+        from ir_agent.peer_match import RULE_NOTE
+        rule = "先按主营业务、再按市值远近" if self.how else "按市值就近"
+        lines = ([RULE_NOTE] if self.how else []) + [
+            f"可比公司 {len(self.chosen)} 家（自 {self.universe} 家同业中{rule}选取）"] + ([self.note] if self.note else [])
         if self.target_cap is not None:
             lines.append(f"  标的市值 {yi(self.target_cap)}")
         for s in self.chosen:
-            lines.append(f"  · {s.name}（{s.code}） {yi(s.market_cap)}")
+            tail = "：".join(x for x in (self.how.get(s.code, ""), self.why.get(s.code, "")) if x)
+            lines.append(f"  · {s.name}（{s.code}） {yi(s.market_cap)}" + (f"　{tail}" if tail else ""))
         for code, why in self.dropped[:4]:
             lines.append(f"  – 未取市值 {code}: {why}")
         if len(self.dropped) > 4:
@@ -129,6 +140,10 @@ class Selection:
         一批不可引用的裸数字。模型需要知道的是「和谁比、按什么规则选的」，
         这两件事不需要数字。
         """
+        if self.how:
+            names = "、".join(f"{s.name}（{self.how[s.code]}）" for s in self.chosen)
+            return (f"可比公司先按主营业务是否相同、再按市值远近选取，依次为：{names}。\n"
+                    "  （标「按市值补足」的业务不同，只作规模参照，不能当同业务公司比较）")
         names = "、".join(s.name for s in self.chosen)
         # 同业总数也不写 —— 它同样没有对应的账本事实（industry.peer_count
         # 统计的是「有营收数据的家数」，与这里的同业总数不是一回事）
@@ -136,33 +151,51 @@ class Selection:
                 "  （按市值就近而非取最大者 —— 规模差两个数量级的 PE/PB 不可比）")
 
 
+def nearest(sized: list[Sized], target: str,
+            n: int = DEFAULT_N) -> tuple[list[Sized], Sized | None]:
+    """按市值排序后取标的的 n 家近邻（标的取不到市值时取最大的 n 家）。"""
+    ordered = sorted(sized, key=lambda s: s.market_cap, reverse=True)
+    me = next((s for s in ordered if s.code == target), None)
+    others = [s for s in ordered if s.code != target]
+    if me is None:
+        return others[:n], None
+    idx = ordered.index(me)
+    # 以标的为中心向两侧扩张，先近后远
+    chosen = sorted(others, key=lambda s: abs(ordered.index(s) - idx))[:n]
+    chosen.sort(key=lambda s: s.market_cap, reverse=True)
+    return chosen, me
+
+
 def select(peers, n: int = DEFAULT_N,
-           session: requests.Session | None = None) -> Selection:
+           session: requests.Session | None = None, match=None) -> Selection:
     """从 Peers 中挑出 n 家市值近邻。
 
     标的自身取不到市值时退化为「取市值最大的 n 家」并在摘要中说明 ——
     没有基准就没有「就近」，此时行业龙头是次优的坐标系。
+
+    `match`：有市值的同业（含标的）→ 按主营业务的归类（`peer_match.Match`）或 None；None 时只按市值。
     """
     codes = [peers.target] + peers.codes
     sized, bad = fetch_caps(codes, session=session)
     if not sized:
         raise NoComparables(f"{peers.target}: 同业市值全部取不到，无法挑选可比公司")
 
-    ordered = sorted(sized, key=lambda s: s.market_cap, reverse=True)
-    me = next((s for s in ordered if s.code == peers.target), None)
-    others = [s for s in ordered if s.code != peers.target]
-
-    if me is None:
-        chosen = others[:n]
-    else:
-        idx = ordered.index(me)
-        # 以标的为中心向两侧扩张，先近后远
-        chosen = sorted(others,
-                        key=lambda s: abs(ordered.index(s) - idx))[:n]
-        chosen.sort(key=lambda s: s.market_cap, reverse=True)
-
+    chosen, me = nearest(sized, peers.target, n)
     if not chosen:
         raise NoComparables(f"{peers.target}: 剔除后无可比公司")
-    return Selection(target=peers.target, chosen=chosen,
-                     universe=len(peers.members), dropped=bad,
-                     target_cap=me.market_cap if me else None)
+    sel = Selection(target=peers.target, chosen=chosen,
+                    universe=len(peers.members), dropped=bad,
+                    target_cap=me.market_cap if me else None)
+    return by_business(sel, sized, match(sized) if match else None, n)
+
+
+def by_business(sel: Selection, sized: list[Sized], m, n: int = DEFAULT_N, *, pool: list[Sized] | None = None) -> Selection:
+    """按主营业务归类重选；没归过类（None）时原样返回。A 股、美股共用。"""
+    if m is None:
+        return sel
+    from ir_agent import peer_match
+
+    me = Sized(sel.target, sel.target, sel.target_cap or Decimal(0))
+    sel.chosen, sel.how, sel.note = peer_match.choose(me, sized, m, n, pool=pool)
+    sel.why = {c: m.cls[c][1] for c in sel.how if c in m.cls}
+    return sel

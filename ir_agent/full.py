@@ -1318,6 +1318,32 @@ def _industry_profile(peers, agg, cache, r, as_of: date) -> tuple[str, str]:
     return human, model
 
 
+def _match_peers(code: str, r, build):
+    """可比公司的业务归类（`peer_match`）。只有第一步挂了 `r.ask_peers` 时才调模型，其余各步读回存下的；
+    没归过类（旧存档）返回 None，照旧按市值选。结果挂 `r.peer_match`，相对估值用同一份。"""
+    from ir_agent import peer_match
+
+    r.peer_match = None
+    if getattr(r, "store", None) is None:
+        return None
+    r.peer_match = peer_match.classify(
+        build, getattr(r, "ask_peers", None), Path(r.store.root) / "_cache" / f"peer_match_{code}.json",
+        report=str(getattr(r, "annual_url", "") or r.period))
+    return r.peer_match
+
+
+def _cn_candidates(peers, r, sized: list) -> tuple:
+    """A 股送去归类的公司：东财主营构成里的产品与收入占比。"""
+    from ir_agent.comparables import Sized
+    from ir_agent.peer_match import Candidate, shortlist
+    from ir_agent.sources import em_mainop
+
+    biz = em_mainop.products([peers.target, *(s.code for s in sized if s.code != peers.target)], int(str(r.period)[:4]))
+    me = next((s for s in sized if s.code == peers.target), Sized(peers.target, peers.target_name, Decimal(0)))
+    target = Candidate(me, biz.get(peers.target, ""))
+    return target, shortlist(target, [Candidate(s, biz.get(s.code, "")) for s in sized if s.code != peers.target])
+
+
 def _load_comps(code: str, r, as_of: date, snapshot_dir) -> tuple[str, str, str]:
     """可比公司分析入账本。返回 (给人看的摘要, 给模型看的口径, 失败说明)。
 
@@ -1337,11 +1363,13 @@ def _load_comps(code: str, r, as_of: date, snapshot_dir) -> tuple[str, str, str]
     from ir_agent.sources.industry import IndustryUnavailable, peer_set
 
     try:
-        sel = select(peer_set(code))
+        peers = peer_set(code)
+        sel = select(peers, match=lambda sized: _match_peers(code, r, lambda: _cn_candidates(peers, r, sized)))
     except (IndustryUnavailable, NoComparables) as e:
         return "", "", f"可比分析（{e}）"
     # 相对估值的可比法沿用这份名单（用户决定 2）。
     r.comps_codes = [p.code for p in sel.chosen]
+    r.comps_pick = sel.rows() if sel.how else []
 
     from ir_agent.sources.eastmoney import detect_company_type
     from ir_agent.sources.fetch_status import SourceError
@@ -2107,6 +2135,10 @@ def _save_state(out: Path, code: str, r, as_of: date, md: dict, pr: dict,
         # 章节页码表：后续阶段渲染 `〔年报·章节〕` 要「原文第 N 页」，又不重读年报（`_restore_section_pages`）
         from ir_agent import provenance
         old["section_pages"] = provenance.section_pages(r.sections)
+    if getattr(r, "comps_pick", None):                  # 网站可比表的「业务关系」「为什么选」；只按市值选的没有
+        old["comps_pick"] = r.comps_pick
+    elif hasattr(r, "comps_pick"):
+        old.pop("comps_pick", None)
     if upheld is not None:
         old["upheld"] = upheld
     # 子项目四：人工修改后未经审核的定性模块，第二阶段写进研报附录。
@@ -3360,6 +3392,9 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
     arts: dict[str, str] = {}
     skipped: list[str] = []
 
+    # 可比公司归类是事实层里唯一要问模型的一处：入口只在这一步挂上，后面各步重建事实时读回存下的归类
+    peer_client = _client_for(out, "peers", role="peers", model=model, retries=1)
+    r.ask_peers = peer_client
     md, pr, facts_skipped = _analyse_facts(code, r, as_of, snapshot_dir)
     skipped += facts_skipped
 
@@ -3380,7 +3415,7 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
     qual_client = _analyse_qualitative(code, r, as_of, model, md, pr, skipped,
                                        out=out, stops=stops, statuses=statuses,
                                        research_client=research_client, refill_client=refill_client)
-    cost = Decimal(str(research_client.total_cost_usd + qual_client.total_cost_usd
+    cost = Decimal(str(research_client.total_cost_usd + qual_client.total_cost_usd + getattr(peer_client, "total_cost_usd", 0)
                        + (refill_client.total_cost_usd if refill_client is not None else 0)))
     for st in statuses:
         if st["state"] == HUMAN_SIGNED:
@@ -4696,6 +4731,12 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         cost_usd=Decimal(str(cost)), route_reason=reason, phase="value")
 
 
+def _peer_relations(r) -> dict[str, str]:
+    """代码 → 业务关系；没归过类或归类没有成功时为空，相对估值照旧按行业分类挑。"""
+    m = getattr(r, "peer_match", None)
+    return {c: x[0] for c, x in m.cls.items()} if m is not None and m.ok else {}
+
+
 def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
     """相对估值（设计 2026-10-21）：6 家可比的倍数法 + 全行业横截面回归。
 
@@ -4709,7 +4750,9 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
         kinds = relval.kinds_for(tgt, False)
         # 样本不足时扩到申万二级（有界）：回归有效样本不足十五家、或某个倍数的三级同业不足 k 家
         # （用户 2026-11-21 决定二级公司可补进可比名单，业务距离记为同申万二级）
-        need_comps = any(relval.near_count(k, sample, tgt) < relval.RELVAL_K for k in kinds if k != "pe_ntm")
+        rel = _peer_relations(r)            # 第一步按主营业务归过类的，这里用同一份
+        need_comps = any(relval.near_count(k, sample, tgt, rel) < (relval.MIN_BAND if rel else relval.RELVAL_K)
+                         for k in kinds if k != "pe_ntm")
         extra, xnotes, xlabel = relval_data.expand_sample(r, as_of, snapshot_dir, tgt, sample,
                                                           force=need_comps)
         notes = list(notes) + xnotes
@@ -4742,7 +4785,7 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
                 else:
                     sel_notes.append("PE(NTM)：沿用 PE 的可比名单，只保留有一致预期的公司")
                 continue
-            picked, rows, note = relval.select_by_drivers(k, pool, tgt)
+            picked, rows, note = relval.select_by_drivers(k, pool, tgt, rel=rel)
             if picked:
                 by_kind[k], selection[k] = picked, rows
                 sel_notes.append(note)
@@ -4759,7 +4802,7 @@ def _relative_valuation(code, r, as_of: date, dcf_res, snapshot_dir):
             as_of=as_of, price=price, shares=shares, target=tgt, comps=bands,
             comps_notes=sel_notes + cnotes, regs=regs, sample_size=len(sample),
             industry=r.peer_set.classification.used_path,
-            sample_notes=notes, comps_peers=comps, comps_by_kind=by_kind, selection=selection)
+            sample_notes=notes, comps_peers=comps, comps_by_kind=by_kind, selection=selection, by_business=bool(rel))
     except relval_data.RelvalUnavailable as e:
         return None, [f"相对估值（{e}）"]
     except Exception as e:                                  # noqa: BLE001

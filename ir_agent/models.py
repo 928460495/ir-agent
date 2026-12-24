@@ -6,6 +6,7 @@
 - `judgment`：阶段③ 判断项的撰写与审核。稳态毛利率、成本涨幅这类取值直接决定每股价值，适合更强的模型。
 - `patch`：阶段④ 辩论回写时按意见改句子（终审查出致命后的那一轮不归它，由 `default` 改）。每次重读十几万 token、只写几句，且有审核者复查，适合便宜模型。
 - `disclosed`：把公司公告里已公布的事项整理成行（2026-12-24）。原文、数字、方向都由代码再核，适合便宜模型。
+- `peers`：可比公司按主营业务归类（2026-12-24）。一次短调用，每家都由代码核对，适合便宜模型。
 - `final_judgment` / `final_report`：判断项、研报的终审，各跑一次、之后只剩人看，用最强的模型。写 `none` 关闭。
 - `default`：其余（定性撰写与审核、辩论、简报、研报首稿）。审核是质量来源，不降档。
 
@@ -22,7 +23,7 @@ from dataclasses import dataclass, field
 # 材料复用缓存（`shared`，2026-12-21）默认开不开；对照试跑达标后再改成 True
 SHARE_DEFAULT = False
 
-DEFAULTS = {"collect": "sonnet", "judgment": "sonnet", "patch": "haiku", "disclosed": "haiku", "default": "sonnet",
+DEFAULTS = {"collect": "sonnet", "judgment": "sonnet", "patch": "haiku", "disclosed": "haiku", "peers": "haiku", "default": "sonnet",
             "final_judgment": "opus", "final_report": "opus"}
 FINAL_ROLES = ("final_judgment", "final_report")
 REFILLED = "Haiku 漏采，由 Sonnet 补采"    # 补采到的因子在说明里带这句（gaps.collect 写、full 计数）

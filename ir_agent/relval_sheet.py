@@ -162,9 +162,9 @@ def _comps(res: RelvalResult, w: _W) -> None:
 
 def _comp_lists(res: RelvalResult, w: _W, kinds: list[str], scale) -> None:
     """每个倍数实际用的可比名单：业务距离、各驱动取值、基本面距离、该倍数（spec 2026-11-21 §2）。"""
-    from ir_agent.relval import _BD_LABEL, DRIVERS, _market
+    from ir_agent.relval import DRIVERS, _market, labels
 
-    bd_cn = _BD_LABEL[_market(res.target.code)]
+    bd_cn = labels(_market(res.target.code), getattr(res, "by_business", False))
     for kind in kinds:
         peers = res.comps_by_kind.get(kind)
         if not peers:

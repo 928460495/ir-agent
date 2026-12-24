@@ -84,3 +84,36 @@ def parse(rows: list[dict], year: int) -> tuple[dict[str, list[SegRow]], list[st
     if unknown:
         notes.append(f"东财主营构成有未识别的分类类型 {sorted(unknown)}，未采用")
     return by_axis, notes
+
+
+_NOT_PRODUCT = re.compile(r"补充|抵[销消]|^其[他它](?:业务|收入|产品|主营)*(?:[（(].*)?$|^其中|合计")
+_CHUNK = 15                      # 一次请求的公司数：每家两种分类、十几行，单页 500 行够用
+
+
+def products(codes: list[str], year: int, get=None) -> dict[str, str]:
+    """多家公司 `{year}` 年报的主要产品与收入占比，一家一句（「覆铜板业务 66%、线路板业务 33%」）。
+
+    给可比公司归类用：一次请求取十几家。没有分产品的用分行业；`{year}` 还没有的用上一年；都没有的不在结果里。"""
+    def _get(params):
+        r = requests.get(API, params=params, headers=_HEADERS, timeout=TIMEOUT)
+        r.raise_for_status()
+        return r.json()
+
+    got: dict[tuple[str, str, str], list[tuple[Decimal, str]]] = {}
+    for i in range(0, len(codes), _CHUNK):
+        names = ",".join(f'"{_secucode(c)}"' for c in codes[i:i + _CHUNK])
+        days = ",".join(f"'{y}-12-31'" for y in (year, year - 1))
+        params = {"reportName": "RPT_F10_FN_MAINOP", "columns": "SECUCODE,REPORT_DATE,MAINOP_TYPE,ITEM_NAME,MBI_RATIO",
+                  "filter": f'(SECUCODE in ({names}))(REPORT_DATE in ({days}))(MAINOP_TYPE in ("1","2"))',
+                  "pageNumber": 1, "pageSize": 500, "sortColumns": "SECUCODE,REPORT_DATE", "sortTypes": "1,-1",
+                  "source": "HSF10", "client": "PC"}
+        for x in em_rows(guard("东财主营构成", HOST, lambda: (get or _get)(params)), "东财主营构成"):
+            name, share = str(x.get("ITEM_NAME") or "").strip(), _dec(x.get("MBI_RATIO"))
+            if name and share is not None and share >= Decimal("0.01") and not _NOT_PRODUCT.search(name):
+                got.setdefault((str(x["SECUCODE"])[:6], str(x["REPORT_DATE"])[:4], str(x["MAINOP_TYPE"])), []).append((share, name))
+    out = {}
+    for c in codes:
+        rows = next((got[k] for y in (year, year - 1) for m in ("2", "1") if (k := (c, str(y), m)) in got), None)
+        if rows:
+            out[c] = "、".join(f"{n} {v * 100:.0f}%" for v, n in sorted(rows, reverse=True)[:5])
+    return out
