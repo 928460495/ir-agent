@@ -189,7 +189,8 @@ def parse_usage(raw: str) -> dict:
 
 
 # 取数 key 不进模型子进程（审查 2026-12-14 3.14，纵深防御）。ANTHROPIC_API_KEY 保留 —— claude 自己可能要用
-_DATA_KEYS = ("FMP_API_KEY", "TIINGO_API_KEY", "FRED_API_KEY")
+_DATA_KEYS = ("FMP_API_KEY", "TIINGO_API_KEY", "FRED_API_KEY",
+              "OPENAI_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY")   # 别家模型的密钥同样不给
 
 
 # 提示词缓存（2026-12-21 NVDA-1221 用量记录）。订阅登录下 `claude -p` 默认 1 小时缓存，写入按普通输入的

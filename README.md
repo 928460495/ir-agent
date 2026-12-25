@@ -200,6 +200,24 @@ flowchart LR
 - 依赖：`pip install -r requirements.txt`（跑测试用 `requirements-dev.txt`，多一个 `pytest`）
 - 已登录的 [Claude Code](https://claude.com/claude-code) CLI —— 模型通过 `claude -p` 调用，**不需要 API key**
 
+**可选：换用 GPT、Gemini、DeepSeek**（直连各家接口，按用量付费，需要各家的 API key）
+
+| 模型名开头 | 密钥环境变量 |
+|---|---|
+| `gpt-` | `OPENAI_API_KEY` |
+| `gemini-` | `GEMINI_API_KEY` |
+| `deepseek-` | `DEEPSEEK_API_KEY` |
+
+```bash
+# 只让联网采集用 DeepSeek，其余仍用 Claude
+python -m ir_agent 002714 --year 2025 --analyse out/002714 --model-for collect=deepseek-flash
+# 整条流程换一家：终审不受 --model 影响，要单独点名
+python -m ir_agent 002714 --year 2025 --value out/002714 --approved-by <你的名字> \
+  --model gpt-6.2-sol --model-for final_report=gpt-6.3-astra
+```
+
+不指定时仍全部用 Claude。提示词和检查是按 Claude 调的，换模型后的研报质量还没有验证。
+
 **只跑确定性层**（不调用模型）：事实账本、三表勾稽、可溯源审计、看板与工作簿。
 
 ```bash

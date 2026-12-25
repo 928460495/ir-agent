@@ -16,7 +16,8 @@ from types import SimpleNamespace
 
 from ir_agent.analyst import AnalystRefused, FactCatalog, write_body
 from ir_agent.audit import audit
-from ir_agent.clients.claude_cli import ClaudeCliError, make_client
+from ir_agent.clients.claude_cli import ClaudeCliError
+from ir_agent.clients.llm import make_client
 from ir_agent import cost_log, models, run_inputs
 from ir_agent.dashboard import build_dashboard
 from ir_agent.debate import Challenge, DebateRefused, run_debate

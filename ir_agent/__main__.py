@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="用 claude -p 撰写正文（无需 API key，走现有登录）")
     p.add_argument("--debate", action="store_true",
                    help="正文写完后进行多空辩论（需配合 --write）")
-    p.add_argument("--model", default=None, help="指定模型，如 claude-opus-5")
+    p.add_argument("--model", default=None, help="指定模型，如 claude-opus-5、gpt-6.2-sol、gemini-3.8-flash、deepseek-flash")
     p.add_argument("--model-for", metavar="角色=模型", action="append", default=None,
                    help="只给某个角色换模型，可重复：collect（联网采集）、judgment（阶段③ 判断项）、patch（研报改稿）、"
                         "final_judgment（判断项终审）、final_report（研报终审）、default（其余）；优先于 --model。"
@@ -112,6 +112,11 @@ def _check_args(a) -> str:
         return "--refresh-factors 只对 --brief 有意义。"
     if a.refresh_stance and not a.brief:
         return "--refresh-stance 只对 --brief 有意义。"
+    if a.analyse or a.brief or a.assume or a.value or a.write:
+        from ir_agent import models
+        from ir_agent.clients.llm import missing_keys
+        if keys := missing_keys(models.parse(a.model, a.model_for)):
+            return f"选了别家模型，但没有设置 {'、'.join(keys)}。请在自己的电脑上设置这些环境变量后重试。"
     return ""
 
 
@@ -230,7 +235,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.write:
         from ir_agent.analyst import AnalystRefused, FactCatalog, write_body
-        from ir_agent.clients.claude_cli import ClaudeCliError, make_client
+        from ir_agent.clients.claude_cli import ClaudeCliError
+        from ir_agent.clients.llm import make_client
         from ir_agent.audit import audit
 
         spot = next((f.period for f in (r.quotes.facts if r.quotes else [])
