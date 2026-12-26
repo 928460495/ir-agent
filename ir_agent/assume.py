@@ -302,6 +302,8 @@ def to_json(a: "AssumptionSet", **extra) -> dict:
         out["market"] = a.market
         out["opex_rows"] = [OJ.row_to_dict(r) for r in a.opex_rows]
         out["steady_rows"] = [OJ.row_to_dict(r) for r in a.steady_rows]
+    if a.ideas:                                        # 只展示的未成形业务（value_checks）
+        out["ideas"] = a.ideas
     if a.base_values:
         out["base_values"] = {
             k: {"value": str(v.value), "bases": [b.to_dict() for b in v.bases],
@@ -409,6 +411,8 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
         raise AssumeFailed(f"moat 这一块读不回：{bad}")
     a.moat = {k: v for k, v in (d.get("moat") or {}).items() if k != "hints"}
     a.moat_hints = list((d.get("moat") or {}).get("hints") or [])
+    from ir_agent import value_checks as VC
+    a.ideas = VC.clean(d.get(VC.KEY))
     return a, edits
 
 
@@ -497,6 +501,7 @@ class AssumptionSet:
     # 护城河判断、多年证据与历史极值（`moat_evidence`，第三批第 6 项）、对照提示（派生量，check() 重算）
     moat: dict = field(default_factory=dict)
     moat_hints: list = field(default_factory=list)
+    ideas: list = field(default_factory=list)           # 未成形业务，只展示不进估值（`value_checks`，进 JSON）
 
     def _m(self) -> FormulaModel | None:
         if self.model is None and self.decomps:
@@ -943,6 +948,8 @@ def parse(text: str, years: int,
     text, reasons = DI.split_reasons(text)
     from ir_agent import handoff as H
     text, replies, bad_replies = H.split_replies(text)
+    from ir_agent import value_checks as VC
+    text, ideas, bad_ideas = VC.split_ideas(text, "百万美元" if us else "亿元")
     explain = anchor_explain_of(text)
     text = "\n".join(x for x in text.splitlines() if not _ANCHOR_EXPLAIN_RE.match(x))
     market = "us" if us else "cn"
@@ -951,7 +958,8 @@ def parse(text: str, years: int,
          else _parse_factors(rest, years, decomps, factor_data, as_of))
     a.market = market
     a.opex_rows, a.steady_rows, notes = OJ.parse(mine, market, min(years, OJ.JUDGED_YEARS))
-    a.read_notes += notes + bad_replies
+    a.read_notes += notes + bad_replies + bad_ideas
+    a.ideas = ideas
     a.anchor_explain, a.gap_reasons, a.handoff_replies = explain, reasons, replies
     return a
 
@@ -2648,7 +2656,8 @@ def build_prompt(judg: dict, labels: list[str], context: str,
     else:
         head = _formula_head(m, factor_data or {}, ledger_bases)
     from ir_agent import opex_judg as OJ
-    head = head + "\n\n" + OJ.prompt_section("us" if us else "cn", judg)
+    from ir_agent import value_checks as VC
+    head = head + "\n\n" + OJ.prompt_section("us" if us else "cn", judg) + "\n\n" + VC.prompt(us)
     if judg.get("disclosed"):
         from ir_agent import disclosed as DI
         head = head + "\n\n" + DI.prompt(judg["disclosed"])

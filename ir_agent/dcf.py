@@ -806,18 +806,17 @@ def _readback_check(judg: dict, inp: dict, tol: float = 1e-9, code: str = "", ru
     return problems + _readback_opex(judg, inp, tol)
 
 
-def _spread(raw_cal: dict, cal: dict, assumptions, B, V, C) -> dict:
-    """先建一份全部同向的临时工作簿取中性档输入，再逐项算影响与收窄比例（`spread.compute`）。"""
+def _base_inputs(cal: dict, B, V) -> dict:
+    """先建一份三档全部同向的临时工作簿，读出中性档输入，供收窄比例与参考项两处计算用。"""
     import copy
     import shutil
     import tempfile
 
-    from ir_agent import spread as SP
-    d = tempfile.mkdtemp(prefix="_spread_")
+    d = tempfile.mkdtemp(prefix="_base_")
     try:
         p = str(Path(d) / "w.xlsx")
         B.build(copy.deepcopy(cal), p)
-        return SP.compute(assumptions, raw_cal, V.read_inputs(p), V, C)
+        return V.read_inputs(p)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -866,22 +865,34 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
                      "三档同值 —— 此时的「情景分析」只是把同一个数抄三遍")
 
     meta = cal["meta"]
+    if approved_by and (bad := [x["name"] for x in meta.get("rate_inputs") or [] if x["status"] == "constant"]):
+        # 设计 2026-12-26 第二节：写死的备用数不能进签过字的估值。多半是一时取数失败，重跑即可
+        raise DcfUnavailable(f"折现率的{'、'.join(bad)}没有取到市场数据，只有写死的备用数，不能据此出已签核的估值；"
+                             "请稍后重跑这一步")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     # 文件名不能含 % —— ashare_verify 会因此拒绝验算。
     name = str(meta.get("name") or code).replace("%", "")
     wb = out / f"{code}_{name}_DCF_{date.today():%Y%m%d}.xlsx"
+    base_inp = None
     if assumptions is not None:
+        from ir_agent import spread
         try:
-            sp_block = {**_spread(raw_cal, cal, assumptions, B, V, C), "borrowed": False}
+            base_inp = _base_inputs(cal, B, V)
+            sp_block = {**spread.compute(assumptions, raw_cal, base_inp, V, C), "borrowed": False}
         except Exception as e:                              # noqa: BLE001 —— 附加层，失败不拖垮点估值，但要写明
             sp_error = (f"悲观、乐观没有算出（{e.__class__.__name__}: {str(e)[:120]}）—— 只有中性值与压力情形"
                         "（所有判断项同时最差或最好），不要把压力情形当成悲观、乐观")
         else:
             cal["judg"]["spread"] = sp_block
+    if base_inp is not None:
+        from ir_agent import value_checks
+        try:
+            cal["judg"]["checks"] = value_checks.compute(assumptions, cal, base_inp, V, False)
+        except Exception as e:                              # noqa: BLE001 —— 只展示的附加项
+            notes.append(f"「现价要求什么」等参考项没有算出（{e.__class__.__name__}: {str(e)[:80]}），不影响估值")
     B.build(cal, str(wb))
     if sp_error:
-        from ir_agent import spread
         spread.relabel(wb)
 
     fails, dv = V.verify(str(wb))
@@ -909,6 +920,11 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         warns = _readback_check(cal["judg"], inp, rule=a_rule) + list(warns)
     if a_doubt:
         warns = [a_doubt] + list(warns)
+    if dv.get("checks"):
+        import checks_sheet
+
+        from ir_agent import value_checks
+        warns = list(warns) + value_checks.messages(dv["checks"], checks_sheet.show)
     if sp_error:
         warns = list(warns) + [sp_error]
     if sp_block.get("reversed"):

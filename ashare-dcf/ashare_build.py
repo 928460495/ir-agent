@@ -117,6 +117,8 @@ def build(cal: dict, path: str) -> dict:
     cc=ws.cell(r,2,VERSION); cc.font=F_FX; cc.number_format="0"
     ws.cell(r,6,"请勿修改：验算按它选择复算规则").font=Font(size=9,color="808080")
     r+=2
+    import checks_sheet
+    CHK=r; r+=checks_sheet.height(cal)              # 结果与检查区：先留行，5_DCF 建好后填（_dcf_sheet 末尾）
     # ---------- 稳态与终值 ----------
     # 过渡期公式与终值引用这一区。来源：ir-agent 第③步判断项；没有时用校准值（毛利率近 3 年均值、
     # 费用率近 3 年均值、ROIC 溢价 3%）。
@@ -634,7 +636,7 @@ def build(cal: dict, path: str) -> dict:
     ws.freeze_panes="A5"
     cal["_rows"]=dict(SCEN=SCEN,G_ROW=G_ROW,M_ROW=M_ROW,CX_ROW=CX_ROW,GR=GR,OR_=OR_,DR=DR,FN=FN,DG=DG_ROW,DM=DM_ROW,IT=IT_ROWS,
                       OPEX_ROW=OPEX_ROW,STR=STR,NJ=NJ,TX_ROW=TX_ROW,
-                      HC=HC,CC=CC,BASE=BASE,NH=NH,NY=NY)
+                      HC=HC,CC=CC,BASE=BASE,NH=NH,NY=NY,CHK=CHK)
 
     # 驱动因子分解：只有当上游（ir-agent 的方法论预研）给出 drivers 时才建表。
     # 没有分解式是降级路径（预研失败），此时 1_假设 保持原样，工作簿形状
@@ -1273,6 +1275,20 @@ def _dcf_sheet(wb, cal, path):
     _engine(wb, cal, dict(WC=WCr,WT=WTr,GT=GTr,MY=MYr,TT=TTr,RL=RLr,RQ=RQr,ND=NDr,NO=NOr,MM=MMr,MS=MSr,SH=SHr,DFO=DFO,
                           FN=FNr,PS=PSr,PR=PRr,EV0=EV0,SHROW=SHROW,GSTART=r))
     _ratios(wb, cal, dict(WC=WCr,TX=TXr))      # 比率页各年用公司实际税率，终值税率只管永续期
+    d,z,z3="'5_DCF'!",CL(1+NY),CC[-1]
+    IT=R["IT"]
+    import checks_sheet
+    span=lambda q: f"SUM({d}B{q}:{z}{q})"
+    checks_sheet.fill(wb["1_假设"],R["CHK"],cal,dict(
+        ps=f"{d}B{PSr}",price=f"{d}B{PRr}",up=f"{d}B{UPr}",
+        lo=f"{d}D{SHROW+1+WACC_OFFS.index(0.01)}",hi=f"{d}D{SHROW+1+WACC_OFFS.index(-0.01)}",
+        g=f"{d}B{GTr}",rf=f"{d}B{RFr}",rr=f"{d}B{RRr}",tv=f"{d}B{TVr}",tw=f"{d}B{TWr}",
+        nopat_t=f"({d}B{TEr}*(1-{d}B{TTr}))",nopat_n=f"{d}{z}{EAr}",netinv_n=f"(-{d}{z}{CXr}-{d}{z}{DPr}-{d}{z}{WKr})",
+        cx_sum=f"(-{span(CXr)})",da_sum=span(DPr),
+        rev0=f"{P}!{R['BASE']}{RF['RV']}",rev5=f"{P}!{CC[4]}{RF['RV']}",rev_n=f"{P}!{z3}{RF['RV']}",
+        cap0=f"({B_}!{R['BASE']}31+{B_}!{R['BASE']}12)",cap_n=f"({B_}!{z3}31+{B_}!{z3}12)",
+        pub=(f'IF({A}!B{IT["锚定开关（1=锚定 0=按增速外推）"]}=1,{A}!B{IT["rev"]}/{A}!B{IT["fy_rev"]},"{checks_sheet.NA}")'
+             if IT.get("fy_rev") and "rev" in IT else None)),False,CNY)
     wb.save(path)
     return dict(path=path, dcf_rows=dict(FF=FFr,PS=PSr,UP=UPr,TF=TFr,RO=ROr,RR=RRr,IC=ICr,
                 TE=TEr,TN=TNr,S1=S1,S2=S2,EV0=EV0,EV=EVr,ND=NDr,NO=NOr,GX=GXr,MI=MIr,EQ=EQr,

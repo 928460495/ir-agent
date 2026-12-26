@@ -651,6 +651,13 @@ def verify(path, quiet=False, like=None, over=None):
     fails += spread_sheet.check(path, load_workbook, read_inputs, recompute, lambda c: G(spread_sheet.SHEET.upper(), c),
                                 ("1_假设", _find(_rowmap(wb["1_假设"]), "选择情景")),
                                 deep=int(wb["1_假设"].cell(_find(_rowmap(wb["1_假设"]), "选择情景"), 2).value or 2) == 2)
+    # 假设页最上面的结果与检查区：每一项按独立复算另算一遍
+    import checks_sheet
+    def raw(cell):
+        v=sol.get(f"'[{_fn}]1_假设'!{cell}")
+        return None if v is None else checks_sheet.plain(v.value[0,0])
+    f_,dv["checks"]=checks_sheet.verify(wb["1_假设"],raw,rows,dv,inp,False)
+    fails+=f_
     # 敏感性中心格自检：Δ=0 / 生效WACC / 生效g 必须复现基准每股价值
     base_ps=G("5_DCF",f"B{_find(dm,'每股内在价值')}")
     _ws5=wb["5_DCF"]
