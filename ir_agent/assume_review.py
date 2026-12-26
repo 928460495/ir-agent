@@ -692,6 +692,7 @@ def fill_and_review(filler, judge, *, judg: dict, labels: list[str], context: st
         a.disclosed = judg.get("disclosed") or {}
         a.handoff = judg.get("handoff") or {}
         a.moat = judg.get("moat") or {}
+        a.rates = judg.get("rates") or {}
         a.normal_tax = (judg or {}).get("tax")
         facts = assume.check(a, len(labels), ledger=ledger, body=body, as_of=as_of,
                              decomps=decomps, base_margin=base_margin, anchor=anchor,

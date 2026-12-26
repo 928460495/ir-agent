@@ -874,8 +874,14 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     # 文件名不能含 % —— ashare_verify 会因此拒绝验算。
     name = str(meta.get("name") or code).replace("%", "")
     wb = out / f"{code}_{name}_DCF_{date.today():%Y%m%d}.xlsx"
-    base_inp = None
+    base_inp, rate_moved = None, ""
     if assumptions is not None:
+        from ir_agent import rate_card, row_notes
+        rate_moved = rate_card.drift(assumptions.rates, cal, assumptions.ke_adj)
+        try:
+            cal["judg"]["notes"] = row_notes.build(assumptions, cal, as_of, False)
+        except Exception as e:                              # noqa: BLE001 —— 只是说明文字
+            notes.append(f"假设页右侧的理由与对照没有写上（{e.__class__.__name__}: {str(e)[:80]}），不影响估值")
         from ir_agent import spread
         try:
             base_inp = _base_inputs(cal, B, V)
@@ -918,6 +924,8 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
         # 健全性告警前面** —— 数要是根本没进去，后面那些告警都是在给一个
         # 错的模型体检。
         warns = _readback_check(cal["judg"], inp, rule=a_rule) + list(warns)
+    if rate_moved:
+        warns = [rate_moved] + list(warns)
     if a_doubt:
         warns = [a_doubt] + list(warns)
     if dv.get("checks"):

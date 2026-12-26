@@ -4152,6 +4152,8 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     from ir_agent import handoff
     cal["judg"]["handoff"] = handoff.block(handoff.load(out))
     from ir_agent import moat_evidence as ME
+    from ir_agent import rate_card
+    cal["judg"]["rates"] = rate_card.block(cal)
     cal["judg"]["moat"] = ME.block(out, ME.build(r.ledger, as_of, wacc=ME.wacc_of(cal)), cal["judg"], market="cn",
                                    industry_growth=float(ig) if (ig := assume._latest(r.ledger, "industry.revenue_cagr", as_of)) is not None else None)
     if notes is not None and (line := _disclosed_note(cal["judg"]["disclosed"])):

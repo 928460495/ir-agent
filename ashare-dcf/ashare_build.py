@@ -658,6 +658,14 @@ def build(cal: dict, path: str) -> dict:
         spread_sheet.attach(wb, SP, {x["key"]: cells[x["key"]] for x in SP["items"]}, ws.title,
                             capex=[(CX_ROW+i, G_ROW+i) for i in range(1 if _it_fy else 0, NY)])
 
+    import layout_sheet
+    where={"营收增速":[G_ROW+i for i in range(NJ)],"毛利率":[M_ROW+i for i in range(NJ)],
+           **{lbl:[OPEX_ROW[lbl]+i for i in range(NJ)] for lbl,_k in OPEX_ITEMS},
+           **{f"稳态{lbl}":[STR[f"稳态 {lbl}"]] for lbl,_k in OPEX_ITEMS},
+           "稳态毛利率":[STR["稳态毛利率"]],"终值ROIC溢价":[STR["终值 ROIC 收敛溢价（三档）"]]}
+    layout_sheet.annotate(ws,[q for q in range(1,ws.max_row+1) if ws.cell(q,1).value in ("稳态项","假设项")],where,JU.get("notes"))
+    layout_sheet.same_tiers(ws,[(q[0],q[-1]) for q in where.values()])
+    layout_sheet.fold_default(ws)
     return _sheets(wb, cal, path)
 
 

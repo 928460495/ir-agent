@@ -304,6 +304,10 @@ def to_json(a: "AssumptionSet", **extra) -> dict:
         out["steady_rows"] = [OJ.row_to_dict(r) for r in a.steady_rows]
     if a.ideas:                                        # 只展示的未成形业务（value_checks）
         out["ideas"] = a.ideas
+    if a.rates:                                        # 折现率各数（只读）与人给股权成本的加减（rate_card）
+        from ir_agent import rate_card as RC
+        out[RC.KEY] = a.rates
+        out[RC.ADJ] = RC.dump(a.ke_adj, a.ke_why)
     if a.base_values:
         out["base_values"] = {
             k: {"value": str(v.value), "bases": [b.to_dict() for b in v.bases],
@@ -413,6 +417,13 @@ def from_json(d: dict, code: str = "") -> tuple["AssumptionSet", list[str]]:
     a.moat_hints = list((d.get("moat") or {}).get("hints") or [])
     from ir_agent import value_checks as VC
     a.ideas = VC.clean(d.get(VC.KEY))
+    from ir_agent import rate_card as RC
+    a.rates = d.get(RC.KEY) if isinstance(d.get(RC.KEY), dict) else {}
+    a.ke_adj, a.ke_why, bad = RC.clean(d.get(RC.ADJ))
+    if bad:
+        raise AssumeFailed(bad)
+    if a.ke_adj:
+        edits.append(f"股权成本加减 {a.ke_adj:+.2%}：{a.ke_why}")
     return a, edits
 
 
@@ -502,6 +513,9 @@ class AssumptionSet:
     moat: dict = field(default_factory=dict)
     moat_hints: list = field(default_factory=list)
     ideas: list = field(default_factory=list)           # 未成形业务，只展示不进估值（`value_checks`，进 JSON）
+    rates: dict = field(default_factory=dict)           # 折现率各数，签字时要确认（`rate_card`，进 JSON，只读）
+    ke_adj: float = 0.0                                 # 人给股权成本的加减与理由（进 JSON，可改）
+    ke_why: str = ""
 
     def _m(self) -> FormulaModel | None:
         if self.model is None and self.decomps:
@@ -605,6 +619,9 @@ class AssumptionSet:
         if self.moat:
             from ir_agent import moat_evidence as ME
             lines += ME.lines(self.moat, self.moat_hints) + [""]
+        if self.rates:
+            from ir_agent import rate_card as RC
+            lines += RC.lines(self.rates, self.ke_adj, self.ke_why) + [""]
         m = self._m()
         if m is not None and not m.legacy:
             lines += self._describe_formula()
@@ -2934,6 +2951,8 @@ def apply_to(cal: dict, a: AssumptionSet, case: Case = Case.BASE) -> dict:
         if why:
             raise AssumeFailed(why)
         out["dcf"] = dict(cal["dcf"], t_term=t)
+    if a.ke_adj:
+        out["dcf"] = {**(out.get("dcf") or {}), "ke_adj": a.ke_adj, "ke_adj_note": f"签字时人工调整：{a.ke_why}"}
     return out
 
 
