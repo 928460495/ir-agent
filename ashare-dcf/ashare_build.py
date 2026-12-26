@@ -1294,7 +1294,7 @@ def _dcf_sheet(wb, cal, path):
         nopat_t=f"({d}B{TEr}*(1-{d}B{TTr}))",nopat_n=f"{d}{z}{EAr}",netinv_n=f"(-{d}{z}{CXr}-{d}{z}{DPr}-{d}{z}{WKr})",
         cx_sum=f"(-{span(CXr)})",da_sum=span(DPr),
         rev0=f"{P}!{R['BASE']}{RF['RV']}",rev5=f"{P}!{CC[4]}{RF['RV']}",rev_n=f"{P}!{z3}{RF['RV']}",
-        cap0=f"({B_}!{R['BASE']}31+{B_}!{R['BASE']}12)",cap_n=f"({B_}!{z3}31+{B_}!{z3}12)",
+        cap0=f"{B_}!{R['BASE']}12", cap_n=f"{B_}!{z3}12",
         pub=(f'IF({A}!B{IT["锚定开关（1=锚定 0=按增速外推）"]}=1,{A}!B{IT["rev"]}/{A}!B{IT["fy_rev"]},"{checks_sheet.NA}")'
              if IT.get("fy_rev") and "rev" in IT else None)),False,CNY)
     wb.save(path)

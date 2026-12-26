@@ -27,14 +27,14 @@ GROWTH = {
     "us": ((0, .234, .310), (1e3, .165, .222), (5e3, .135, .190), (2e4, .115, .154), (5e4, .127, .155)),
     "cn": ((0, .299, .395), (20, .252, .323), (100, .223, .272), (500, .187, .228)),
 }
-LIMIT = {"tv_mult": 25.0, "rr_gap": 0.20, "tw": 0.75, "turn": 2.0}
+LIMIT = {"tv_mult": 25.0, "rr_gap": 0.20, "rr_low": -0.35, "tw": 0.75, "turn": 2.0}
 
 _CHECKS = (
     ("cagr", "前五年营收年复合增速", "0.0%", "上限 = 历史上同规模公司的 95% 分位（基期营收越大越低）。超过它的公司二十家里不到一家"),
     ("turn", "新增 1 元投入带来的营收 ÷ 公司现在的水平", "0.00",
-     "投入 = 营运资本 + 固定资产。远高于 1，说明增长几乎不用花钱，资本开支可能填低了"),
+     "投入 = 固定资产。远高于 1，说明增长几乎不用花钱，资本开支可能填低了"),
     ("invest", "预测期资本开支 ÷ 折旧摊销", "0.00", "营收在增长时应大于 1，否则固定资产越用越少"),
-    ("rr_gap", "末年净投入占利润的比例 − 终值的再投资率", "0.0%", "差得太多，说明进入永续期那一年现金流会突然跳一下"),
+    ("rr_gap", "末年净投入占利润的比例 − 终值的再投资率", "0.0%", "正得多：永续期突然少投入，价值可能偏高；负得多：预测期投入太少，或永续期算得太保守"),
     ("g_rf", "永续增长率 − 无风险利率", "0.00%", "长期增长不应快于无风险利率"),
     ("tv_mult", "终值 ÷ 下一年税后经营利润", "0.0", "相当于十几年后把公司按多少倍利润卖掉"),
     ("tw", "终值占企业价值的比重", "0.0%", "越高，估值越依赖最远期的假设"),
@@ -140,16 +140,16 @@ def fill(ws, r: int, cal: dict, x: dict, us: bool, money: str):
         "clamp": len(cal.get("clamps") or []),
         "const": sum(1 for i in (cal.get("meta") or {}).get("rate_inputs") or [] if i.get("status") == "constant"),
     }
-    lim = {"cagr": "=" + _growth_limit(rev0, us, 2), "turn": LIMIT["turn"], "invest": 1, "rr_gap": LIMIT["rr_gap"], "g_rf": 0,
+    lim = {"cagr": "=" + _growth_limit(rev0, us, 2), "turn": LIMIT["turn"], "invest": 1, "rr_gap": f"=IF(N({{b}})<0,{LIMIT['rr_low']},{LIMIT['rr_gap']})", "g_rf": 0,
            "tv_mult": LIMIT["tv_mult"], "tw": LIMIT["tw"], "pub": 1, "clamp": 0, "const": 0}
     # 状态公式：{b} 数值格、{d} 界线格。金额相除会留下 1e-17 量级的尾差，界线处留一点余量
-    bad = {"invest": "{b}<{d}-0.000001", "rr_gap": "ABS({b})>{d}+0.000001", "pub": "{b}>={d}-0.000001"}
+    bad = {"invest": "{b}<{d}-0.000001", "rr_gap": "IF({b}<0,{b}<{d}-0.000001,{b}>{d}+0.000001)", "pub": "{b}>={d}-0.000001"}
     for key, lbl, fmt, note in _CHECKS:
         b, d = f"B{r}", f"D{r}"
         cond = bad.get(key, "{b}>{d}+0.000001").format(b=b, d=d)
         if key == "cagr":
             note += f"；90% 分位是 {_pct_text(cal, us)}"
-        line(f"检查：{lbl}", [val[key], f'=IF(ISNUMBER({b}),IF({cond},"{BAD}","{OK}"),"{NA}")', lim[key]], (fmt, "@", fmt), note)
+        line(f"检查：{lbl}", [val[key], f'=IF(ISNUMBER({b}),IF({cond},"{BAD}","{OK}"),"{NA}")', lim[key].replace("{b}", b) if isinstance(lim[key], str) else lim[key]], (fmt, "@", fmt), note)
         ws.cell(r - 1, 3).alignment = ws.cell(r - 1, 2).alignment = Alignment(horizontal="right")
     line(TOTAL, [f'=COUNTIF(C{first}:C{r - 1},"{BAD}")'], "0", "提醒不改变估值数字", True)
     _paint(ws, first, r - 2)
@@ -195,8 +195,8 @@ def expected(rows: list, dv: dict, inp: dict, us: bool) -> dict:
     else:
         rev0 = o["基期营业总收入"]
         nwc0 = o["应收票据及应收账款"] + o["存货"] + o["其他流动资产"] - o["应付票据及应付账款"] - o["其他流动负债"]
-    cap0, z = nwc0 + o["固定资产净额"], rows[-1]
-    cap_n, g, tt = z["nwc"] + z["ppe"], D["永续增长率 g"], D["终值所得税率 t_term"]
+    cap0, z = o["固定资产净额"], rows[-1]
+    cap_n, g, tt = z["ppe"], D["永续增长率 g"], D["终值所得税率 t_term"]
     capex, da = [abs(q["capex"]) for q in rows], [q["dep"] + q["amt"] for q in rows]
     ebit_t = z["ebit"] + (0.0 if us else z["ncx"])
     prev = rows[-2]["nwc"] if len(rows) > 1 else nwc0
@@ -221,8 +221,10 @@ def expected(rows: list, dv: dict, inp: dict, us: bool) -> dict:
     lim = {**LIMIT, "cagr": _limit(rev0, us, 2)}
     tol = 1e-6
     bad = {"cagr": lambda v: v > lim["cagr"] + tol, "turn": lambda v: v > lim["turn"] + tol, "invest": lambda v: v < 1 - tol,
-           "rr_gap": lambda v: abs(v) > lim["rr_gap"] + tol, "g_rf": lambda v: v > tol, "tv_mult": lambda v: v > lim["tv_mult"] + tol,
+           "rr_gap": lambda v: not LIMIT["rr_low"] - tol <= v <= LIMIT["rr_gap"] + tol, "g_rf": lambda v: v > tol, "tv_mult": lambda v: v > lim["tv_mult"] + tol,
            "tw": lambda v: v > lim["tw"] + tol, "pub": lambda v: v >= 1 - tol}
+    if (out["rr_gap"] or 0) < 0:
+        lim["rr_gap"] = LIMIT["rr_low"]
     lim.update(invest=1.0, g_rf=0.0, pub=1.0)
     return {k: dict(value=v, limit=lim[k], bad=v is not None and bad[k](v)) for k, v in out.items()}
 
