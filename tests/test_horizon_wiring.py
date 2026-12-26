@@ -15,8 +15,8 @@ AS_OF = date(2026, 11, 15)
 
 def test_第四步默认十年():
     assert dcf.HORIZON == 10 and OJ.JUDGED_YEARS == 5
-    for fn in (dcf.run, dcf.calibrate_only):
-        assert inspect.signature(fn).parameters["years"].default == dcf.HORIZON
+    assert inspect.signature(dcf.calibrate_only).parameters["years"].default == dcf.HORIZON
+    assert inspect.signature(dcf.run).parameters["years"].default is None and dcf.horizon(None) == dcf.HORIZON
 
 
 def test_第三步只判断前五年():

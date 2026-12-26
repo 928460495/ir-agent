@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
 """A股 DCF 模板 — 验证层。从工作簿读假设、用 Python 独立重算，再与公式引擎实跑结果比对。"""
 from __future__ import annotations
-import warnings, logging, math, os, re
+import hashlib, warnings, logging, math, os, re
 warnings.filterwarnings("ignore"); logging.disable(logging.WARNING)
 from decimal import Decimal
 import numpy as np
 from openpyxl import load_workbook
 
 TOL = 1e-6
+# 首年费用率与资本开支率用的已公布实际数：路径键 → 「1_假设」行名
+from ashare_build import FIRST_YEAR as _FY
+FIRST_YEAR = dict(_FY.values())
 
 def _rowmap(ws):
     m = {}
@@ -189,6 +192,11 @@ def read_inputs(path, wb=None, k=None):
             return float(g(lbl))
         except (KeyError, TypeError, ValueError):
             return dflt
+    ver=int(_opt("算法版本", 1))
+    if ver>=2:                    # 第二版（2026-12-26）：取不到就报错，不悄悄用默认值
+        o.update({k: float(g(k)) for k in ("基期营业成本","可摊销资产","年末到季报日（年）","桥：现金与金融资产",
+                                           "桥：有息负债","桥：少数股东权益")})
+        dcf["股权成本人工调整"]=float(g("股权成本人工调整"))
     dcf["终值 ROIC 处理"] = _opt("终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）", 1.0)
     dcf["终值 Beta（向 1 收敛）"] = _opt("终值 Beta（向 1 收敛）", dcf["Beta（5年"])
     # 研发资本化（spec 2026-11-24）。旧工作簿没有这几行：开关 0、无形部分恒 0 —— IC 退回旧口径
@@ -240,6 +248,7 @@ def read_inputs(path, wb=None, k=None):
             fy_cogs=sum(cc)+sum(pc[k:])*(1+q["g_cogs"]); calc=0
         it=dict(sw=float(g("锚定开关")), k=k, rev=sum(cr), cogs=sum(cc),
                 fy_rev=q["fy_rev"], fy_cogs=fy_cogs,
+                act={key: v for key,name in FIRST_YEAR.items() if (v:=_opt(name, None)) is not None},
                 cogs_mode=calc if mode is None else mode, cogs_mode_calc=calc)
     except KeyError:
         # 2026-10-18 之前生成的工作簿：第三小节是「占比 + 剩余期毛利率」两格，按当时的
@@ -282,7 +291,7 @@ def read_inputs(path, wb=None, k=None):
             _sp,_g,[a.cell(_find(am,f"{h} 资本开支 / 营收"),1+scen).value for h in hdr[nh:]])
     st=(dict(gm=steady("稳态毛利率"), sell=steady("稳态 销售费用率"), admin=steady("稳态 管理费用率"),
              rd=steady("稳态 研发费用率")) if nj<ny else {})
-    inp=dict(hdr=hdr, nh=nh, ny=ny, nj=nj, o=o, gen=gen, dcf=dcf, it=it, dg=dg, dm=dm_, fin=fin,
+    inp=dict(ver=ver, hdr=hdr, nh=nh, ny=ny, nj=nj, o=o, gen=gen, dcf=dcf, it=it, dg=dg, dm=dm_, fin=fin,
              judged=judged, steady=st)
     inp.update(expand_paths(inp))      # 生效路径（展示与兼容旧调用方用）；重算一律经 expand_paths
     return inp
@@ -309,6 +318,81 @@ def expand_paths(inp):
     cx=list(src["capex"]); out["capex"]=[float(x) for x in cx[:ny]] if len(cx)>=ny else fade(cx, None)
     return out
 
+def live_paths(inp):
+    """逐年真正生效的路径：`expand_paths` 加上首年锚定（与「1_假设」生效值列一致）。
+
+    首年费用率与资本开支率 =（已公布季度实际 + 判断的全年比率 × 其余季度营收）÷ 全年营收；旧工作簿没有实际数，用判断值。"""
+    full=expand_paths(inp); it=inp.get("it")
+    if it and it["sw"]==1:
+        full["growth"][0]=it["fy_rev"]/inp["o"]["基期营业总收入"]-1
+        full["gm"][0]=1-it["fy_cogs"]/it["fy_rev"]
+        for key,x in (it.get("act") or {}).items():
+            full[key][0]=(x+full[key][0]*(it["fy_rev"]-it["rev"]))/it["fy_rev"]
+    return full
+
+
+def weights(inp):
+    """过渡权重：判断期为 0，之后线性升到末年的 1。旧工作簿没有税率与折现率的过渡，恒为 0。"""
+    ny=int(inp["ny"]); nj=int(inp.get("nj") or ny)
+    if inp.get("ver",1)<2: return [0.0]*ny
+    return [max(0,t-nj)/(ny-nj) if ny>nj else 0.0 for t in range(1,ny+1)]
+
+
+def wc_ratio(inp, key, year):
+    """第 `year` 年的周转天数或占比：从基期实际值起，五年线性走到目标值（旧工作簿直接用目标值）。"""
+    goal=inp["gen"][key]
+    if inp.get("ver",1)<2 or year>=5: return goal
+    o=inp["o"]
+    num,den,k={"应收周转天数 DSO":("应收票据及应收账款","基期营业总收入",365),"存货周转天数 DIO":("存货","基期营业成本",365),
+               "应付周转天数 DPO":("应付票据及应付账款","基期营业成本",365),
+               "其他流动资产 / 营收":("其他流动资产","基期营业总收入",1),
+               "其他流动负债 / 营收":("其他流动负债","基期营业总收入",1)}[key]
+    now=o[num]/o[den]*k if o[den] else 0.0
+    return now+(goal-now)*year/5
+
+
+def nwc_parts(inp, rev, cogs, year):
+    """(应收, 存货, 其他流动资产, 应付, 其他流动负债)。`rev`、`cogs` 可以是数组（蒙特卡洛）。"""
+    r=lambda k: wc_ratio(inp,k,year)
+    return (rev*r("应收周转天数 DSO")/365, cogs*r("存货周转天数 DIO")/365, rev*r("其他流动资产 / 营收"),
+            cogs*r("应付周转天数 DPO")/365, rev*r("其他流动负债 / 营收"))
+
+
+def amort(inp, rev, onca):
+    """当年摊销：营收 × 摊销率，最多摊到可摊销资产摊完为止（旧工作簿不设上限）。"""
+    a=rev*inp["gen"]["无形摊销 / 营收"]
+    if inp.get("ver",1)<2: return a
+    left=np.maximum(0.0, onca-(inp["o"]["其他非流动资产"]-inp["o"]["可摊销资产"]))
+    return np.minimum(a, left)
+
+
+def rates(inp, beta=None, tax=None):
+    """(Ke, 明确期 WACC, 终值 WACC)。`beta`、`tax`：蒙特卡洛逐路径的取值，可以是数组。"""
+    D=inp["dcf"]; t=inp["gen"]["实际所得税率"] if tax is None else tax
+    rf,erp,wd,kd=D["无风险利率 Rf"],D["股权风险溢价 ERP"],D["债务权重 D/(D+E)"],D["债务成本 Kd"]
+    adj=D.get("股权成本人工调整",0.0)
+    ke=rf+(D["Beta（5年"] if beta is None else beta)*erp+adj
+    # 终值 WACC：终值 Beta；债务税盾用终值税率（旧工作簿用明确期税率）
+    tt=D["终值所得税率 t_term"] if inp.get("ver",1)>=2 else t
+    return ke,(1-wd)*ke+wd*kd*(1-t),(1-wd)*(rf+D["终值 Beta（向 1 收敛）"]*erp+adj)+wd*kd*(1-tt)
+
+
+def net_debt(inp, w, tax, fcff1, rl):
+    """(期间已实现现金流, 净负债, 账面少数股东权益)。
+
+    第二版：净负债直接取最近一期季报，EV 只扣到季报日为止的现金流。旧工作簿：年末净负债推算到评估日。"""
+    o,G,D=inp["o"],inp["gen"],inp["dcf"]
+    if inp.get("ver",1)>=2:
+        q=o["年末到季报日（年）"]
+        return fcff1*q*(1+w)**(rl-q/2), o["桥：有息负债"]-o["桥：现金与金融资产"], o["桥：少数股东权益"]
+    real=fcff1*rl*(1+w)**(rl/2)
+    debt=o["短期借款"]+o["一年内到期非流动负债"]+o["长期借款"]
+    nd=debt-o["货币资金"]-o["交易性金融资产"]; paid=D["期间已付分红与回购"]
+    if paid is not None:          # 只有付出去的钱才离开公司
+        nd=nd-real+(debt*G["有息负债利率"]-o["货币资金"]*G["现金收益率"])*(1-tax)*rl+paid
+    return real, nd, o["少数股东权益"]
+
+
 def recompute(inp):
     o=dict(); src=inp["o"]; G=inp["gen"]; ny=inp["ny"]; F=inp["fin"]
     for a,b in [("cash","货币资金"),("tfa","交易性金融资产"),("ar","应收票据及应收账款"),("inv","存货"),
@@ -318,23 +402,18 @@ def recompute(inp):
                 ("mi","少数股东权益"),("eq","归母权益")]:
         o[a]=src[b]
     rev=src["基期营业总收入"]; t=G["实际所得税率"]; rows=[]
-    IT=inp.get("it")
-    full=expand_paths(inp)
-    growth=list(full["growth"]); gmp=list(full["gm"])
-    if IT and IT["sw"]==1:
-        # 锚定：首年生效增速/毛利率取季度估算（与「1_假设」生效值列一致）
-        growth[0]=IT["fy_rev"]/src["基期营业总收入"]-1
-        gmp[0]=1-IT["fy_cogs"]/IT["fy_rev"]
+    full=live_paths(inp); growth,gmp=full["growth"],full["gm"]
+    X=weights(inp); t1=t; tt=inp["dcf"]["终值所得税率 t_term"]
     for i in range(ny):
+        t=t1+(tt-t1)*X[i]
         rev=rev*(1+growth[i]); cogs=rev*(1-gmp[i])
         fin=(o["st"]+o["cur"]+o["lt"])*G["有息负债利率"]-o["cash"]*G["现金收益率"]
         op=(rev-cogs)-rev*(G["税金及附加率"]+full["sell"][i]+full["admin"][i]+full["rd"][i]) \
            +rev*G["其他收益 / 营收"]+rev*G["其他经营损益 / 营收"]-fin
         ni=op*(1-t); mi=ni*G["少数股东损益占比"]; nip=ni-mi
-        ar=rev*G["应收周转天数 DSO"]/365; iv=cogs*G["存货周转天数 DIO"]/365; oca=rev*G["其他流动资产 / 营收"]
-        ap=cogs*G["应付周转天数 DPO"]/365; ocl=rev*G["其他流动负债 / 营收"]
+        ar,iv,oca,ap,ocl=nwc_parts(inp,rev,cogs,i+1)
         dep=o["ppe"]*G["折旧率（占期初固定资产净额）"]
-        amt=rev*G["无形摊销 / 营收"]    # 折旧减记固定资产，摊销减记其他非流动资产 —— 分子分母口径这才对得上
+        amt=float(amort(inp,rev,o["onca"]))    # 折旧减记固定资产，摊销减记其他非流动资产 —— 分子分母口径这才对得上
         fcx=(F["ucx"]/F["by"]) if (F["by"]>0 and F["yr"]<=i+1<=F["yr"]+F["by"]-1) else 0.0
         capex=rev*full["capex"][i]+fcx
         _cxi=G["资本开支投向无形/长期待摊的比重"]        # 资本开支按去向拆分：非无形部分进固定资产，无形部分进其他非流动资产
@@ -379,12 +458,8 @@ def recompute(inp):
         o.update(cash=cash,ar=ar,inv=iv,oca=oca,ppe=ppe,onca=onca,st=st,lt=lt,ap=ap,ocl=ocl,eq=eq,mi=mie,
                  cum_bb=cum_bb,rda=rda)
     D=inp["dcf"]
-    ke=D["无风险利率 Rf"]+D["Beta（5年"]*D["股权风险溢价 ERP"]
-    w=(1-D["债务权重 D/(D+E)"])*ke+D["债务权重 D/(D+E)"]*D["债务成本 Kd"]*(1-t)
-    # 终值 WACC：终值 Beta 向 1（只用于终值分母与 ROIC 收敛基准；折现到今天仍用 w）
-    w_t=((1-D["债务权重 D/(D+E)"])*(D["无风险利率 Rf"]+D["终值 Beta（向 1 收敛）"]*D["股权风险溢价 ERP"])
-         +D["债务权重 D/(D+E)"]*D["债务成本 Kd"]*(1-t))
-    gt=D["永续增长率 g"]; tt=D["终值所得税率 t_term"]; my=D["期中折现开关"]
+    ke,w,w_t=rates(inp)
+    gt=D["永续增长率 g"]; my=D["期中折现开关"]
     sw=D.get("研发资本化开关",0.0)==1
     ic_rep=rows[-1]["ic_rep"]
     ic=ic_rep+(rows[-1]["rda"] if sw else 0.0)
@@ -395,20 +470,18 @@ def recompute(inp):
     roic=(w_t+D["终值 ROIC 收敛溢价"]) if D["终值 ROIC 处理"]==2 else roic_calc
     rr=gt/roic
     tf=tebit*(1+gt)*(1-tt)*(1-rr); tv=tf/(w_t-gt)
-    pv=sum(rows[i]["fcff"]/(1+w)**(i+1-0.5*my) for i in range(ny))
-    pvtv=tv/(1+w)**(ny-0.5*my); ev0=pv+pvtv
+    pv,cum=0.0,1.0                              # 折现率第 1–5 年为 WACC，过渡期线性走到终值 WACC
+    for i in range(ny):
+        wy=w+(w_t-w)*X[i]; cum*=1+wy; df=(1+wy)**(0.5*my)/cum
+        pv+=rows[i]["fcff"]*df
+    pvtv=tv*df; ev0=pv+pvtv
     rl=D["估值基准日滚动年数"]
-    real=rows[0]["fcff"]*rl*(1+w)**(rl/2)       # 期间已实现 FCFF：从 EV 里出去，留在公司的现金里
+    real,nd,mi_book=net_debt(inp,w,t1,rows[0]["fcff"],rl)
     ev=ev0*(1+w)**rl - real
     nd0=src["短期借款"]+src["一年内到期非流动负债"]+src["长期借款"]-src["货币资金"]-src["交易性金融资产"]
-    # 评估日净负债 = 年末净负债 − 期间 FCFF + 期间税后利息 + 实际付出的分红（只有付出去的钱才离开公司）
-    carry=((src["短期借款"]+src["一年内到期非流动负债"]+src["长期借款"])*G["有息负债利率"]
-           -src["货币资金"]*G["现金收益率"])*(1-t)*rl
-    paid=D["期间已付分红与回购"]
-    nd=nd0 if paid is None else nd0-real+carry+paid
     fin_pv=F["net"]/(1+w)**F["disc"]      # 净负债不含未来募资 → 募资现金对 EV 不可见，必须单列
     gx=ev-nd+D["非经营资产（加回）"]+fin_pv
-    mi_ded=src["少数股东权益"] if D["少数股东扣除方式"]==1 else gx*D["少数股东利润占比"]
+    mi_ded=mi_book if D["少数股东扣除方式"]==1 else gx*D["少数股东利润占比"]
     eqv=gx-mi_ded; ps=eqv/(src["总股本（亿股）"]+F["ns"])
     return rows, dict(wacc=w,wacc_term=w_t,roic_calc=roic_calc,ke=ke,ic=ic,ic_rep=ic_rep,nopat_adj=nopat_adj,roic=roic,rr=rr,tf=tf,tv=tv,pv=pv,pvtv=pvtv,
                       ev0=ev0,ev=ev,nd=nd,nd0=nd0,gx=gx,mi=mi_ded,eq=eqv,ps=ps,fin_pv=fin_pv)
@@ -428,6 +501,10 @@ def verify_all_scenarios(path, quiet=False, values=None):
     # 有「1c_悲观乐观合成」时再验压力情形（口径开关 = 0：全部同时最差或最好）
     todo=[(1,"Bull",1),(2,"Base",1),(3,"Bear",1)]+([(1,"StressBull",0),(3,"StressBear",0)] if sp else [])
     for sc,nm,sw in todo:
+        over={("1_假设",f"B{sr}"):sc}
+        if sp:
+            from openpyxl.utils import get_column_letter as _CL
+            _r,_c=sp["sw_cell"]; over[(spread_sheet.SHEET,f"{_CL(_c)}{_r}")]=sw
         same=sc==cur and sw==1
         if same:
             f=path
@@ -439,7 +516,7 @@ def verify_all_scenarios(path, quiet=False, values=None):
                 shutil.copy(path,f); w=_lw(f); w["1_假设"].cell(sr,2,sc)
                 if sp: w[spread_sheet.SHEET].cell(*sp["sw_cell"]).value=sw
                 w.save(f)
-            fails,dv=verify(f, quiet=True)
+            fails,dv=verify(f, quiet=True, **({} if same else dict(like=path, over=over)))
         finally:                                  # 出错也清理临时目录（推迟次要 #14）
             if not same:
                 shutil.rmtree(os.path.dirname(f), ignore_errors=True)
@@ -452,13 +529,35 @@ def verify_all_scenarios(path, quiet=False, values=None):
     return allf
 
 
-def verify(path, quiet=False):
+_ENGINE: dict = {}                         # 最近一本工作簿的公式引擎：{key, model, base}
+
+
+def _solve(path, like=None, over=None):
+    """公式引擎算出的整本工作簿（与 us_verify._solve 同一做法）。
+
+    编译公式占一半以上的时间，而切换情景只改一两个输入格：`like` 给出原工作簿时用它编译好的引擎，只把 `over`
+    （{(表名, 单元格): 值}）换掉再算。按文件内容认，工作簿改过一个字就重新编译。"""
+    src=like or path
+    with open(src,"rb") as f:
+        key=(os.path.basename(src), hashlib.sha256(f.read()).hexdigest())
+    if _ENGINE.get("key")!=key:
+        import formulas
+        _ENGINE.clear()
+        _ENGINE.update(key=key, model=formulas.ExcelModel().loads(src).finish(), base=None)
+    if over:
+        return _ENGINE["model"].calculate(inputs={f"'[{key[0]}]{sh.upper()}'!{cell}":v for (sh,cell),v in over.items()})
+    if _ENGINE["base"] is None:
+        _ENGINE["base"]=_ENGINE["model"].calculate()
+    return _ENGINE["base"]
+
+
+def verify(path, quiet=False, like=None, over=None):
+    """`like`、`over`：`path` 只比 `like` 多改了这几格时传入，省去重新编译（见 `_solve`）。"""
     if "%" in os.path.basename(path):
         raise ValueError(
             f"文件名含 % 字符：{os.path.basename(path)}\n"
             "formulas 引擎会把文件名塞进 %-格式模板，% 后面跟中文会抛出\n"
             "「unsupported format character」这种毫无线索的错误。请改名后重试。")
-    import formulas
     inp=read_inputs(path); rows,dv=recompute(inp)
     nh,ny=inp["nh"],inp["ny"]
     from openpyxl.utils import get_column_letter as CL
@@ -474,8 +573,8 @@ def verify(path, quiet=False):
         fails.append(("营业成本外推方式",
                       f"「营业成本外推方式」格为 {_it['cogs_mode']}，按季度数据重算应为 {_it['cogs_mode_calc']}",
                       _it["cogs_mode"], _it["cogs_mode_calc"]))
-    sol=formulas.ExcelModel().loads(path).finish().calculate()
-    _fn=os.path.basename(path)
+    sol=_solve(path,like,over)
+    _fn=os.path.basename(like or path)
     def G(sh,cell):
         v=sol.get(f"'[{_fn}]{sh}'!{cell}")
         if v is None: return None

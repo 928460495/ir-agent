@@ -2,7 +2,7 @@
 
 PLTR 2026-11-16：费用率取近 3 年均值、不经判断 —— 销售及管理费用率五年间 79.5% → 38.3%，模型却按 49.0%
 固定五年，FY2025 实际营业利润率 31.6%，模型 2026 年退回 19%。对处在经营杠杆释放期的公司，费用率恰是最要紧
-的判断项。这里把它与稳态值（第 6–10 年过渡期收敛的目标、终值 ROIC 溢价）交给第③步：AI 填、审核者审、人签。
+的判断项。这里把它与稳态值（过渡期收敛的目标、终值 ROIC 溢价）交给第③步：AI 填、审核者审、人签。
 
 写法（与营收增速、毛利率同一行格式，解析器复用 `assume` 的读数件）：
     假设: 研发费用率 | 第N年 | 悲观 | 中性 | 乐观 | 理由与依据      （第 1–5 年）
@@ -19,6 +19,7 @@ OPEX_ITEMS: dict[str, tuple[str, ...]] = {
 }
 JUDGED_YEARS = 5
 ROIC_PREMIUM = "终值ROIC溢价"
+PREMIUM_NORMAL, PREMIUM_MAX = 0.03, 0.06        # 长期超额回报：中性值的常规上限；宽护城河写明理由后的上限
 STEADY_GM = "稳态毛利率"
 # 给人看的名字：它说的是第 10 年以后**新增投资**的回报比资本成本高多少。内部名不变，旧文件照读
 SHOWN = {ROIC_PREMIUM: "长期新增投资的超额回报"}
@@ -163,9 +164,18 @@ def check(a) -> tuple[list[str], list[str]]:
     got = {r.driver.split(":", 1)[1] for r in a.steady_rows}
     for item in steady_items(market):
         if item not in got:
-            blocking.append(f"缺 {item}（稳态值，第 6–10 年过渡期收敛的目标）")
+            blocking.append(f"缺 {item}（稳态值，过渡期收敛的目标）")
     if market == "cn" and (why := terminal_tax(a, getattr(a, "normal_tax", None))[1]):
         blocking.append(why)
+    prem = next((r for r in a.steady_rows if row_label(r) == ROIC_PREMIUM), None)
+    if prem is not None:
+        from ir_agent import moat_evidence as ME
+        wide = ME.width((getattr(a, "moat", None) or {}).get("moats") or []) == "宽"
+        top, mid = max(float(prem.bear), float(prem.base), float(prem.bull)), float(prem.base)
+        if top > PREMIUM_MAX + 1e-9:
+            problems.append(f"{show(ROIC_PREMIUM)}最高 {top:.1%}，超过 6 个百分点：很少有公司能永远保持，请下调")
+        elif mid > PREMIUM_NORMAL + 1e-9 and not (wide and (prem.note or "").strip()):
+            problems.append(f"{show(ROIC_PREMIUM)}中性 {mid:.1%}，超过 3 个百分点：只有护城河判为宽、并写明多年证据时才可以")
     for r in list(a.opex_rows) + list(a.steady_rows):
         item = r.driver.split(":", 1)[1]
         where = item if r.year == 0 else f"{item} 第 {r.year} 年"
@@ -263,11 +273,11 @@ def prompt_section(market: str, judg: dict) -> str:
         "（或掩盖费用率回升）。",
         *history_lines(market, judg),
         "",
-        f"稳态值（各一行，年份写「稳态」）：{'、'.join(steady)}。第 6–10 年是过渡期，代码按规则把"
-        "增速线性回落到永续增长率、把毛利率与各费用率线性收敛到你给的稳态值 —— **你不用填第 6–10 年**。"
-        "稳态值是公司成熟后的长期水平，参照同业成熟公司；终值ROIC溢价就是长期新增投资的超额回报：第 10 年以后"
+        f"稳态值（各一行，年份写「稳态」）：{'、'.join(steady)}。第 5 年之后是过渡期（宽护城河十年，其余五年），代码按规则把"
+        "增速线性回落到永续增长率、把毛利率与各费用率线性收敛到你给的稳态值 —— **过渡期你不用填**。"
+        "稳态值是公司成熟后的长期水平，参照同业成熟公司；终值ROIC溢价就是长期新增投资的超额回报：过渡期结束以后"
         "每一笔新投资的回报率比 WACC 高多少。按护城河能维持的年数和多年证据给，理由里写清楚：没有护城河接近 0；"
-        "窄护城河只对应约十年，十年后还给正数要说明原因；宽护城河才支持长期为正。给得越高，等于让超额回报永远保持下去。",
+        "窄护城河只对应约十年，十年后还给正数要说明原因；宽护城河才支持长期为正。中性值一般不超过 3 个百分点，宽护城河写明多年证据后最高 6 个百分点。给得越高，等于让超额回报永远保持下去。",
         "",
         "**三档方向**：费用率是成本项，**悲观 ≥ 中性 ≥ 乐观**（悲观费用率更高）；稳态毛利率与终值ROIC溢价"
         "是收益项，悲观 ≤ 中性 ≤ 乐观。单位一律带 %（如 38.3%）。",
@@ -360,7 +370,7 @@ def describe_lines(a) -> list[str]:
             lines.append(f"| {lab} | {r.bear:.2%} | {r.base:.2%} | {r.bull:.2%} | {r.note or '—'} | {ref(r)} |")
         lines.append("")
     if a.steady_rows:
-        lines += ["## 稳态值（第 6–10 年过渡期线性收敛的目标；长期新增投资的回报率 = 长期 WACC + 超额回报，"
+        lines += ["## 稳态值（过渡期线性收敛的目标；长期新增投资的回报率 = 长期 WACC + 超额回报，"
                       f"超额回报在 assumptions.json 里叫「{ROIC_PREMIUM}」）", "",
                   "| 稳态项 | 悲观 | 中性 | 乐观 | 理由 | 依据 |", "| --- | --- | --- | --- | --- | --- |"]
         for r in (x for x in a.steady_rows if row_label(x) != TERM_TAX):

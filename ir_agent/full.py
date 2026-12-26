@@ -2922,7 +2922,7 @@ def _review_stage(arts: dict):
 
 
 def _judged_labels(cal: dict) -> list[str]:
-    """第③步只判断前五年（opex_judg.JUDGED_YEARS）；第 6–10 年是过渡期，由工作簿公式按规则收敛。"""
+    """第③步只判断前五年（opex_judg.JUDGED_YEARS）；其后是过渡期，由工作簿公式按规则收敛。"""
     from ir_agent.opex_judg import JUDGED_YEARS
 
     return list((cal.get("periods") or {}).get("proj") or [])[:JUDGED_YEARS]

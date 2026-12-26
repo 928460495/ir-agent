@@ -107,6 +107,7 @@ _COMMON_INCOME = {
     "DEDUCT_PARENT_NETPROFIT": "net_profit_deducted",
     "BASIC_EPS": "basic_eps",
     "INVEST_INCOME": "investment_income",
+    "INVEST_JOINT_INCOME": "investment_income_joint",      # 对联营、合营企业的投资收益：已是税后，算税率时从分母剔除
 }
 
 _COMMON_CASHFLOW = {
@@ -143,6 +144,8 @@ _GENERAL_BALANCE = {
     # TRADE_FINASSET 恒为 None，真正有值的是 TRADE_FINASSET_NOTFVTPL。
     "TRADE_FINASSET_NOTFVTPL": "trading_finasset",
     "LONG_EQUITY_INVEST": "long_equity_invest",
+    "OTHER_EQUITY_INVEST": "other_equity_invest",          # 其他权益工具投资：按公允价值记，建模时算非经营资产
+    "LONG_PREPAID_EXPENSE": "long_prepaid_expense",        # 长期待摊费用：可摊销资产的一部分
     "OTHER_NONCURRENT_FINASSET": "other_noncurrent_finasset",
     "OTHER_NONCURRENT_ASSET": "other_noncurrent_asset",
     "MONETARYFUNDS": "cash_and_equivalents",

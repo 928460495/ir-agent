@@ -49,12 +49,12 @@ TABLE = (
          (0.51, 0.60, 0.57)),
     Corr("same_factor", "同一组因子之间（如销量 × 价格）", 0.30, "假设：公开数据拆不出单个因子"),
 )
-TERM_TAX = "终值所得税率"                 # 选填，三档必须同值：没有好坏之分，不进合成
+SAME = ("终值所得税率", "永续增长率")          # 选填，三档必须同值：没有好坏之分，不进合成
 ALT_SAME = (0.0, 0.6)                    # 同组相关系数是假设，另列改成这两个值时的悲观、乐观
 _ID = {c.id: c for c in TABLE}
 _OPEX = ("sell", "admin", "sga", "rd")
 _ITEM_GROUP = {"研发费用率": "rd", "销售及管理费用率": "sga", "销售费用率": "sell", "管理费用率": "admin",
-               "其他经营费用率": "oth", "毛利率": "gm"}
+               "其他经营费用率": "oth", "毛利率": "gm", "资本开支率": "capex", "有效税率": "tax"}
 
 
 def by_id() -> dict[str, Corr]:
@@ -95,12 +95,12 @@ def relabel(path) -> None:
 class Item:
     key: str
     label: str
-    group: str          # rev | gm | sell | admin | sga | rd | oth | roic
+    group: str          # rev | gm | sell | admin | sga | rd | oth | capex | tax | roic
     kind: str           # factor | opex | steady
 
 
 def pair_ids(a: Item, b: Item) -> tuple[str, ...]:
-    """两项的相关系数由表里哪几个数相乘；空 = 按不相关处理（其他经营费用率、终值 ROIC 溢价没有数据）。"""
+    """两项的相关系数由表里哪几个数相乘；空 = 按不相关处理（其他经营费用率、资本开支率、有效税率、终值 ROIC 溢价没有数据）。"""
     if a.group == b.group:
         return ("same_factor",) if a.kind == b.kind else ("early_steady",)
     g = {a.group, b.group}
@@ -154,7 +154,7 @@ def items_of(a) -> list[Item]:
             out.append(Item(f"o:{n}", n, _ITEM_GROUP[n], "opex"))
     for r in a.steady_rows:
         n = r.driver.split(":", 1)[1]
-        if n == TERM_TAX:
+        if n in SAME:
             continue
         out.append(Item(f"s:{n}", n, "roic" if n == "终值ROIC溢价" else _ITEM_GROUP[n.replace("稳态", "", 1)], "steady"))
     return out
@@ -193,7 +193,7 @@ def _priced(a, cal, inp, V, C, moved: bool) -> float:
     for n, sc in (ju.get("opex_scen") or {}).items():
         J[_ITEM_GROUP[n]] = [float(x) for x in sc["base"]][:nj]
     for n, sc in (ju.get("steady") or {}).items():
-        if n == TERM_TAX:
+        if n in SAME:
             continue
         if n == "终值ROIC溢价":
             i["dcf"][next(k for k in i["dcf"] if k.startswith("终值 ROIC 收敛溢价"))] = float(sc["base"])

@@ -189,12 +189,12 @@ def test_比较出错时不留下过期的比较(tmp_path, cal, monkeypatch):
 
 
 @pytest.mark.parametrize("path,want", [
-    (("o", "其他流动负债"), 5), (("o", "其他非流动负债"), 5), (("o", "应付票据及应付账款"), 5),
-    (("o", "长期债务"), 4), (("o", "短期借款"), 4), (("o", "货币资金"), 4), (("o", "一年内到期非流动负债"), 4), (("o", "少数股东权益"), 4),
-    (("dcf", "无风险利率 Rf"), 4), (("dcf", "债务权重 D/(D+E)"), 4), (("dcf", "非经营资产（加回）"), 4),
-    (("dcf", "终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）"), 3), (("dcf", "终值 ROIC 收敛溢价（模式2 用）"), 3), (("dcf", "永续增长率 g"), 3),
-    (("dcf", "终值所得税率 t_term"), 3), (("dcf", "研发资本化开关"), 5), (("dcf", "研发摊销年限（年）"), 5), (("dcf", "期初研发资本"), 5),
-    (("judged", "rd"), 2), (("steady", "gm"), 3), (("judged", "gm"), 1), (("judged", "growth"), 0)])
+    (("o", "其他流动负债"), 6), (("o", "其他非流动负债"), 6), (("o", "应付票据及应付账款"), 6),
+    (("o", "长期债务"), 5), (("o", "短期借款"), 5), (("o", "货币资金"), 5), (("o", "一年内到期非流动负债"), 5), (("o", "少数股东权益"), 5),
+    (("dcf", "无风险利率 Rf"), 5), (("dcf", "债务权重 D/(D+E)"), 5), (("dcf", "非经营资产（加回）"), 5),
+    (("dcf", "终值 ROIC 处理（1=沿用末年 2=收敛至 WACC+溢价）"), 4), (("dcf", "终值 ROIC 收敛溢价（模式2 用）"), 4), (("dcf", "永续增长率 g"), 4),
+    (("dcf", "终值所得税率 t_term"), 4), (("dcf", "研发资本化开关"), 6), (("dcf", "研发摊销年限（年）"), 6), (("dcf", "期初研发资本"), 6),
+    (("judged", "rd"), 2), (("judged", "capex"), 3), (("judged", "tax"), 3), (("steady", "gm"), 4), (("judged", "gm"), 1), (("judged", "growth"), 0)])
 def test_每股差额的归组(path, want):
     assert CP._group(path, False) == CP.GROUPS[want]
 
@@ -398,4 +398,4 @@ def test_两版因子不同_不逐个列取值_改列合成后的增速(tmp_path
     for r in x.opex_rows:
         r.base *= D("1.01")
     c = CP.compare(a, _dir(tmp_path, "c", cal, a=x))["conclusions"]
-    assert len(c) == len(TS.OPEX) and "；" in c[0]["b"]         # 一个科目一行，五年写在一格
+    assert len(c) == len(TS.OPEX | TS.CASH) and "；" in c[0]["b"]         # 一个科目一行，五年写在一格

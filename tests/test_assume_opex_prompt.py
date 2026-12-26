@@ -21,7 +21,7 @@ def test_美股提示词要费用率分项与稳态值_并给逐年历史():
     p = _prompt()
     for k in ("研发费用率", "销售及管理费用率", "稳态毛利率", "稳态研发费用率", "稳态销售及管理费用率", "终值ROIC溢价"):
         assert k in p
-    assert "悲观 ≥ 中性 ≥ 乐观" in p and "第 6–10 年" in p
+    assert "悲观 ≥ 中性 ≥ 乐观" in p and "第 5 年之后是过渡期" in p
     assert "79.5%" in p and "38.3%" in p and "12.5%" in p           # 逐年历史，看得出单向下降
     assert "近3年均值" in p and "49.0%" in p                          # 旧口径作为对照，不再是默认
     assert "费用率、周转天数" not in p                                  # 不再说费用率由代码校准
@@ -46,7 +46,7 @@ def test_填了费用率才扩充审核清单():
                ("取值", "稳态毛利率"), ("取值", "终值ROIC溢价"), ("依据", "稳态毛利率"), ("依据", "终值ROIC溢价"),
                ("合成", "营业利润率"), ("后果", "稳态营业利润率")):
         assert it in items, it
-    bare = "\n".join(l for l in US_TEXT.splitlines() if "费用率" not in l and "稳态" not in l and "ROIC" not in l)
+    bare = "\n".join(l for l in US_TEXT.splitlines() if not any(k in l for k in ("费用率", "稳态", "ROIC", "资本开支率", "有效税率")))
     assert not any(s in ("研发费用率", "营业利润率") for _, s in AR.checklist(assume.parse(bare, 5, us=True)))
 
 

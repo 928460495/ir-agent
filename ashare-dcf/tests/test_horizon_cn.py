@@ -86,10 +86,10 @@ def test_过渡期展开与美股同一规则(built):
 def test_终值ROIC收敛与终值Beta(built):
     inp = V.read_inputs(built)
     D = inp["dcf"]
-    assert D["终值 Beta（向 1 收敛）"] == 1.0 and D["终值 ROIC 处理"] == 2
+    assert 0.8 <= D["终值 Beta（向 1 收敛）"] <= 1.2 and D["终值 ROIC 处理"] == 2
     _r, dv = V.recompute(inp)
-    t = inp["gen"]["实际所得税率"]
-    wt = ((1 - D["债务权重 D/(D+E)"]) * (D["无风险利率 Rf"] + 1.0 * D["股权风险溢价 ERP"])
+    t = D["终值所得税率 t_term"]
+    wt = ((1 - D["债务权重 D/(D+E)"]) * (D["无风险利率 Rf"] + D["终值 Beta（向 1 收敛）"] * D["股权风险溢价 ERP"])
           + D["债务权重 D/(D+E)"] * D["债务成本 Kd"] * (1 - t))
     assert abs(dv["wacc_term"] - wt) < 1e-12 and abs(dv["roic"] - (wt + 0.03)) < 1e-12
 

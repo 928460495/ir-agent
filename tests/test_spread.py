@@ -52,6 +52,7 @@ OPEX = {"us": {"研发费用率": ("9%", "8%", "7.5%"), "销售及管理费用�
                "研发费用率": ("5.5%", "5%", "4.6%")}}[MARKET]
 STEADY = {"稳态毛利率": ("38%", "44%", "47%") if US else ("22%", "25%", "28%"), "终值ROIC溢价": ("1%", "3%", "5%"),
           **{f"稳态{k}": v for k, v in OPEX.items()}}
+CASH = {"资本开支率": ("4%", "3%", "2.5%"), "有效税率": ("20%", "18%", "17%")} if US else {}
 
 
 def _assumptions(cal, model=True):
@@ -67,7 +68,7 @@ def _assumptions(cal, model=True):
         return D(x.rstrip("%")) / 100
     a.market = MARKET
     a.opex_rows = [Row(driver=f"opex:{k}", year=y, bear=pct(v[0]), base=pct(v[1]), bull=pct(v[2]))
-                   for k, v in OPEX.items() for y in range(1, n + 1)]
+                   for k, v in (OPEX | CASH).items() for y in range(1, n + 1)]
     a.steady_rows = [Row(driver=f"steady:{k}", year=0, bear=pct(v[0]), base=pct(v[1]), bull=pct(v[2]))
                      for k, v in STEADY.items()]
     a.labels = list(cal["periods"]["proj"])

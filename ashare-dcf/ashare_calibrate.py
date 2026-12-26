@@ -5,6 +5,7 @@ import warnings, datetime as dt
 warnings.filterwarnings("ignore")
 import numpy as np, pandas as pd
 import ashare_data as D
+import opening as OP
 
 def _v(df, item, p): return D.val(df, item, p)
 def _v0(df, item, p):
@@ -268,35 +269,6 @@ def opening_balances(bal, p, fin_notes: dict | None = None) -> dict:
     o["_check"] = (o["cash"]+o["tfa"]+o["ar"]+o["inv"]+o["oca"]+o["ppe"]+o["cip"]+o["onca"]) - \
                   (o["st"]+o["ap"]+o["ocl"]+o["cur"]+o["lt"]+o["oncl"]+o["mi"]+o["eq"])
     return o
-
-DIV_INT = "分配股利、利润或偿付利息所支付的现金"
-_DIV_INT_NAMES = (DIV_INT, "分配股利、利润或偿付利息支付的现金")
-
-
-INVEST_IN, INVEST_IN_MI = "吸收投资收到的现金", "子公司吸收少数股东投资收到的现金"
-
-
-def paid_since(cf, inc, interim: str | None) -> tuple[float, str]:
-    """年末到最近一期季报实际付出的分红，减上市公司增发收款（亿元，正数 = 流出）与说明。净负债从年末推算到评估日用。
-
-    股数取最新、已含新股，所以增发收到的钱也要算进来；少数股东投给子公司的钱不属于本公司股东，不算。
-
-    现金流量表把分红和利息列在同一行，减去同期利息费用。回购没有单列科目，季报之后的分红也还看不到，都不计。"""
-    if not interim:
-        return 0.0, "没有年报之后的季报，期间分红按 0"
-    both = next((v for n in _DIV_INT_NAMES if (v := _v(cf, n, interim)) is not None), None)
-    if both is None:
-        return 0.0, "季报现金流量表没有取到「分配股利…偿付利息」一行，期间分红按 0（每股价值可能偏高）"
-    day = f"{interim[:4]}-{interim[4:6]}-{interim[6:]}"
-    ie = _v(inc, "利息费用", interim)
-    note = f"截至 {day} 现金流量表「分配股利、利润或偿付利息」{abs(both):.2f} 亿"
-    note += f"，减同期利息费用 {ie:.2f} 亿" if ie is not None else "；利息费用没有取到，未扣（分红可能偏高）"
-    out = max(abs(both) - max(ie or 0.0, 0.0), 0.0)
-    raised = max((_v(cf, INVEST_IN, interim) or 0.0) - (_v(cf, INVEST_IN_MI, interim) or 0.0), 0.0)
-    if raised > 0:
-        note += f"；另减增发收款 {raised:.2f} 亿（吸收投资，已扣少数股东投入子公司的部分）"
-    return round(out - raised, 4), note + "。回购没有单列科目，未计；季报之后的分红未计"
-
 
 def implied_da(inc, bal, cf, periods) -> list[float]:
     """OCF 倒推 D&A：OCF − 净利润 + Δ经营性营运资本。累计折旧增量会被处置冲减，不用。"""
@@ -703,10 +675,10 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
                      if _n_bad else "实测不可用：样本期有息负债过小") + "）")
     # 25% 是法定税率，超过它一定有原因（境外业务、以前年度亏损、递延所得税）。
     # 那是【使用者该判断的事】，模型不该替他抹平 —— 改为按实际值采用并显式提示。
-    # hi=.45 只防脏数据（单年亏损会让有效税率发散）。
-    taxr = _mean([(_v0(inc,"所得税费用",p))/(_v(inc,"利润总额",p) or np.nan) for p in a3], lo=.05, hi=.45, default=.15,
-                  what="实际所得税率")
-    if taxr is not None and taxr > .25:
+    # 今年累计税率只在已公布两季及以上时参考：一季报波动大。
+    taxr, tax_note = OP.tax_rate([OP.tax_at(inc, p) for p in ann],
+                                 OP.tax_at(inc, interim) if interim and interim[4:] in ("0630", "0930") else None)
+    if taxr > .25:
         _CLAMPS.append(f"实际所得税率 {taxr*100:.2f}% 高于 25% 法定税率：常见于境外业务占比高、"
                        f"以前年度亏损或递延所得税。已按实际值采用（未截断），请复核是否可持续")
     # 少数股东占比是结构性比率（哪些子公司并表），不是周期项。
@@ -744,13 +716,15 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
     _rd = _rd_block(inc, last, o, rd_life, rd_disclosure, bal)
     # 营运资本天数：优先用最近中期年化（最新信息），否则用最近年报
     def _wc(p, ann_factor):
-        b = opening_balances(bal, p, fin_notes if p == last else None)
+        b = opening_balances(bal, p, OP.notes_at(bal, p, last, fin_notes))
         rv = rev[p]*ann_factor; cg = cogs[p]*ann_factor
         return dict(dso=round(b["ar"]/rv*365,1), dio=round(b["inv"]/cg*365,1),
                     dpo=round(b["ap"]/cg*365,1), ocap=b["oca"]/rv, oclp=b["ocl"]/rv)
     # 用年报口径：年末余额 ÷ 全年流量，季节性干净。
     # 中期"×2 年化"会因收入非均匀分布而系统性抬高天数（生益 DPO 126→164），不可用。
-    wc = _wc(last, 1.0); wc["fy"] = dict(wc)
+    # 第 5 年要到的水平；基期实际值由工作簿从期初余额算，预测期从实际值走过来。
+    _wcs = [_wc(p, 1.0) for p in ann if rev.get(p) and cogs.get(p)]
+    wc = {k: OP.wc_target([x[k] for x in _wcs]) for k in ("dso", "dio", "dpo", "ocap", "oclp")}
     wc["interim_note"] = None
     if interim and itm_block:
         try:
@@ -829,7 +803,8 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
             f"中期口径为{_label}（非半年报）——季节性对冲的回测闸门（tests/backtest_hedge.py）"
             "只验证过半年报口径，一季报/三季报噪声更大，未对冲，费用率仍取近3年年报均值")
 
-    _paid, _paid_note = paid_since(cf, inc, interim)
+    _amz, _amz_note = OP.amortizable(bal, last, o["onca"])
+    _br = OP.bridge(bal, last, interim, opening_balances, fin_notes)
     _tsur = _mean(ratio("营业税金及附加"), default=.005, what="税金及附加率")   # gen 与 judg 共用，只记一次截断
     return dict(
         meta=dict(code=code, name=q.get("name") or code, price=q["price"],
@@ -844,14 +819,15 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
                      proj=[f"{int(last[:4])+i+1}E" for i in range(nyears)]),
         stmts=st,
         _rho=round(_rho,3), _rho_n=_rho_n,
-        interim=itm_block,
+        interim=dict(itm_block, act=OP.first_year(inc, cf, interim)) if itm_block else None,
         interim_skip=(itm_skip or None) if interim else None,
         open=o,
         gen=dict(sell=_gen["sell"], admin=_gen["admin"], rd=_gen["rd"],
                  _hedge_note=_hedge_note,
                  tsur=_tsur,
                  other_inc=_mean(ratio("其他收益"), default=.005, what="其他收益 / 营收"), inv_inc=_mean(ratio("投资收益"), default=.003, what="投资收益 / 营收"),
-                 irate=irate, cash_yield=.015, tax=taxr, mi_share=mish,
+                 irate=irate, cash_yield=.015, tax=taxr, tax_note=tax_note,
+                 amortizable=round(_amz, 4), amortizable_note=_amz_note, mi_share=mish,
                  ocap=wc["ocap"], oclp=wc["oclp"],
                  dso=wc["dso"], dio=wc["dio"], dpo=wc["dpo"], deprate=round(deprate, 4),
                  amortrate=round(amortrate, 5), cx_intan=cx_intan, imp_ppe=imp_ppe,
@@ -881,12 +857,11 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
                  disc_years=0.0, buyback_rate=0.0, buyback_price=round(float(q["price"]),2)),
         dcf=dict(rf=rf, erp=erp_in["value"], beta=round(beta,4), kd=kd,
                  wd=_wd, g=g_term, t_term=.25, midyear=1, roll=roll,
-                 # 净负债从年末推算到评估日：减期间自由现金流、加税后利息与实际分红（2026-12-24）
-                 paid=_paid, paid_note=_paid_note,
-                 nonop=round(_v0(bal,"长期股权投资",last)+_v0(bal,"投资性房地产",last)+_v0(bal,"其他非流动金融资产",last), 4),
+                 # 现金、债务、少数股东权益、非经营资产取最近一期季报（2026-12-26；此前从年末推算到评估日）
+                 bridge=_br, nonop=_br["nonop"],
                  mi_mode=2,
-                 # 终值 ROIC 默认收敛至 WACC + 溢价、终值 Beta 向 1（spec 2026-11-16）
-                 roic_mode=2, beta_term=1.0,
+                 # 终值 ROIC 默认收敛至 WACC + 溢价；终值 Beta 限在 0.8～1.2（稳定增长期，Damodaran）
+                 roic_mode=2, beta_term=round(min(1.2, max(0.8, beta)), 4),
                  # 研发资本化（spec 2026-11-24）：默认开；年限由上游按申万行业给，缺省 5 年
                  rd_cap=1, rd_life=_rd["life"]),
         rdcap=_rd,

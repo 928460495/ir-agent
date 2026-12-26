@@ -24,8 +24,7 @@ MODULES = {"macro_view.md": ("宏观", "M"), "strategy.md": ("战略", "S"), "va
 _LETTER = {name: letter for name, letter in MODULES.values()}
 OUT, SENS = "不进模型", "敏感性表"
 TARGETS = ("销量", "价格", "份额", "产品结构", "毛利率", "费用率", "营运资本", "资本开支", "稳态利润率", SENS, OUT)
-NO_ROW = ("营运资本", "资本开支")                    # 判断项里没有对应的行
-FIXED = ("折现率", "WACC", "永续增长", "资本开支", "营运资本")    # 三档取同一个值，写进去也没有出口
+FIXED = ("折现率", "WACC", "永续增长", "资本开支", "营运资本")    # 判断项里没有这一行时（营运资本；A 股的资本开支）写进去也没有出口
 WAYS = ("提高", "降低", "不定")
 ADOPT, PART, REJECT = "采用", "部分采用", "不采用"
 DECISIONS = (PART, REJECT, ADOPT)
@@ -116,7 +115,7 @@ WRITER = f"""**交接给估值**（一到 {MAX} 条，必填）
 - 影响哪一类：只能照抄上面列的词，一行只写一类；影响两类就写两行。
 - 幅度：写区间和算法，算式的写法同下面的数字规则；资料撑不起就写「无法量化：原因」，**不要为了填满编一个数**。
 - 折现率、永续增长率在三种情景里取同一个值，写进假设没有出口：影响它们的结论写「{SENS}」。
-  营运资本、资本开支没有单独的判断行：写了要说明应当换算到哪一类。
+  营运资本没有单独的判断行：写了要说明应当换算到哪一类。资本开支落在「资本开支率」（A 股随营收增速推算，没有单独的行）。
 - 不影响估值的结论写「{OUT}」，第三、四段写「—」，第五段写原因。
 {{extra}}"""
 _EXTRA = {"宏观": "- **利率变动的影响已经算在折现率里**，不要再写一次；只写利率之外经需求、价格、成本传到公司的影响。\n",
@@ -304,7 +303,7 @@ def _match(factor: str, names: list[str]) -> list[str]:
     for old, new in SHOWN.items():
         factor = factor.replace(new, old)
     parts = [x for x in re.split(r"[、,，/＋+]|和|与", factor) if x.strip()]
-    return [n for n in names if any(_norm(n) == _norm(x) or (len(_norm(n)) >= 2 and _norm(n) in _norm(x)) for x in [factor, *parts])]
+    return [n for n in names if any(_norm(n) in (_norm(x), _norm(x) + "率") or (len(_norm(n)) >= 2 and _norm(n) in _norm(x)) for x in [factor, *parts])]
 
 
 def missing(rs: list[dict] | None) -> list[dict]:

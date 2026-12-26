@@ -49,9 +49,10 @@ INCOME = {
     "rd_expense": "研发费用",
     "operating_tax_surcharge": "营业税金及附加",
     "finance_expense": "财务费用",
-    "interest_expense_fe": "利息费用",          # 从「分配股利…偿付利息」里分出分红要减它
+    "interest_expense_fe": "利息费用",
     "other_income": "其他收益",
     "investment_income": "投资收益",
+    "investment_income_joint": "对联营企业和合营企业的投资收益",
     "fairvalue_change_income": "公允价值变动收益",
     "credit_impairment": "信用减值损失",
     "asset_impairment": "资产减值损失",
@@ -75,6 +76,9 @@ BALANCE = {
     # 公司自行资本化的研发在这两项里 —— A 股投入资本要计入（spec 2026-11-24-rd-capitalization）
     "intangible_asset": "无形资产",
     "development_expense": "开发支出",
+    "useright_asset": "使用权资产",
+    "long_prepaid_expense": "长期待摊费用",
+    "other_equity_invest": "其他权益工具投资",
     "long_equity_invest": "长期股权投资",
     "investment_property": "投资性房地产",
     "other_noncurrent_finasset": "其他非流动金融资产",

@@ -40,8 +40,8 @@ from ir_agent.ledger import Fact, FactLedger, LookAheadError, Method
 ENV_DIR = "ASHARE_DCF_DIR"
 DEFAULT_DIR = Path(__file__).resolve().parent.parent / "ashare-dcf"
 
-# 预测期（spec 2026-11-16）：第 1–5 年判断项，第 6–10 年按规则向稳态收敛（工作簿活公式）
-HORIZON = 10
+# 预测期：第 1–5 年判断项，其后为过渡期，按规则向稳态收敛（工作簿活公式）。过渡期五年；护城河判为宽时十年
+HORIZON, HORIZON_WIDE = 10, 15
 
 YI = Decimal("100000000")          # ashare-dcf 以亿元计，账本以元计
 
@@ -196,6 +196,7 @@ class DcfResult:
     # 研发资本的摊销年限与历史是否覆盖「年限 + 1」年（两个市场；终审 I3）
     rd_life: Decimal | None = None
     rd_complete: bool | None = None
+    years: int = HORIZON
 
     @property
     def upside(self) -> Decimal | None:
@@ -216,14 +217,15 @@ class DcfResult:
         lines.append(f"  每股内在价值 [[valuation.value_per_share{at}]]　"
                      f"现价 [[valuation.price{at}]]")
         # 写中文数字：这一行进研报提示词，阿拉伯数字会被裸数字审计判掉
-        lines.append("  预测期十年：第一至五年为人批准的判断项；第六至十年为过渡期，营收增速线性回落到"
-                     "永续增长率、毛利率与费用率线性收敛到稳态值；终值 ROIC 收敛至终值 WACC 加溢价，"
-                     "终值 Beta 向一收敛")
+        long = self.years > HORIZON
+        lines.append(f"  预测期{'十五' if long else '十'}年：第一至五年为人批准的判断项；第六至{'十五' if long else '十'}年为过渡期"
+                     f"{'（护城河判为宽，过渡期十年）' if long else ''}，营收增速线性回落到永续增长率、毛利率与费用率线性收敛到"
+                     "稳态值，税率、折现率同步走到终值水平；终值 ROIC 收敛至终值 WACC 加溢价，终值 Beta 限在零点八至一点二")
         lines.append(f"  WACC [[valuation.wacc{at}]]　终值 ROIC "
                      f"[[valuation.terminal_roic{at}]]　"
                      f"终值占企业价值 [[valuation.terminal_share{at}]]")
         if self.wacc_term is not None:
-            lines.append(f"  终值 WACC [[valuation.wacc_term{at}]]（终值 Beta 向一收敛；终值 ROIC 应与终值 WACC 比，"
+            lines.append(f"  终值 WACC [[valuation.wacc_term{at}]]（终值 ROIC 应与终值 WACC 比，"
                          "不是与上面明确期的 WACC 比 —— 高于终值 WACC 即终值期新增投资创造价值）")
         if self.rd_life is not None:
             cov = ("研发历史覆盖摊销期" if self.rd_complete else
@@ -592,6 +594,13 @@ def _calibrate(D, C, code: str, as_of: date, ledger, years: int, annual_url: str
     return cal, notes, stmts
 
 
+def horizon(assumptions) -> int:
+    """预测期年数。看判断项里存的护城河判断（填写时从战略稿读来，与判断项一起签过名）。"""
+    from ir_agent import moat_evidence as ME
+    wide = ME.width((getattr(assumptions, "moat", None) or {}).get("moats") or []) == "宽"
+    return HORIZON_WIDE if wide else HORIZON
+
+
 def calibrate_only(code: str, *, as_of: date, ledger=None, years: int = HORIZON,
                    dirpath: Path | None = None, annual_url: str = "", industry: str = "") -> dict:
     """只校准不建模 —— 第一阶段用它拿到历史参照与预测期标签。"""
@@ -772,7 +781,7 @@ def _readback_check(judg: dict, inp: dict, tol: float = 1e-9, code: str = "", ru
         # 逐年值。它不是错位，扣掉再比。
         delta = float(inp.get(dkey) or 0.0)
         want = [float(x) for x in (judg.get(key) or [])]
-        # 只比判断期：工作簿第 6–10 年是过渡期公式，不是人批准的数（2026-11-16）
+        # 只比判断期：工作簿第 5 年之后是过渡期公式，不是人批准的数（2026-11-16）
         got = [float(x) - delta for x in (inp.get(key) or [])][:len(want)]
         if eff is not None and got and want:
             # 锚定生效：首年参与估值的是第三小节的生效值，不是情景列（分解模式下情景列首年是
@@ -814,7 +823,7 @@ def _spread(raw_cal: dict, cal: dict, assumptions, B, V, C) -> dict:
 
 
 def run(code: str, out_dir: str | Path, *, as_of: date,
-        ledger: FactLedger | None = None, years: int = HORIZON,
+        ledger: FactLedger | None = None, years: int | None = None,
         dirpath: Path | None = None, assumptions=None,
         approved_by: str = "", annual_url: str = "", industry: str = "") -> DcfResult:
     """跑一遍 ashare-dcf，返回结果与全部警告。
@@ -829,6 +838,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     dirpath = dirpath or Path(os.environ.get(ENV_DIR) or DEFAULT_DIR)
     D, C, B, V = _load(dirpath)
 
+    years = years or horizon(assumptions)
     cal, notes, stmts = _calibrate(D, C, code, as_of, ledger, years, annual_url, industry)
 
     sp_block: dict = {}
@@ -930,7 +940,7 @@ def run(code: str, out_dir: str | Path, *, as_of: date,
     from ir_agent import moat_evidence as ME
     ev0 = Decimal(str(dv["ev0"]))
     res = DcfResult(
-        code=code, workbook=str(wb),
+        code=code, workbook=str(wb), years=years,
         price=Decimal(str(meta["price"])),
         value_per_share=Decimal(str(dv["ps"])),
         wacc=Decimal(str(dv["wacc"])),

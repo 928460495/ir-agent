@@ -18,7 +18,7 @@ from ir_agent import run_inputs as RI
 
 FILE, MD = "compare.json", "compare.md"
 MATERIAL = 0.05                                 # 每股差到这个比例（或护城河、行业周期不同）就要写进「不确定性」
-GROUPS = ("增速", "毛利率", "费用率", "稳态与终值", "折现率与净负债", "首年锚定、历史数据与其他")
+GROUPS = ("增速", "毛利率", "费用率", "资本开支与税率", "稳态与终值", "折现率与净负债", "首年锚定、历史数据与其他")
 _OPEX = ("rd", "sga", "oth", "sell", "admin")
 _DEBT = re.compile(r"现金|货币资金|交易性金融|短期投资|债务|债券|借款|到期非流动负债|有息负债|租赁负债|少数股东权益|夹层")
 _TERMINAL = ("终值 ROIC", "终值所得税率", "永续增长率")
@@ -115,6 +115,8 @@ def _group(path: tuple, cn: bool) -> str:
     k, sub = path[0], path[1] if len(path) > 1 else ""
     if k == "judged" and sub in _OPEX:
         return "费用率"
+    if k == "judged" and sub in ("capex", "tax") and not cn:
+        return "资本开支与税率"
     if (k == "judged" and (sub == "growth" or (cn and sub == "capex"))) or k == "dg":      # A 股资本开支由增速反推
         return "增速"
     if (k == "judged" and sub == "gm") or k == "dm":
@@ -127,7 +129,7 @@ def _group(path: tuple, cn: bool) -> str:
 
 
 _NEST = ("judged", "dcf", "o", "steady", "gen")
-_DERIVED = ("growth", "gm", "rd", "sga", "oth", "sell", "admin", "capex", "sbc")         # 展开后的路径，重算时现算
+_DERIVED = ("growth", "gm", "rd", "sga", "oth", "sell", "admin", "capex", "sbc", "tax")         # 展开后的路径，重算时现算
 
 
 def _mix(a: dict, b: dict, take: set, cn: bool) -> dict:

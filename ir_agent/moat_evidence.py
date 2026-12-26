@@ -267,11 +267,11 @@ def hints(a, b: dict, growth: list | None = None) -> list[dict]:
 
 
 def terminal_hint(dv: dict) -> str:
-    """建模之后：第 10 年算出来的回报率低于长期资本成本，却假设以后的新增投资有超额回报。"""
+    """建模之后：预测期最后一年算出来的回报率低于长期资本成本，却假设以后的新增投资有超额回报。"""
     calc, w, roic = dv.get("roic_calc"), dv.get("wacc_term") or dv.get("wacc"), dv.get("roic")
     if calc is None or w is None or roic is None or not (calc < w and roic > w + 1e-9):
         return ""
-    return (f"第 10 年投入资本回报率算出来是 {_pc(calc)}，低于长期资本成本 {_pc(w)}，却假设以后新增投资的回报比资本成本高 "
+    return (f"预测期最后一年投入资本回报率算出来是 {_pc(calc)}，低于长期资本成本 {_pc(w)}，却假设以后新增投资的回报比资本成本高 "
             f"{(roic - w) * 100:.1f} 个百分点。请说明为什么成熟以后反而会变好。")
 
 
