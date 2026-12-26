@@ -2034,7 +2034,8 @@ def _judged_names(a: AssumptionSet) -> list[str]:
 
 
 def _base_path(a: AssumptionSet) -> dict | None:
-    """中性档逐年的营收增速与毛利率（首年有锚定时已是锚定值），给已公布事项对照用。算不出返回 None。"""
+    """中性档逐年的营收增速、毛利率与费用率等（首年有锚定时已是锚定值），给已公布事项对照用。算不出返回 None。"""
+    from ir_agent import opex_judg as OJ
     years = [int(m.group(0)) for x in a.labels if (m := re.search(r"20\d\d", str(x)))]
     try:
         g, m = (synthesize(a, Case.BASE, a.base_margin if a.base_margin is not None else Decimal(0), a.margin_bases)
@@ -2047,7 +2048,7 @@ def _base_path(a: AssumptionSet) -> dict | None:
     if a.anchor_y1 is not None and g and m:
         g[0], m[0] = float(a.anchor_y1[0]), float(a.anchor_y1[1])
     n = min(len(years), len(g), len(m))
-    return {"years": years[:n], "growth": g[:n], "gm": m[:n], "revenue": a.disclosed.get("base_revenue")}
+    return {"years": years[:n], "growth": g[:n], "gm": m[:n], "revenue": a.disclosed.get("base_revenue"), **OJ.base_paths(a, n)}
 
 
 def path_for_diff(a: AssumptionSet) -> dict | None:

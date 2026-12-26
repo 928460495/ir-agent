@@ -350,6 +350,23 @@ def describe_lines_tax(a) -> list[str]:
             + (f" ⚠ {r.basis_unverified}" if r.basis_unverified else ""), ""]
 
 
+def base_paths(a, n: int) -> dict:
+    """中性档逐年的费用率合计（占营收），与公司指引对照用；首年已公布季度用实际数。缺行的不给。"""
+    names = OPEX_ITEMS.get(a.market, ())
+    get = {(row_label(r), r.year): float(r.base) for r in a.opex_rows}
+    cal = getattr(a, "year1_cal", None) or {}
+    fy, d = float((cal.get("interim") or {}).get("fy_rev") or 0), (cal.get("judg") or {}).get("other_op_detail") or {}
+    def path(items, done=()):
+        if not all((x, y) in get for x in items for y in range(1, n + 1)) or not items:
+            return None
+        p = [sum(get[x, y] for x in items) for y in range(1, n + 1)]
+        if done and fy and d.get("n") and all(d.get(k) is not None for k in done):
+            p[0] = (sum(d[k] for k in done) + p[0] * (fy - d["rev"])) / fy
+        return p
+    out = {"opex": path(names, ("rd", "sga", "cost"))}
+    return {k: v for k, v in out.items() if v}
+
+
 def describe_lines(a) -> list[str]:
     """核实清单（assumptions.md）里的费用率与稳态值 —— 人签门③ 时必须看得到（终审 C1，2026-11-17）。"""
     if not a.opex_rows and not a.steady_rows:

@@ -330,3 +330,45 @@ def test_同样的资料不重复付费(tmp_path):
     assert len(n) == 1 and d["items"]
     DI.load_or_extract(tmp_path, ask, [_doc(RELEASE + "We expect full year 2026 capex of $3 billion.")], as_of=AS_OF, us=True, company="测试")
     assert len(n) == 2
+
+
+# ── 费用、税率、资本开支（2026-12-26）──
+MORE = """EX-99.1
+Full Year 2026 Outlook
+We expect full year 2026 capital expenditures of $12 billion to $14 billion.
+We expect the full year 2026 effective tax rate to be approximately 19%.
+We expect full year 2026 operating expenses of $30 billion.
+"""
+MORE_BASE = {"years": [2026, 2027], "growth": [0.0, 0.1], "gm": [.5, .5], "revenue": 100_000.0, "opex": [.31, .3], "capex": [.10, .10], "tax": [.24, .2]}
+
+
+def _more():
+    q = [x for x in MORE.splitlines() if x.startswith("We expect")]
+    return _run(_row(metric="资本开支", lo="12 billion", hi="14 billion", q=q[0]), _row(metric="有效税率", lo="19%", hi="19%", q=q[1]),
+                _row(metric="经营费用", lo="30 billion", hi="30 billion", q=q[2]), docs=[_doc(MORE)])
+
+
+def test_资本开支与费用金额折成占营收_税率直接比():
+    d = _more()
+    assert [x["metric"] for x in d["items"]] == ["资本开支", "有效税率", "经营费用"], d["rejected"]
+    cx, tax, op = DI.compare(d, MORE_BASE, {})
+    assert (cx["metric"], cx["low"], cx["high"], cx["need_reason"]) == ("资本开支率", pytest.approx(.12), pytest.approx(.14), True)
+    assert tax["need_reason"] and tax["gap"] == pytest.approx(.05)
+    assert op["metric"] == "经营费用率" and op["status"] == DI.CLOSE
+
+
+def test_没有这几条路径时只并排_不出错():
+    rows = DI.compare(_more(), {k: MORE_BASE[k] for k in ("years", "growth", "gm", "revenue")}, {})
+    assert {r["status"] for r in rows} == {DI.NOT_COMPARABLE}
+
+
+def test_改了对应的一项才算处理过():
+    d = _more(); cx = DI.compare(d, MORE_BASE, {})[0]
+    assert not DI.touched(cx, d, MORE_BASE, {**MORE_BASE, "tax": [.19, .2]})
+    assert DI.touched(cx, d, MORE_BASE, {**MORE_BASE, "capex": [.12, .1]})
+
+
+def test_五项里没有指引的写没找到():
+    assert DI.not_found(_more()) == ["营收", "毛利率"]
+    assert "没找到公司指引的：营收、毛利率" in "\n".join(DI.lines(_more()))
+    assert DI.not_found({"status": "failed", "items": []}) == []
