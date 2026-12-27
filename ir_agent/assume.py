@@ -2666,7 +2666,8 @@ def _formula_head(m: FormulaModel, factor_data: dict,
              "", "公式："]
     lines += [f"  {x}" for x in m.explain()]
     if m.lines:
-        lines += ["", "业务线上年实际（营收、毛利率）：各线的增速要与它自己所在行业的增速、份额对得上，不要拿公司整体去比。"]
+        lines += ["", "业务线上年实际（营收、毛利率）：各线的增速要与它自己所在行业的增速、份额对得上，不要拿公司整体去比。"
+                  "也不要把某条线上年的增速直接往后推：只按上年增速推，分线并不比公司整体推得准，上年增速越高、推得越远，错得越多。"]
         lines += [f"  {x.name}：{_fmt_amt(x.base_revenue)}，{'毛利率未披露' if x.base_margin is None else f'{x.base_margin:.1%}'}"
                   f"（{x.source}）" for x in m.lines]
     if m.ventures:
