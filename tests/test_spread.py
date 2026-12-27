@@ -160,10 +160,10 @@ def test_收窄比例_手算():
 
 
 def _lossy(cal):
-    """亏损公司：管理类费用率抬高 42 个百分点。营收长得越快亏得越多，增速的乐观反而拉低每股价值。"""
+    """亏损公司：管理类费用率抬高 50 个百分点。营收长得越快亏得越多，增速的乐观反而拉低每股价值。"""
     a = _assumptions(cal)
     n = "销售及管理费用率" if US else "管理费用率"
-    for rows, up in ((a.opex_rows, D("0.42")), (a.steady_rows, D("0.40"))):
+    for rows, up in ((a.opex_rows, D("0.50")), (a.steady_rows, D("0.48"))):
         for r in rows:
             if r.driver.endswith(n):
                 r.bear, r.base, r.bull = r.bear + up, r.base + up, r.bull + up

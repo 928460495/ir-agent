@@ -27,6 +27,9 @@ class _Model:
     def describe(self, target):
         return {"revenue": "营收 = 上期(营收) × (1 + 销量)", "gross_margin": "毛利率 = 上期(毛利率) + 毛利变动 / 100"}[target]
 
+    def explain(self):
+        return [self.describe(t) for t in ("revenue", "gross_margin")]
+
 
 class _Meth:
     model = _Model()
