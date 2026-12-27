@@ -3063,8 +3063,8 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
     if anchored:
         from ir_agent import assume as _A
         # 规则说明带数字（一次性项目的毛利率），不能进提示词：有规则时只说外推方式，数字在附录
-        _how = ("其余季度按年初至今同比外推，去年同季有一次性项目时营业成本改按本年已公布季度毛利率外推"
-                if "一次性项目" in anchor_rule else "其余季度按年初至今同比外推")
+        _how = ("其余季度按最近一季同比逐季打折外推，去年同季有一次性项目时营业成本改按本年已公布季度毛利率外推"
+                if "一次性项目" in anchor_rule else "其余季度按最近一季同比逐季打折外推")
         info.append(f"**首年取锚定值**：已公布季度用实际、{_how}的全年数，"
                     "是数据而不是判断"
                     + ("，首年各因子的取值是对它的拆解" if _A.has_model(a) else ""))
@@ -3119,7 +3119,7 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
             body += [f"首年锚定规则（本次）：{anchor_rule}。", ""]
     if anchor_note:
         body += [f"**{anchor_note}**", "",
-                 "季度估算的明细（去年各季、本年已公布各季、年初至今同比）见工作簿"
+                 "季度估算的明细（去年各季、本年已公布各季、最近一季同比）见工作簿"
                  "「1_假设」第三小节。", ""]
     if rebased:
         body += ["**第 2 年起毛利率的加法链基期已改为锚定后的首年水平**"
@@ -4066,7 +4066,7 @@ def _anchor_banner(cal: dict, labels: list[str], rebased: bool = False) -> str:
     人在第一阶段批准首年的营收增速与毛利率，要到第二阶段建模时才会被
     锚定覆盖——那时已经批完了。生益科技实跑正是如此：批准 22.31% /
     27.77%，生效 39.85% / 30.69%，清单上一个字没提。横幅给首年生效值：
-    2026-10-18 起按季度估算（已公布季度用实际，其余季度按年初至今同比外推），
+    2026-10-18 起按季度估算（已公布季度用实际，其余季度按最近一季同比外推），
     三档相同。换算用 `dcf.anchored_year1`，与回读校验、研报附录同源。
 
     `rebased`（I3，final-fix-D 终审）：因子分解模式下锚定开启时，毛利率
@@ -4102,7 +4102,7 @@ def _anchor_banner(cal: dict, labels: list[str], rebased: bool = False) -> str:
     doubt = dcf.anchor_range_doubt(anchor)
     doubt_line = f"> ⚠ **锚定疑点**：{doubt}。\n>\n" if doubt else ""
     return (doubt_line + f"> ℹ **{first} 取锚定值**（{it.get('label') or '已披露中期'}）：按季度估算——"
-            f"{_A.anchor_rule_text(anchor)}（年初至今同比：营收 "
+            f"{_A.anchor_rule_text(anchor)}（最近一季同比：营收 "
             f"{float(it.get('g_rev') or 0):+.2%}、营业成本 {float(it.get('g_cogs') or 0):+.2%}），"
             f"三档相同：营收增速 {g1:.2%}、毛利率 {m1:.2%}。下表 {first} 已是这两个数（是数据，"
             f"不是判断；分解模式下各因子的首年取值是对它的拆解），{rebase_note}"

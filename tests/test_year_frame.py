@@ -42,7 +42,7 @@ def _cal_nv(interim=True, skip=None):
 def test_有锚定时写基期全年数值与锚定值():
     s = assume.year_frame_note(_cal_nv(), us=True)
     assert "第 0 年 = 基期全年 FY2026" in s and "215,938 百万美元" in s and "71.07%" in s
-    assert "第 1 年 = FY2027 全年" in s and "Q1–Q2" in s and "74.96%" in s and "95.84%" in s
+    assert "第 1 年 = FY2027 全年" in s and "Q1–Q2" in s and "74.96%" in s and "92.50%" in s
     assert "全年相对上一全年" in s and "最新季度的水平不是第 1 年的起点" in s
 
 

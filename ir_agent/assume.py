@@ -1261,7 +1261,7 @@ def anchor_from_cal(cal: dict) -> dict | None:
     判断项，不拿别的规则凑一个数。
 
     估算规则只在 `ashare_calibrate.anchor_quarterly` 定义一份（已公布季度用实际，其余
-    季度按年初至今同比外推，三档相同）；工作簿第三小节与这里读的是同一份结果。
+    季度按最近一季同比外推，三档相同）；工作簿第三小节与这里读的是同一份结果。
     """
     it = cal.get("interim") or {}
     annual = (cal.get("periods") or {}).get("annual") or []
@@ -1274,7 +1274,7 @@ def anchor_from_cal(cal: dict) -> dict | None:
            "g_rev": float(it.get("g_rev") or 0), "g_cogs": float(it.get("g_cogs") or 0),
            # #2（2026-12-02）：外推方式、一次性项目与季度数 —— 规则说明与越界疑点都要用
            "cogs_mode": it.get("cogs_mode") or "yoy", "one_off": list(it.get("one_off") or []),
-           "gm_ytd": it.get("gm_ytd"), "cur_src": list(it.get("cur_src") or [])}
+           "gm_ytd": it.get("gm_ytd"), "fade": it.get("fade"), "cur_src": list(it.get("cur_src") or [])}
     for key in ("q_prev_rev", "q_prev_cogs", "q_cur_rev", "q_cur_cogs"):
         out[key] = list(it.get(key) or [])
     return out
@@ -1283,20 +1283,21 @@ def anchor_from_cal(cal: dict) -> dict | None:
 def anchor_rule_text(anchor: dict) -> str:
     """本次首年锚定用的外推规则，一句话（横幅、提示词、审核者事实、研报都用它，不各写一份）。
 
-    默认：已公布季度用实际，其余季度按去年同季 ×（1 + 年初至今同比）外推，营收与营业成本各用各的
-    同比。去年参与同比的季度有一次性项目时（`one_off_quarters`，#2a 2026-12-02），营业成本改按本年
-    已公布季度毛利率外推。已公布季度里有取自业绩 8-K 新闻稿的（10-Q 未申报，#2b）也写明。"""
+    默认：已公布季度用实际，其余季度按去年同季 ×（1 + 最近一季同比，逐季打折）外推，营收与营业成本各用
+    各的同比。去年参与比较的季度有一次性项目时，营业成本改按本年已公布季度毛利率外推。"""
     k = int(anchor.get("k") or 0)
     qs = "Q1" + (f"–Q{k}" if k > 1 else "")
     src = anchor.get("cur_src") or []
     pr = [f"Q{i + 1}" for i, s in enumerate(src) if s == "8-K"]
     head = f"{qs} 已公布、用实际" + (f"（{'、'.join(pr)} 取自 8-K 业绩新闻稿，10-Q 尚未申报）" if pr else "")
+    cut = f"每往后一季打 {float(anchor['fade']) * 10:g} 折" if anchor.get("fade") else "逐季打折"
+    how = f"去年同季 ×（1 + 最近一季同比，{cut}）"
     if anchor.get("cogs_mode") == "ytd_gm" and anchor.get("one_off"):
         why = "；".join(f"去年 Q{o['q']} 毛利率 {o['gm']:.2%}，其余三季 {o['rest_gm']:.2%}、本年同季 "
                        f"{o['cur_gm']:.2%}" for o in anchor["one_off"])
-        return (f"{head}；营收其余季度按去年同季 ×（1 + 年初至今同比）外推；去年同季有一次性项目（{why}），"
+        return (f"{head}；营收其余季度按{how}外推；去年同季有一次性项目（{why}），"
                 f"营业成本不用同比，按本年已公布季度毛利率 {float(anchor.get('gm_ytd') or 0):.2%} 外推")
-    return f"{head}，其余季度按去年同季 ×（1 + 年初至今同比）外推，营收与营业成本各用各的同比"
+    return f"{head}，其余季度按{how}外推，营收与营业成本各用各的同比"
 
 
 YEAR_FRAME_TAIL = ("因子描述的是**全年相对上一全年**的变化。单季、环比、年初至今的数，要先换算成全年口径；"
@@ -1422,7 +1423,7 @@ def anchor_year1(anchor: dict) -> dict[str, tuple[float, float]]:
 
 # 分解模式：首年因子拆解合成后与锚定值相差超过这么多（营收增速或毛利率），记一条问题交审核者
 ANCHOR_TOL = Decimal("0.005")
-ANCHOR_NOTE = ("锚定：首年已有季报，取已公布季度实际 + 其余季度按去年同季 ×（1 + 年初至今同比）"
+ANCHOR_NOTE = ("锚定：首年已有季报，取已公布季度实际 + 其余季度按去年同季 ×（1 + 最近一季同比，逐季打折）"
                "外推的全年值，三档相同（代码写入，不是判断）")
 
 
@@ -2719,7 +2720,7 @@ def _anchor_prompt(anchor: dict, *, decomposed: bool) -> str:
     qs = "Q1" + (f"–Q{k}" if k > 1 else "")
     lines = ["**首年锚定（代码规则，你改不了）**：首年已公布 "
              f"{qs}（{anchor.get('label') or '已披露季度'}）。建模时首年：{anchor_rule_text(anchor)}，三档相同。",
-             f"本公司首年锚定结果：营收增速 {g1:.2%}、毛利率 {m1:.2%}（年初至今同比：营收 "
+             f"本公司首年锚定结果：营收增速 {g1:.2%}、毛利率 {m1:.2%}（最近一季同比：营收 "
              f"{float(anchor.get('g_rev') or 0):+.2%}、营业成本 {float(anchor.get('g_cogs') or 0):+.2%}）。"]
     if decomposed:
         lines.append("第 1 年各因子按你对这一年的真实判断填，三档相同。代码按公式合成后与锚定值相差超过 "

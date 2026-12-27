@@ -146,7 +146,7 @@ def test_分解首年拆解在半个百分点内不记问题():
 def test_方法论预研提示词写明首年锚定规则与方法():
     from ir_agent import methodology
     p = methodology.build_prompt("电子-元件-印制电路板", "600183")
-    for k in ("首年锚定", "已公布季度用实际", "年初至今同比", "三档相同", "锚定说明", "一次性项目"):
+    for k in ("首年锚定", "已公布季度用实际", "最近一季同比", "三档相同", "锚定说明", "一次性项目"):
         assert k in p, k
 
 
@@ -354,7 +354,7 @@ def test_缺季度数据或无锚定时不给疑点():
 def test_规则说明随外推方式变化():
     t = assume.anchor_rule_text(NEW_NV)
     assert "按本年已公布季度毛利率" in t and "74.96%" in t and "一次性项目" in t and "60.52%" in t
-    assert "年初至今同比" in assume.anchor_rule_text(OLD_NV)
+    assert "最近一季同比" in assume.anchor_rule_text(OLD_NV)
     assert "8-K" in assume.anchor_rule_text({**OLD_NV, "k": 3, "cur_src": ["10-Q", "10-Q", "8-K"]})
 
 
@@ -389,7 +389,7 @@ def test_越界疑点与外推方式进审核者事实():
 
 def test_锚定规则与疑点由同一函数给研报():
     rule, doubt = dcf.anchor_report_bits(_nv_cal(OLD_NV))
-    assert "年初至今同比" in rule and "超出已公布与可比季度的范围" in doubt
+    assert "最近一季同比" in rule and "超出已公布与可比季度的范围" in doubt
     rule2, doubt2 = dcf.anchor_report_bits(_nv_cal(NEW_NV))
     assert "按本年已公布季度毛利率" in rule2 and doubt2 == ""
     assert dcf.anchor_report_bits({"interim": None}) == ("", "")
@@ -402,7 +402,7 @@ def test_越界疑点与外推方式进研报附录():
                         margin_rebased=lambda: False)
     rule, doubt = dcf.anchor_report_bits(_nv_cal(OLD_NV))
     line, md = full._assumption_caveats(a, anchor_doubt=doubt, anchor_rule=rule)
-    assert "超出已公布与可比季度的范围" in md and "年初至今同比" in line
+    assert "超出已公布与可比季度的范围" in md and "最近一季同比" in line
     assert "78.27%" not in line                       # 进提示词的那句不带数字
 
 

@@ -620,7 +620,7 @@ def anchored_year1(*, fy_rev: float, fy_cogs: float,
                    base_rev: float) -> tuple[float, float]:
     """首年锚定：由季度估算的全年营收与营业成本，算出首个预测年的 (营收增速, 毛利率)。
 
-    全年营收 / 营业成本的估算规则（已公布季度用实际，其余季度按年初至今同比外推，
+    全年营收 / 营业成本的估算规则（已公布季度用实际，其余季度按最近一季同比逐季打折外推，
     营收与成本各用各的同比，三档相同）只在 `ashare_calibrate.anchor_quarterly`
     定义一份；`1_假设` 第三小节用活公式实现，`ashare_verify.read_inputs` 独立重算。
     这里只做最后一步换算。
@@ -706,7 +706,7 @@ def _anchor_note(judg: dict, inp: dict, rule: str = "") -> str:
             for cn, app, act in pairs if abs(app - act) > 5e-5]
     if not diff:
         return ""
-    return (f"首年被「锚定」覆盖（{rule or '已公布季度用实际，其余季度按年初至今同比外推'}），"
+    return (f"首年被「锚定」覆盖（{rule or '已公布季度用实际，其余季度按最近一季同比外推'}），"
             "人批准的值未参与建模："
             + "；".join(diff)
             + "。锚定以已披露的季度实际为主，通常比判断可靠，因此不算错"

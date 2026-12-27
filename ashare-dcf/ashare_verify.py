@@ -9,7 +9,8 @@ from openpyxl import load_workbook
 
 TOL = 1e-6
 # 首年费用率与资本开支率用的已公布实际数：路径键 → 「1_假设」行名
-from ashare_build import FIRST_YEAR as _FY
+from ashare_build import FADE_LBL, FIRST_YEAR as _FY
+import nol
 FIRST_YEAR = dict(_FY.values())
 
 def _rowmap(ws):
@@ -194,6 +195,8 @@ def read_inputs(path, wb=None, k=None):
         except (KeyError, TypeError, ValueError):
             return dflt
     ver=int(_opt("算法版本", 1))
+    if ver>=nol.VERSION:
+        gen.update({k: float(g(k)) for k in (nol.OPENING, nol.CAP, nol.YEARS)})
     if ver>=2:                    # 第二版（2026-12-26）：取不到就报错，不悄悄用默认值
         o.update({k: float(g(k)) for k in ("基期营业成本","可摊销资产","年末到季报日（年）","桥：现金与金融资产",
                                            "桥：有息负债","桥：少数股东权益")})
@@ -230,7 +233,9 @@ def read_inputs(path, wb=None, k=None):
                 raise ValueError(f"「1_假设」季度估算表「{p}」有空格或非数值：{vals}") from None
         pr=qs("季度估算：去年营业总收入（单季）"); pc=qs("季度估算：去年营业成本（单季）")
         cr=qs("季度估算：本年营业总收入（单季）",k); cc=qs("季度估算：本年营业成本（单季）",k)
-        q,why=_C.quarterly_estimate(pr,pc,cr,cc)
+        # 没有「同比逐季折扣」行 = 2026-12-27 之前生成的工作簿，按当时的规则（年初至今同比）重算
+        fade=_opt(FADE_LBL, None)
+        q,why=_C.quarterly_estimate(pr,pc,cr,cc,ytd=fade is None,fade=fade)
         if q is None:
             # 季度表在、却算不出首年：静默放过会让校验悄悄不锚定，与工作簿（开关=1
             # 时照样锚定）对不上——明确报错（终审 2026-10-19）。
@@ -405,13 +410,15 @@ def recompute(inp):
     rev=src["基期营业总收入"]; t=G["实际所得税率"]; rows=[]
     full=live_paths(inp); growth,gmp=full["growth"],full["gm"]
     X=weights(inp); t1=t; tt=inp["dcf"]["终值所得税率 t_term"]
+    by_law=inp.get("ver",1)>=nol.VERSION
+    owed,owed_op=nol.Pool(G,by_law),nol.Pool(G,by_law)      # 利润总额、EBIT 各记各的亏损
     for i in range(ny):
         t=t1+(tt-t1)*X[i]
         rev=rev*(1+growth[i]); cogs=rev*(1-gmp[i])
         fin=(o["st"]+o["cur"]+o["lt"])*G["有息负债利率"]-o["cash"]*G["现金收益率"]
         op=(rev-cogs)-rev*(G["税金及附加率"]+full["sell"][i]+full["admin"][i]+full["rd"][i]) \
            +rev*G["其他收益 / 营收"]+rev*G["其他经营损益 / 营收"]-fin
-        ni=op*(1-t); mi=ni*G["少数股东损益占比"]; nip=ni-mi
+        ni=op-float(owed.tax(op,t)); mi=ni*G["少数股东损益占比"]; nip=ni-mi
         ar,iv,oca,ap,ocl=nwc_parts(inp,rev,cogs,i+1)
         dep=o["ppe"]*G["折旧率（占期初固定资产净额）"]
         amt=float(amort(inp,rev,o["onca"]))    # 折旧减记固定资产，摊销减记其他非流动资产 —— 分子分母口径这才对得上
@@ -432,7 +439,7 @@ def recompute(inp):
         # 按全额加回 —— 不加回等于把同一笔成本算两次（资本开支一次、减值一次）。
         ncx=-rev*G["其他经营损益 / 营收"]
         ocf=ni+dep+amt+dwc+ncx; ebit=op+fin
-        fcff=ebit*(1-t)+dep+amt-capex+dwc+ncx
+        fcff=ebit-float(owed_op.tax(ebit,t))+dep+amt-capex+dwc+ncx
         div=nip*G["归母分红率"]; midiv=mi*G["少数股东分红率"]
         # 融资：募资流入 → 先还短贷（以期初余额封顶）→ 余下还长贷（同样封顶）
         prc = F["net"] if F["yr"]==i+1 else 0.0

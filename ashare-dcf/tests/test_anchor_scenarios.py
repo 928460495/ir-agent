@@ -2,7 +2,7 @@
 """工作簿「1_假设」第三小节：首个预测年按季度估算。
 
 锚定开关打开后，首个预测年的营收与毛利率取季度合计：已公布季度用实际，
-未公布季度 = 去年同季 × (1 + 年初至今同比)，营收与营业成本各用各的同比。
+未公布季度营收 = 去年同季 × (1 + 最近一季同比 × 0.9 的 j 次方)，营业成本用自己的同比。
 首年三档相同。规则本身见 ashare_calibrate.anchor_quarterly 与
 tests/test_anchor_quarterly.py；这里测工作簿的活公式、独立重算与情景切换。
 
@@ -65,23 +65,23 @@ def test_已公布季度是实际值_未公布季度是外推公式(cal, tmp_pat
     m = _rowmap(a)
     it = cal["interim"]
     cur, prev = m[PFX + "本年营业总收入（单季）"], m[PFX + "去年营业总收入（单季）"]
-    g = m[PFX + "营收年初至今同比"]
+    g, fade = m[PFX + "营收最近一季同比"], m[B.FADE_LBL]
     for j in range(2):                       # Q1、Q2：实际值
         assert a.cell(cur, 2 + j).value == pytest.approx(it["q_cur_rev"][j], abs=1e-4)
     for j in (2, 3):                         # Q3、Q4：去年同季 × (1 + 同比)
         f = str(a.cell(cur, 2 + j).value)
         col = "BCDE"[j]
-        assert f.startswith("=") and f"{col}{prev}" in f and f"$B${g}" in f, f
+        assert f.startswith("=") and f"{col}{prev}" in f and f"$B${g}*$B${fade}^{j - 1}" in f, f
     for j in range(4):
         assert a.cell(prev, 2 + j).value == pytest.approx(it["q_prev_rev"][j], abs=1e-4)
 
 
-def test_年初至今同比是公式_营收与成本各一行(cal, tmp_path):
+def test_最近一季同比是公式_营收与成本各一行(cal, tmp_path):
     a = load_workbook(_build(cal, tmp_path))["1_假设"]
     m = _rowmap(a)
     for item in ("营收", "营业成本"):
-        f = str(a.cell(m[f"{PFX}{item}年初至今同比"], 2).value)
-        assert f.startswith("=SUM(") and "-1" in f.replace(" ", ""), f
+        f = str(a.cell(m[f"{PFX}{item}最近一季同比"], 2).value)
+        assert f.startswith("=C") and "/C" in f and "-1" in f.replace(" ", ""), f
 
 
 def test_隐含全年等于本年四季合计(cal, tmp_path):
@@ -340,7 +340,7 @@ def test_季度表数值齐全但算不出首年时校验明确报错(cal, tmp_p
 # NV FY2026–27 季度（百万美元）缩到「亿元」量级（÷1000），毛利率不受缩放影响。
 NV_Q = dict(pr=[44.062, 46.743, 57.006, 68.127], pc=[17.394, 12.890, 15.157, 17.034],
             cr=[81.615, 96.221], cc=[20.458, 24.079])
-MODE_LBL = PFX + "营业成本外推方式（0=按年初至今同比 1=按本年已公布季度毛利率）"
+MODE_LBL = PFX + "营业成本外推方式（0=按营业成本最近一季同比 1=按本年已公布季度毛利率）"
 
 
 @pytest.fixture(scope="module")
@@ -352,7 +352,7 @@ def cal_nv(cal):
     it.update(q_prev_rev=NV_Q["pr"], q_prev_cogs=NV_Q["pc"], q_cur_rev=NV_Q["cr"], q_cur_cogs=NV_Q["cc"],
               rev=sum(NV_Q["cr"]), cogs=sum(NV_Q["cc"]), gm=1 - sum(NV_Q["cc"]) / sum(NV_Q["cr"]),
               **{k: q[k] for k in ("k", "g_rev", "g_cogs", "est_rev", "est_cogs", "fy_rev", "fy_cogs",
-                                   "cogs_mode", "one_off", "gm_ytd")})
+                                   "cogs_mode", "one_off", "gm_ytd", "fade")})
     it["share"] = it["rev"] / it["fy_rev"]
     return c
 
@@ -386,18 +386,18 @@ def test_未触发时方式行为0且写按同比(cal, tmp_path):
     a = load_workbook(_build(cal, tmp_path))["1_假设"]
     m = _rowmap(a)
     assert a.cell(m[MODE_LBL], 2).value == 0
-    assert "按年初至今同比" in str(a.cell(m[MODE_LBL], 6).value)
+    assert "最近一季同比" in str(a.cell(m[MODE_LBL], 6).value)
 
 
 def test_旧工作簿没有方式行时按同比验算不报错(cal, tmp_path):
     p = _build(cal, tmp_path)
     wb = load_workbook(p)
     a = wb["1_假设"]
-    a.cell(_rowmap(a)[MODE_LBL], 1).value = None          # 模拟 2026-12-02 之前的工作簿
+    a.cell(_rowmap(a)[MODE_LBL], 1).value = a.cell(_rowmap(a)[B.FADE_LBL], 1).value = None          # 模拟 2026-12-02 之前的工作簿
     wb.save(p)
     it = V.read_inputs(str(p))["it"]
     assert it["cogs_mode"] == 0
-    assert it["fy_cogs"] == pytest.approx(cal["interim"]["fy_cogs"], rel=1e-6)
+    assert (it["fy_rev"], it["fy_cogs"]) == pytest.approx((426.596379, 293.204492), abs=1e-3)   # 旧规则当时的结果
 
 
 def test_方式行被清空时验算报出而不崩溃(cal_nv, tmp_path):
@@ -415,8 +415,7 @@ def _sec3_title(ws):
 
 
 def test_第三节标题随外推方式变化(cal, cal_nv, tmp_path):
-    """NVDA-1202 实跑：方式 = 1 时标题仍写「其余季度按年初至今同比外推」，与方式行对不上。"""
     t1 = _sec3_title(load_workbook(_build(cal_nv, tmp_path, "nv.xlsx"))["1_假设"])
     assert "营业成本按本年已公布季度毛利率外推" in t1 and "一次性项目" in t1
     t0 = _sec3_title(load_workbook(_build(cal, tmp_path, "c.xlsx"))["1_假设"])
-    assert "其余季度按年初至今同比外推" in t0 and "已公布季度毛利率" not in t0
+    assert "其余季度按最近一季同比逐季打折外推" in t0 and "已公布季度毛利率" not in t0

@@ -6,6 +6,6 @@ openpyxl>=3.1,<4
 PyMuPDF>=1.24.3,<2      # 代码用 `import pymupdf`，1.24.3 起提供
 pandas>=2.2,<4
 numpy>=2.1,<3
-akshare>=1.18
+akshare>=1.18,<1.20     # 1.20 起改了函数名和参数名，A 股取数会全部失败（2026-12-27 实测）；要升级先改 ashare-dcf/ashare_data.py
 formulas>=1.2,<2
 scipy>=1.11,<2          # 相对估值回归的 t 分位；此前只作为 formulas 的传递依赖被装上

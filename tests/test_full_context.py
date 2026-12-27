@@ -1356,11 +1356,11 @@ def test_批准前就要告诉人首年会被锚定():
 
 
 def test_横幅讲清季度估算规则_三档相同():
-    """2026-10-18 起首年按季度估算：已公布季度用实际，其余按年初至今同比外推，
+    """2026-10-18 起首年按季度估算：已公布季度用实际，其余按最近一季同比外推，
     三档相同。横幅要把规则和两个同比写出来，不再提「占全年营收比重」。"""
     from ir_agent import full
     txt = full._anchor_banner(_cal_with_interim(), ["2026E", "2027E"])
-    assert "Q1–Q2" in txt and "年初至今同比" in txt and "三档相同" in txt
+    assert "Q1–Q2" in txt and "最近一季同比" in txt and "三档相同" in txt
     assert "+50.05%" in txt and "+40.26%" in txt, "营收与营业成本的同比都要写出来"
     assert "占全年营收比重" not in txt and "Base 档" not in txt
 

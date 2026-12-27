@@ -17,6 +17,7 @@ import numpy as np
 from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter as CL
+import nol
 
 SHEET = "8_蒙特卡洛"
 NAVY="1F4E79"; LBLUE="D9E1F2"; GREY="F2F2F2"; YEL="FFF2CC"; ORG="FCE4D6"
@@ -132,6 +133,7 @@ def simulate(inp: dict, P: dict) -> dict:
                         -o["应付票据及应付账款"]-o["其他流动负债"])
     MY=D["期中折现开关"]; pv=np.zeros(n); fcff1=None; cum=1.0
     X=_V.weights(inp); tt=D["终值所得税率 t_term"]
+    owed=nol.Pool(G,inp.get("ver",1)>=nol.VERSION)
     for t in range(ny):
         if anchored and t==0:
             rev=np.full(n, o["基期营业总收入"]*(1+g_live[0]))
@@ -150,7 +152,7 @@ def simulate(inp: dict, P: dict) -> dict:
         rdx=rev*rd_live[t]; rdam=rda/RDL; rda=rda+rdx-rdam
         ar,iv,oca,ap,ocl=_V.nwc_parts(inp,rev,cogs,t+1)
         nwc=ar+iv+oca-ap-ocl
-        fcff=ebit*(1-(tax+(tt-tax)*X[t]))+dep+amt-capex-(nwc-nwc_prev)+ncx; nwc_prev=nwc
+        fcff=ebit-owed.tax(ebit,tax+(tt-tax)*X[t])+dep+amt-capex-(nwc-nwc_prev)+ncx; nwc_prev=nwc
         if t==0: fcff1=fcff.copy()
         wy=W+(WT-W)*X[t]; cum=cum*(1+wy); df=(1+wy)**(0.5*MY)/cum
         pv+=fcff*df
