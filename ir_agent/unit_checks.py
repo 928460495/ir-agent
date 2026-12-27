@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from ir_agent import sentences as S
-from ir_agent.formula import BASE, PREV, TARGET_CN, FormulaError, evaluate
+from ir_agent.formula import BASE, MIN, PREV, TARGET_CN, FormulaError, one_year, year0
 
 _PP = {"pp", "百分点", "个百分点"}
 _RATIO = {"变化率", "比率", "比例", "小数", "占比", "增速"}
@@ -57,6 +57,7 @@ class Issue:
     why: str
 
 
+TARGET_KEY = {cn: t for t, cn in TARGET_CN.items()}
 _DEG = {"pp": 1, "ratio": 0, "bp": 2}
 _HUNDREDS = {Decimal(100): 1, Decimal(10000): 2, Decimal("0.01"): -1, Decimal("0.0001"): -2}
 
@@ -95,6 +96,13 @@ class _Walk:
     def deg(self, node):
         if isinstance(node, ast.UnaryOp):
             return self.deg(node.operand)
+        if isinstance(node, ast.Call) and node.func.id == MIN:      # 两项要能比大小：次数不同就是单位不同
+            got = [(a, self.deg(a)) for a in node.args]
+            if any(d is None for _, d in got):
+                return None
+            lo = min(d for _, d in got)
+            self.bad += [(a, d - lo) for a, d in got if d > lo]
+            return lo
         if isinstance(node, ast.Call):
             return self.name(node.args[0].id)
         if node in self.read:
@@ -125,7 +133,7 @@ class _Walk:
 
 def _names_in(node) -> list[str]:
     return list(dict.fromkeys(n.id for n in ast.walk(node)
-                              if isinstance(n, ast.Name) and n.id not in (PREV, BASE)))
+                              if isinstance(n, ast.Name) and n.id not in (PREV, BASE, MIN)))
 
 
 def _readable(fm, model) -> bool:
@@ -147,7 +155,7 @@ def formula_issues(model) -> list[Issue]:
     if model is None or getattr(model, "legacy", False):
         return []
     out = []
-    for target, fm in model.formulas.items():
+    for target, fm in ((TARGET_KEY.get(n, n), f) for n, f in model.named().items()):
         w = _Walk(fm, model)
         top = w.deg(fm.tree)
         if (w.bad or top) and _readable(fm, model):
@@ -203,7 +211,7 @@ def verdicts(model, draft: str) -> list:
             at_factor.setdefault(M._fields(h.group(1))[0], k)
         elif (h := M._FORMULA.search(sent.text)):
             lhs = h.group(1).replace("＝", "=").partition("=")[0].strip()
-            at_formula.setdefault(M._FORMULA_TARGETS.get(lhs), k)
+            at_formula.setdefault(M._FORMULA_TARGETS.get(lhs, lhs), k)
     out = []
     for f in model.factors:
         if family(f.unit) is None:
@@ -305,15 +313,26 @@ def row_verdicts(draft: str, model) -> list:
 BIG = Decimal("0.3")          # 忘除以 100 时动一格是 100% 上下；份额很小的因子正常也有一两成，不能算
 
 
+def _last_year(model, prev: dict, revenue, margin) -> dict | None:
+    """第 0 年的数：因子基期值、各业务线的起点、报表的营收与毛利率。业务线的起点算不出来时为 None。"""
+    try:
+        lines = year0(model, prev, base_margin=Decimal(margin)) if model.lines else prev
+    except (FormulaError, KeyError, ArithmeticError):
+        return None
+    return {**lines, "营收": Decimal(revenue), "毛利率": Decimal(margin)}
+
+
 def hints(model, cur: dict, *, prev: dict, revenue, margin) -> list[str]:
     """每个因子动一格（百分点 1、比率 0.01、其他 1%），看营收与毛利率动多少。算不动就不提示。"""
     if model is None or getattr(model, "legacy", False) or len(model.formulas) < 2:
         return []
-    consts = {c.name: c.value for c in model.constants}
-    last = {**prev, "营收": Decimal(revenue), "毛利率": Decimal(margin)}
+    last = _last_year(model, prev, revenue, margin)
+    if last is None:
+        return []
 
     def run(c, before=last):
-        return tuple(evaluate(model.formulas[t], c, before, before, consts) for t in ("revenue", "gross_margin"))
+        got = one_year(model, c, before, before)
+        return got["营收"], got["毛利率"]
 
     out = []
     try:
@@ -363,12 +382,13 @@ def _same_rows(a, model, cur: dict, *, prev: dict, revenue, margin) -> list[str]
     for r in a.rows:
         if r.factor_key:
             vals.setdefault(r.factor_key, {})[r.year] = (r.bear, r.base, r.bull)
-    consts = {c.name: c.value for c in model.constants}
-    last = {**prev, "营收": Decimal(revenue), "毛利率": Decimal(margin)}
+    last = _last_year(model, prev, revenue, margin)
+    if last is None:
+        return []
 
     def run(f, step):
-        c = {**cur, f.short: cur[f.short] + step}
-        return tuple(evaluate(model.formulas[t], c, last, last, consts) for t in ("revenue", "gross_margin"))
+        got = one_year(model, {**cur, f.short: cur[f.short] + step}, last, last)
+        return got["营收"], got["毛利率"]
 
     out = []
     fs = [f for f in model.factors if any(any(v) for v in vals.get(f.key, {}).values())]

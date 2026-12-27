@@ -741,12 +741,12 @@ def factor_brief(meth, year_frame: str = "") -> str:
     mode = getattr(model, "mode", "")
     if mode:
         lines.append(f"- 模式：{mode}" + {"变化": "（因子是变动量，参照点见每条公式下的注明）",
-                                         "水平": "（因子是当年的水平值）"}.get(mode, ""))
-    for target in ("revenue", "gross_margin"):
-        text = model.describe(target) if model is not None else ""
+                                         "水平": "（因子是当年的水平值）",
+                                         "分业务线": "（公式里读 上期(…) 的线，因子是变动量；其余的线，因子是当年的水平值）"}.get(mode, ""))
+    for text in (model.explain() if model is not None else []):
         if text:
             lines.append(f"- {_clean(text)}")
-            if mode == "变化" and (ref := _reference(text)):
+            if mode != "水平" and (ref := _reference(text)):
                 lines.append(f"  {ref}")
     for c in getattr(model, "constants", None) or []:
         lines.append(f"- 常量 {_clean(c.name)} = {c.value}")

@@ -239,3 +239,75 @@ class TestLegacy:
         p = simulate(m, {"增量": [D(0), D(1)]}, base_revenue=D(1),
                      base_margin=D("0.2"), anchor_y1=D("0.3"))
         assert p.margin == [D("0.2"), D("0.31")]
+
+
+# ── 分业务线（2026-12-27）与 min ────────────────────────────────────
+
+from ir_agent import formula as F  # noqa: E402
+
+
+def _by_line(decls, forms, short=(), consts=(), margin=""):
+    from ir_agent.drivers import Factor
+    fs = [Factor(key=f"k_{s}", label=s, unit="x", short=s) for s in short]
+    cs = [F.Constant(n, D(v), "测试") for n, v in consts]
+    names = set(short) | {n for n, _ in consts}
+    lines = F.build_lines([(n, D(r), None if m is None else D(m), "年报") for n, r, m in decls], forms, names)
+    m = F.FormulaModel(mode=F.BY_LINE, factors=fs, constants=cs, lines=lines,
+                       formulas=F.total_formulas(lines, margin, names))
+    m.validate()
+    return m
+
+
+def test_两条业务线各自算_公司营收相加_毛利率按收入加权():
+    m = _by_line([("汽车", 80, ".2"), ("储能", 20, ".3")],
+                 {"营收_汽车": "上期(营收_汽车) * (1 + 车增速)", "毛利率_汽车": "上期(毛利率_汽车) + 车毛利变动 / 100",
+                  "营收_储能": "装机 * 单价", "毛利率_储能": "1 - 单位成本 / 单价"},
+                 ("车增速", "车毛利变动", "装机", "单价", "单位成本"))
+    assert {f.short for f in m.needs_base()} == {"装机", "单价", "单位成本"}
+    p = F.simulate(m, {"车增速": [D(".1"), D(0)], "车毛利变动": [D(1), D(0)], "装机": [D(20), D(40)],
+                       "单价": [D(2), D(2)], "单位成本": [D("1.4"), D(1)]},
+                   base_factors={"装机": D(10), "单价": D(2), "单位成本": D("1.4")})
+    assert p.revenue0 == 100 and p.margin0 == D(".22")
+    assert p.revenue == [128, 168] and p.lines["储能"]["revenue"] == [20, 40, 80]
+    assert p.margin == [(88 * D(".21") + 40 * D(".3")) / 128, (88 * D(".21") + 80 * D(".5")) / 168]
+
+
+def test_还没有收入的业务从零开始():
+    m = _by_line([("主业", 100, None), ("新品", 0, None)],
+                 {"营收_主业": "上期(营收_主业) * (1 + g)", "营收_新品": "上期(营收_新品) + 新增"}, ("g", "新增", "pp"),
+                 margin="上期(毛利率) + pp / 100")
+    p = F.simulate(m, {"g": [D(0)] * 2, "新增": [D(0), D(50)], "pp": [D(1)] * 2}, base_margin=D(".4"))
+    assert p.growth == [0, D(".5")] and p.margin == [D(".41"), D(".42")]
+
+
+def test_销量不超过产能():
+    m = _by_line([("板", 60, None), ("其他", 5, None)],
+                 {"营收_板": "min(需求, 产能 * 最高利用率) * 单价", "营收_其他": "上期(营收_其他)"},
+                 ("需求", "产能", "单价", "pp"), [("最高利用率", ".9")], margin="上期(毛利率) + pp / 100")
+    p = F.simulate(m, {"需求": [D(80), D(200)], "产能": [D(100), D(100)], "单价": [D(1)] * 2, "pp": [D(0)] * 2},
+                   base_factors={"需求": D(60), "产能": D(100), "单价": D(1)}, base_margin=D(".2"))
+    assert p.lines["板"]["revenue"] == [60, 80, 90]
+    assert ("fn", "MIN") in m.lines[0].revenue.tokens() and ("sep", ",") in m.lines[0].revenue.tokens()
+
+
+def test_后面的业务线可以用前面算好的():
+    m = _by_line([("设备", 100, None), ("服务", 20, None)],
+                 {"营收_设备": "上期(营收_设备) * (1 + g)", "营收_服务": "上期(营收_服务) + 营收_设备 * 挂载率"},
+                 ("g", "挂载率", "pp"), margin="上期(毛利率) + pp / 100")
+    assert {f.short for f in m.factors_of("revenue")} == {"g", "挂载率"}
+    assert F.simulate(m, {"g": [D(".1")], "挂载率": [D(".1")], "pp": [D(0)]}, base_margin=D(".2")).revenue == [141]
+
+
+@pytest.mark.parametrize("decls, forms, margin, why", [
+    ([("A", 1, ".1"), ("B", 1, ".1")], {"营收_A": "g", "毛利率_A": "g", "营收_B": "g"}, "", "B 没写"),
+    ([("A", 1, ".1")], {"营收_A": "g"}, "", "缺少毛利率"),
+    ([("A", 1, ".1")], {"营收_A": "g", "毛利率_A": "g"}, "g", "不要再写"),
+    ([("A", 1, ".1"), ("B", 1, ".1")], {"营收_A": "营收_B", "营收_B": "g"}, "g", "还没算出来"),
+    ([("A", 1, ".1")], {"营收_A": "g", "营收_C": "g"}, "g", "没有对应"),
+    ([("A", 1, ".1")], {}, "g", "缺营收公式"),
+    ([("A", 1, ".1")], {"营收_A": "min(g)"}, "g", "至少要有两项"),
+    ([("A", 1, ".1")], {"营收_A": "max(g, 1)"}, "g", "不提供 max"),
+])
+def test_业务线写错时说清哪里错(decls, forms, margin, why):
+    with pytest.raises(F.FormulaInvalid, match=why):
+        _by_line(decls, forms, ("g",), margin=margin)

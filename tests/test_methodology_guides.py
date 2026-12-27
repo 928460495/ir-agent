@@ -20,14 +20,14 @@ def _block():
 def test_指引段插在举例之后_第三步之前():
     p = methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519", guides=_block())
     i = p.index("本行业交易所要求披露的经营数据")
-    assert p.index("· 金融：") < i < p.index("**第三步")
+    assert p.index("· 资产管理") < i < p.index("**第三步")
 
 
 def test_不给指引时提示词与改前逐字相同():
     before = methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519")
     assert methodology.build_prompt("食品饮料-白酒Ⅱ-白酒Ⅲ", "600519", guides="") == before
     assert "本行业交易所要求披露的经营数据" not in before
-    assert "· 金融：生息资产、净息差、管理资产规模、费率\n\n**第三步" in before
+    assert "· 资产管理、交易所、支付：管理规模或交易量 × 费率\n\n**第三步" in before
 
 
 def test_审核清单随指引段出现与消失():

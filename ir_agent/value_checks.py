@@ -11,7 +11,7 @@ import copy
 import re
 
 KEY = "ideas"
-FORMAT = "参考项: <业务名> | <第10年营收> | <做成后的营业利润率> | <做成的概率> | <理由与依据>"
+FORMAT = "参考项: <业务名> | <第10年营收> | <做成后的营业利润率> | <做成的概率> | <主预测以外还要再投入多少> | <理由与依据>"
 _LINE = re.compile(r"^\s*(?:[-*]\s*)?\**参考项\**\s*[:：]\s*(.+?)\s*$")
 DECLINE = -0.05                    # 营收下降情景：第二年起每年的增速
 _FIELDS = ("name", "revenue", "margin", "prob", "note")
@@ -32,9 +32,11 @@ def clean(items) -> list[dict]:
         try:
             d = dict(name=str(x["name"]).strip(), revenue=float(x["revenue"]), margin=float(x["margin"]),
                      prob=float(x["prob"]), note=str(x.get("note") or "").strip())
+            if x.get("spend") is not None:              # 2026-12-27 起；旧文件没有
+                d["spend"] = float(x["spend"])
         except (KeyError, TypeError, ValueError):
             continue
-        if d["name"] and d["revenue"] > 0 and -1 < d["margin"] < 1 and 0 <= d["prob"] <= 1:
+        if d["name"] and d["revenue"] > 0 and -1 < d["margin"] < 1 and 0 <= d["prob"] <= 1 and d.get("spend", 0) >= 0:
             out.append(d)
     return out
 
@@ -49,7 +51,9 @@ def split_ideas(text: str, unit: str) -> tuple[str, list[dict], list[str]]:
             continue
         p = [c.strip().strip("`") for c in m.group(1).split("|")]
         rev = _revenue(p[1], unit) if len(p) > 1 else None
-        one = clean([dict(name=p[0], revenue=rev, margin=_num(p[2]), prob=_num(p[3]), note=" | ".join(p[4:]))]) \
+        spend = _revenue(p[4], unit) if len(p) > 5 else None      # 没写再投入（旧写法五段）→ 说明里写明没有扣
+        one = clean([dict(name=p[0], revenue=rev, margin=_num(p[2]), prob=_num(p[3]), spend=spend,
+                          note=" | ".join(p[4 if spend is None else 5:]))]) \
             if len(p) >= 4 and None not in (rev, _num(p[2]), _num(p[3])) and "%" in p[2] and "%" in p[3] else []
         if one:
             got += one
@@ -74,8 +78,9 @@ def prompt(us: bool) -> str:
     return "\n".join([
         "**还没成形的业务（可选，只展示，不进估值）**",
         "如果市场很看重某项还没有像样营收的业务（例如无人驾驶、机器人），不要把它塞进营收增速，另起一行写在这里；没有就不写。"
-        "代码会算出它做成后每股值多少、乘上概率以后是多少，放在表里供参考。",
-        f"`{FORMAT}`（营收写成「300 {unit}」，利润率与概率带 %）",
+        "代码会算出它做成后每股值多少、乘上概率、减去再投入以后是多少，放在表里供参考。分解式里列了「新业务」的，每个都要写。",
+        f"`{FORMAT}`（营收与再投入写成「300 {unit}」，利润率与概率带 %；"
+        "再投入只写主预测的研发费用、资本开支里还没有算进去的部分，都算进去了写「0 {unit}」）",
     ])
 
 
@@ -114,7 +119,7 @@ def _decline(V, inp: dict) -> float:
 
 
 def _ideas(items: list[dict], inp: dict, dv: dict, unit: str, money: str) -> list[dict]:
-    """第 10 年的利润按主模型同一套终值口径折成今天的每股价值，再乘概率。没有算成形之前的投入，因此偏高。"""
+    """第 10 年的利润按主模型同一套终值口径折成今天的每股价值，再乘概率，减去再投入（按第 5 年折现；投了不一定做成，所以不乘概率）。"""
     D = inp["dcf"]
     tt, g, w = D["终值所得税率 t_term"], D["永续增长率 g"], dv["wacc"]
     wt, roic = dv.get("wacc_term") or w, dv["roic"]
@@ -124,9 +129,12 @@ def _ideas(items: list[dict], inp: dict, dv: dict, unit: str, money: str) -> lis
         nopat = x["revenue"] * x["margin"] * (1 - tt)
         v = nopat * (1 + g) * max(0.0, 1 - g / roic) / (wt - g) if roic > 0 and wt > g else 0.0
         full = v / (1 + w) ** 10 / sh
-        out.append(dict(name=x["name"], ps=full * x["prob"],
+        spend = x.get("spend")
+        cost = (spend or 0.0) / (1 + w) ** 5 / sh
+        less = "没有扣前期投入，偏高。" if spend is None else f"减去主预测以外的再投入 {spend:,.0f} {unit}（每股 {cost:.2f} {money}）。"
+        out.append(dict(name=x["name"], ps=full * x["prob"] - cost,
                         text=f"第 10 年营收 {x['revenue']:,.0f} {unit}、营业利润率 {x['margin']:.0%}，做成时每股 {full:.2f} {money}，"
-                             f"× 概率 {x['prob']:.0%}。没有扣前期投入，偏高。{x['note']}"))
+                             f"× 概率 {x['prob']:.0%}。{less}{x['note']}"))
     return out
 
 

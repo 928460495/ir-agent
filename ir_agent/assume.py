@@ -30,7 +30,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 
-from ir_agent import gaps
+from ir_agent import formula as _formula, gaps
 from ir_agent.basis import Basis, BasisKind, InvalidBasis, validate
 from ir_agent.formula import (chains_revenue, FormulaError, FormulaInvalid, FormulaModel,
                               as_model, evaluate, flat_factors, from_decomps,
@@ -335,7 +335,13 @@ def _model_to_dict(m: FormulaModel) -> dict:
             "constants": [{"name": c.name, "value": str(c.value),
                            "source": c.source} for c in m.constants],
             "formulas": {t: fm.text for t, fm in m.formulas.items()},
-            "history": list(m.history)}
+            "history": list(m.history),
+            **({"lines": [{"name": x.name, "base_revenue": str(x.base_revenue),
+                           "base_margin": None if x.base_margin is None else str(x.base_margin), "source": x.source,
+                           "revenue": x.revenue.text, "gross_margin": x.margin.text if x.margin else ""}
+                          for x in m.lines]} if m.lines else {}),
+            **({"ventures": [{"name": v.name, "spend": v.spend, "why": v.why, "source": v.source}
+                             for v in m.ventures]} if m.ventures else {})}
 
 
 def _model_from_dict(d: dict) -> FormulaModel:
@@ -349,11 +355,20 @@ def _model_from_dict(d: dict) -> FormulaModel:
               for c in d.get("constants") or []]
     declared = {f.short for f in factors} | {c.name for c in consts}
     try:
+        saved, texts = d.get("lines") or [], d.get("formulas") or {}
+        lines = _formula.build_lines(
+            [(x["name"], Decimal(x["base_revenue"]), None if x.get("base_margin") is None else Decimal(x["base_margin"]),
+              x.get("source", "")) for x in saved],
+            {pre + x["name"]: x[key] for x in saved
+             for pre, key in ((_formula.LINE_REV, "revenue"), (_formula.LINE_GM, "gross_margin")) if x.get(key)}, declared)
+        # 分业务线时公司合计由代码写，不读存下来的那两条；各线没有毛利率时，公司毛利率那条是人写的
+        formulas = (_formula.total_formulas(lines, "" if lines[0].margin else texts.get("gross_margin", ""), declared) if lines
+                    else {t: parse_formula(txt, t, declared) for t, txt in texts.items()})
         m = FormulaModel(
-            mode=d.get("mode", ""), factors=factors, constants=consts,
-            formulas={t: parse_formula(txt, t, declared)
-                      for t, txt in (d.get("formulas") or {}).items()},
-            history=tuple(str(x) for x in d.get("history") or ()))
+            mode=d.get("mode", ""), factors=factors, constants=consts, formulas=formulas,
+            history=tuple(str(x) for x in d.get("history") or ()), lines=lines,
+            ventures=[_formula.Venture(v["name"], v.get("spend", ""), v.get("why", ""), v.get("source", ""))
+                      for v in d.get("ventures") or []])
         m.validate()
     except FormulaInvalid as e:
         raise AssumeFailed(f"判断项里的分解式已不合法：{e}　——请重跑第一阶段，"
@@ -742,9 +757,17 @@ class AssumptionSet:
         因子一张逐年表、三档逐年的合成结果、历史对账。"""
         m = self.model
         lines = [f"## 分解式（{m.mode}模式）", ""]
-        lines += [f"- {m.describe(t)}" for t in ("revenue", "gross_margin")
-                  if t in m.formulas]
+        lines += [f"- {x}" for x in m.explain()]
         lines.append("")
+        if m.lines:
+            lines += ["**业务线（上年实际）**", "", "| 业务线 | 上年营收 | 上年毛利率 | 出处 |", "| --- | --- | --- | --- |"]
+            lines += [f"| {x.name} | {_fmt_amt(x.base_revenue)} | "
+                      f"{'未披露' if x.base_margin is None else f'{x.base_margin:.1%}'} | {_esc_pipe(x.source)} |" for x in m.lines]
+            lines.append("")
+        if m.ventures:
+            lines += ["**单独列示的新业务（不在上面的公式里，也不计入主估值）**", ""]
+            lines += [f"- {v.name}：{v.spend}；{v.why}（{v.source}）" for v in m.ventures]
+            lines.append("")
         if m.constants:
             lines += ["**常量**", ""]
             lines += [f"- {c.name} = {c.value}（{c.source}）" for c in m.constants]
@@ -782,7 +805,8 @@ class AssumptionSet:
     def _describe_synthesis(self) -> list[str]:
         lines = ["## 合成结果（代码按公式算出，不是模型直接填的数）", ""]
         m = self.model
-        if m.mode == "变化" and self.base_margin is None:
+        if self.base_margin is None and (m.mode == "变化" or ("base", "毛利率") in m.formulas["gross_margin"].lagged()
+                                         or ("prev", "毛利率") in m.formulas["gross_margin"].lagged()):
             return lines + ["基期毛利率未知，暂无法显示合成结果——因子取值仍已"
                             "生效，只是这里算不出用于展示的数。", ""]
         try:
@@ -799,11 +823,31 @@ class AssumptionSet:
             lines.append(f"| {lab} | " + " | ".join(f"{x:.2%}" for x in g)
                          + " | " + " | ".join(f"{x:.2%}" for x in mg) + " |")
         lines.append("")
+        lines += self._describe_lines()
         lagged = {n for _, n in m.formulas["gross_margin"].lagged()}
         if self.margin_bases and "毛利率" not in lagged:
             lines += ["⚠ 首年锚定只影响第 1 年：毛利率公式不读 上期/基期(毛利率)，"
                       "第 2 年起承接不上锚定值。", ""]
         return lines
+
+    def _describe_lines(self) -> list[str]:
+        """分业务线时：中性档下每条线逐年的营收、增速、占比、毛利率 —— 看得出增长是哪条线带来的。"""
+        if not self.model.lines:
+            return []
+        p = _simulate(self, Case.BASE, self.base_margin)
+        n = len(p.revenue)
+        head = ["上年"] + [self._year_label(y) for y in range(n)]
+        out = ["**各业务线（中性档，锚定前）**", "", "| 业务线 | " + " | ".join(head) + " |", "| --- |" + " --- |" * (n + 1)]
+        total = [p.revenue0, *p.revenue]
+        for name, x in p.lines.items():
+            cells = []
+            for y, v in enumerate(x["revenue"]):
+                grow = f"，{v / x['revenue'][y - 1] - 1:+.1%}" if y and x["revenue"][y - 1] > 0 else ""
+                share = f"，占 {v / total[y]:.0%}" if total[y] else ""
+                gm = f"，毛利率 {x['margin'][y]:.1%}" if x["margin"][y] is not None else ""
+                cells.append(f"{_fmt_amt(v)}{grow}{share}{gm}")
+            out.append(f"| {name} | " + " | ".join(cells) + " |")
+        return out + ["每条线的增长都要与它自己所在行业的增速和份额对照：长得比行业快多少，份额就要涨多少。", ""]
 
     def _residual_lines(self, target: str) -> list[str]:
         info = self.residuals.get(target)
@@ -1321,7 +1365,28 @@ def year_frame_note(cal: dict | None, *, us: bool) -> str:
         line1 = f"{y1} 已有季报，但本次不锚定（{cal['interim_skip']}），第 1 年按判断填写。"
     else:
         line1 = f"{y1} 还没有已公布的季度，第 1 年按判断填写。"
-    return "\n".join([line0, line1, YEAR_FRAME_TAIL])
+    return "\n".join([line0, line1, YEAR_FRAME_TAIL, *_size_rate_note(rev, us), *_basis_notes(cal)])
+
+
+def _size_rate_note(rev, us: bool) -> list[str]:
+    """同等规模公司的历史增速（checks_sheet.GROWTH 那张表的 90% 分位）：判断五年增速是不是少见地快。"""
+    from ir_agent import dcf
+    if not rev or rev <= 0:
+        return []
+    try:
+        dcf._load(dcf.DEFAULT_DIR)          # 让估值引擎的目录可以导入
+    except dcf.DcfUnavailable:
+        return []
+    import checks_sheet as K
+    hit = [t for t in K.GROWTH["us" if us else "cn"] if rev >= t[0]][-1]
+    return [f"参照：历史上，起点营收与它相近的公司里，只有一成的五年营收复合增速超过 {hit[1]:.1%}。"]
+
+
+def _basis_notes(cal: dict) -> list[str]:
+    """财报取数时推算过、或口径与常见写法不同的项目：不说明，写分解式的人会按通常的含义理解「毛利率」。"""
+    got = ((cal.get("meta") or {}).get("diag") or {}).get("取数口径") or []
+    head = "这家公司的取数口径（下面说的「毛利率」按这里的含义理解，公式与同业比较都要一致）："
+    return [head, *(f"- {x}" for x in got)] if got else []
 
 
 def anchor_row_note(anchor: dict | None) -> str:
@@ -2326,8 +2391,9 @@ def _check_factors(a: AssumptionSet, years: int, decomps,
         a.margin_bases = margin_bases(a, base_margin, anchor)
         facts.problems += _monotonic_problems(a, base_margin, a.margin_bases)
         facts.problems += _anchor_split_problems(a, base_margin)
-        if m.mode == "水平":
+        if m.base_computed:
             _year0_reconcile(a, base_margin, given_margin, facts)
+        _venture_gaps(a, m, facts)
     except AssumeFailed as e:
         facts.blocking.append(str(e))
 
@@ -2345,17 +2411,32 @@ def _fmt_amt(v: Decimal) -> str:
     return s.rstrip("0").rstrip(".")
 
 
+def _venture_gaps(a: AssumptionSet, m: FormulaModel, facts: "Facts") -> None:
+    """分解式里列出的新业务，每个都要有一行「参考项」（概率、规模）；没有就告诉审核者。"""
+    have = {x["name"] for x in a.ideas}
+    lack = [v.name for v in m.ventures if not any(v.name in n or n in v.name for n in have)]
+    if lack:
+        facts.problems.append(f"分解式列出的新业务没有写「参考项」（第10年营收、利润率、概率）：{'、'.join(lack)}")
+
+
 def _year0_reconcile(a: AssumptionSet, base_margin: Decimal, given_margin: Decimal | None,
                      facts: "Facts") -> None:
     p = _simulate(a, Case.BASE, base_margin)        # 第 0 年由基期因子算出，与档位无关
     unit = "亿元"                                    # ir 只做 A 股：基期营收与工作簿都按亿元计
+    m = a._m()
+    how = m.mode if m.mode.endswith("线") else f"{m.mode}模式"
+    for ln in m.lines:                              # 业务线：由因子算出的上年营收，要等于声明的上年营收
+        got = p.lines[ln.name]["revenue"][0]
+        if abs(got - ln.base_revenue) > Y0_REV_FACT * max(abs(ln.base_revenue), abs(p.revenue0) / 10):
+            facts.problems.append(f"业务线「{ln.name}」按基期因子算出的上年营收是 {_fmt_amt(got)} {unit}，"
+                                  f"声明的上年营收是 {_fmt_amt(ln.base_revenue)} {unit}（请说明差在哪）")
     if p.revenue0 is not None:
         if a.base_revenue is None:
-            facts.problems.append("水平模式第 0 年合成营收：报表没有第 0 年营收，无法对账")
+            facts.problems.append(f"{how}第 0 年合成营收：报表没有第 0 年营收，无法对账")
         elif a.base_revenue != 0:
             dev = p.revenue0 / a.base_revenue - 1
             if abs(dev) > Y0_REV_FACT:
-                msg = (f"水平模式第 0 年合成营收 {_fmt_amt(p.revenue0)} {unit}，报表 "
+                msg = (f"{how}第 0 年合成营收 {_fmt_amt(p.revenue0)} {unit}，报表 "
                        f"{_fmt_amt(a.base_revenue)} {unit}，相差 {dev:+.1%}")
                 if abs(dev) > Y0_REV_BLOCK:
                     facts.blocking.append(f"{msg}：{_Y0_HINT}")
@@ -2364,7 +2445,7 @@ def _year0_reconcile(a: AssumptionSet, base_margin: Decimal, given_margin: Decim
     if p.margin0 is not None and given_margin is not None:
         diff = p.margin0 - Decimal(given_margin)
         if abs(diff) > Y0_GM_FACT:
-            msg = (f"水平模式第 0 年合成毛利率 {p.margin0:.2%}，报表 {Decimal(given_margin):.2%}，"
+            msg = (f"{how}第 0 年合成毛利率 {p.margin0:.2%}，报表 {Decimal(given_margin):.2%}，"
                    f"相差 {diff * 100:+.1f} 个百分点")
             if abs(diff) > Y0_GM_BLOCK:
                 facts.blocking.append(f"{msg}：{_Y0_HINT}")
@@ -2448,8 +2529,11 @@ PROMPT = """把前面的分析结论，落到 DCF 模型的判断项上。
 - **引文只能出自上面的「分析简报」**，摘要那几段不能引（它们不是正文）。
   拿不准就用账本占位符，那个一定核验得过。
 - 预测期每一年都要给，漏掉的年份会沿用模板默认值，而那不是你的判断。
-- 增速路径要讲得通：若你认为拐点在中后段，就让前段贴近当前现实，
-  不要直接外推行业中枢。
+- 增速路径要讲得通：前段贴近当前现实，不要直接外推行业中枢。
+- **周期行业**的最后两年要回到周期中段的价格和毛利率（中段 = 至少一个完整周期的平均），理由里写出
+  你取的是哪几年的平均；不要把上年的高点或低点延续五年。
+- **成长公司**的五年营收复合增速要与同等规模公司的历史对照（年份口径那一段给了 90% 分位）；
+  超过它时，写明为什么这家公司是例外。
 {number_rules}
 """
 
@@ -2573,11 +2657,20 @@ def _formula_head(m: FormulaModel, factor_data: dict,
     lines = [f"**本次按公式化分解填写（{m.mode}模式）。**",
              ("每个因子逐年填**变化**（增速、pp 变动…），营收与毛利率的第 0 年取账本。"
               if m.mode == "变化" else
+              "公式里读 上期(…) 的业务线，因子逐年填**变化**（增速）；其余的线，因子逐年填**水平**（量、价、产能…），"
+              "第 0 年由基期因子值代入公式算出。公司营收与毛利率由代码把各线相加、按收入加权。"
+              if m.lines else
               "每个因子逐年填**水平**（量、价、成本…），第 0 年的营收与毛利率由基期"
               "因子值代入公式算出。"),
              "", "公式："]
-    lines += [f"  {m.describe(t)}" for t in ("revenue", "gross_margin")
-              if t in m.formulas]
+    lines += [f"  {x}" for x in m.explain()]
+    if m.lines:
+        lines += ["", "业务线上年实际（营收、毛利率）：各线的增速要与它自己所在行业的增速、份额对得上，不要拿公司整体去比。"]
+        lines += [f"  {x.name}：{_fmt_amt(x.base_revenue)}，{'毛利率未披露' if x.base_margin is None else f'{x.base_margin:.1%}'}"
+                  f"（{x.source}）" for x in m.lines]
+    if m.ventures:
+        lines += ["", "单独列示的新业务（不在公式里）：" + "、".join(v.name for v in m.ventures)
+                  + "。**每个都要写一行「参考项」**，不要把它的收入放进上面任何一个因子。"]
     if m.constants:
         lines += ["", "常量："]
         lines += [f"  {c.name} = {c.value}（{c.source}）" for c in m.constants]
@@ -2969,6 +3062,14 @@ def _base_revenue_of(cal: dict) -> Decimal | None:
     return Decimal(str(v)) if v is not None else None
 
 
+def _line_block(x) -> dict:
+    """一条业务线 → 工作簿要的数。`given`：第 0 年直接取声明的数（公式读 上期/基期）；None = 由基期因子代入公式。"""
+    def part(fm, given):
+        return fm and {"tokens": [list(t) for t in fm.tokens()], "given": float(given) if fm.lagged() else None}
+    return {"name": x.name, "rev": x.rev, "gm": x.gm, "source": x.source,
+            "revenue": part(x.revenue, x.base_revenue), "margin": part(x.margin, x.base_margin)}
+
+
 def to_driver_block(a: AssumptionSet, cal: dict) -> dict:
     """AssumptionSet → ashare_build 要的 `drivers` 结构（schema 2，公式化）。
 
@@ -3018,6 +3119,7 @@ def to_driver_block(a: AssumptionSet, cal: dict) -> dict:
         "formulas": {t: [list(tok) for tok in fm.tokens()]
                      for t, fm in m.formulas.items()},
         "formula_text": {t: m.describe(t) for t in m.formulas},
+        **({"explain": m.explain(), "lines": [_line_block(x) for x in m.lines]} if m.lines else {}),
         "base": {"revenue": float(base_rev) if base_rev is not None else None,
                  "margin": float(base_margin),
                  "factors": {k: float(v.value) for k, v in a.base_values.items()}},

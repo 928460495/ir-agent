@@ -38,7 +38,7 @@ LEVELS = ("通过", "提醒", "致命", "待采集")
 UNANSWERED_LEVEL = "未作答"
 # 代码事实（2026-12-13 C 类）：代码核出、交审核者表态的问题，不计致命（见 review_loop.FACT）
 FACT_LEVEL = "事实"
-KINDS = ("模式", "因子", "正交", "公式", "常量", "账本", "覆盖", "覆盖·披露")
+KINDS = ("模式", "业务线", "因子", "正交", "公式", "常量", "账本", "覆盖", "覆盖·披露")
 # 提示词附了交易所行业披露指引段时才列（spec 2026-12-05 6.2）
 DISCLOSURE_ITEM = ("覆盖·披露", "因子是否优先使用了上面列明的经营数据；用了别的指标代替的，替代指标能否采到")
 # 提出者最多写几轮（统一审核循环，spec 5.6a / U6）：读不出来、代码致命、审核驳回都算一轮。
@@ -219,9 +219,13 @@ def fingerprint(dsl: str) -> str:
     return hashlib.sha256(dsl.strip().encode("utf-8")).hexdigest()[:16]
 
 
+# 分解式层面的四项检查（2026-12-27）：每家公司都要答，不分业务线的公司也要答「为什么一条就够」
+LINE_ITEMS = ("业务线是否齐全", "基期是否有一次性收入或处在周期高低点", "销量与产能、投资是否对得上", "有费用没收入的业务是否列出")
+
+
 def checklist(model, themes: list[str], disclosure: bool = False) -> list[tuple[str, str]]:
     """代码生成「必须作答的条目」（spec 二）。`themes` 为空时不列 [覆盖]；`disclosure` 为真时末尾加 [覆盖·披露]。"""
-    items: list[tuple[str, str]] = [("模式", "模式")]
+    items: list[tuple[str, str]] = [("模式", "模式"), *(("业务线", x) for x in LINE_ITEMS)]
     items += [("因子", f"{f.short}（{f.label}）") for f in model.factors]
     seen: set[tuple[str, str]] = set()
     for t in ("revenue", "gross_margin"):
@@ -231,8 +235,7 @@ def checklist(model, themes: list[str], disclosure: bool = False) -> list[tuple[
             if (a, b) not in seen:
                 seen.add((a, b))
                 items.append(("正交", f"{a} × {b}"))
-    items += [("公式", {"revenue": "营收", "gross_margin": "毛利率"}[t])
-              for t in ("revenue", "gross_margin") if t in model.formulas]
+    items += [("公式", x.partition(" = ")[0]) for x in model.written()]
     items += [("常量", c.name) for c in model.constants]
     items += [("账本", f"{f.short} [[{k}]]") for f in model.factors
               for k in dict.fromkeys(_KEY_AS_WRITTEN.findall(f.source_hint or ""))]
@@ -536,7 +539,7 @@ def extra_facts(model, *, ledger, as_of, sections=None, corpus=None,
                 themes=(), coverage_decl=()) -> str:
     """只给审核者看的、代码现算的事实（spec 二）。"""
     from ir_agent import gaps, methodology
-    from ir_agent.formula import FormulaError, evaluate
+    from ir_agent.formula import FormulaError, year0
 
     # 1. [[key]] 声明在账本里实际取到的值
     lines: list[str] = ledger_decl_lines(model, ledger=ledger, as_of=as_of)
@@ -560,9 +563,9 @@ def extra_facts(model, *, ledger, as_of, sections=None, corpus=None,
     from ir_agent import unit_checks
     if (same := unit_checks.shared_source_hints(model)):
         lines += ["", "【可能算重的因子】"] + [f"- {x}" for x in same]
-    # 4. 水平模式第 0 年试算
-    if model.mode == "水平":
-        lines += ["", "【水平模式第 0 年试算（账本基期值代入公式，与报表并排）】"]
+    # 4. 第 0 年试算（水平、分业务线）
+    if model.base_computed:
+        lines += ["", f"【{model.mode}第 0 年试算（账本基期值代入公式，与报表并排）】"]
         from ir_agent import assume
         base, lacking = {}, []
         for f in model.needs_base():
@@ -575,11 +578,10 @@ def extra_facts(model, *, ledger, as_of, sections=None, corpus=None,
             why = "；".join(f"{s}：{r}" for s, r in lacking)
             lines.append(f"- 缺 {'、'.join(s for s, _ in lacking)} 的基期值（{why}），无法试算")
         else:
-            consts = {c.name: c.value for c in model.constants}
             for t, cn, key, scale in (("revenue", "营收", "revenue", Decimal(10) ** 8),
                                       ("gross_margin", "毛利率", "gross_margin", 1)):
                 try:
-                    got = evaluate(model.formulas[t], base, None, base, consts)
+                    got = year0(model, base, base_margin=_latest_annual(ledger, "gross_margin", as_of))[cn]
                 except FormulaError as e:
                     lines.append(f"- {cn}：试算失败（{e}）")
                     continue
@@ -618,6 +620,16 @@ RULES = """你是研究总监，正在审核一份**驱动因子分解式**能�
 **每类要判什么**（下面用「类别名：」说明，作答时才写成 [类别]）：
 - 模式：选「变化」还是「水平」，与这个行业的特性、手里拿得到的资料是否相符；
   `路径:` 行声明的预测路径（自下而上 / 自上而下 / 混合）与因子是否一致，交叉验证能否执行。
+- 业务线（四项，每项都要给结论；引年报原文或账本占位符说明你查了哪里）：
+  · 业务线是否齐全：对照公司披露的产品、分部收入。收入占比超过 10%、增速或毛利率与其他业务明显不同、
+    或会让五年后收入相差 5% 以上的业务，没有单独成线就是致命。只有一种业务的公司不分线是对的。
+    资料里根本没有分业务的收入时判待采集。
+  · 基期是否有一次性收入或处在周期高低点：上年有一次性的授权费、大额补贴、处置收入却没从起点里剔除，致命；
+    商品、化工、航运、养殖、存储芯片、汽车这类周期公司，把高点或低点当常态往后推，致命。
+  · 销量与产能、投资是否对得上：制造、资源、公用事业公司，销量要以有效产能乘利用率上限为界，产能增加要有
+    对应的资本开支或在建工程。不适用的行业写「不适用」并判通过。
+  · 有费用没收入的业务是否列出：年报里写了在投钱、还没有像样收入的业务，要有一行「新业务:」；混进主业务的
+    公式里也不行。没有这类业务就判通过。
 - 因子：有无公开可查的口径；单位对不对；分母在公司内部还是外部（分母在内部的
   占比变动不等于营收变动）；现有资料能否支撑；是否进了公式；检索词是否过短或
   过泛（下面给了实际命中次数）。
@@ -626,7 +638,7 @@ RULES = """你是研究总监，正在审核一份**驱动因子分解式**能�
   引同一个季度数字），是资料问题，判提醒或待采集，不判致命。
 - 公式：量纲是否自洽（pp 换成变化率要除以上期水平、毛利率按小数计等）；能否
   算回营收与毛利率；`基期(·)`（相对基期累计）还是 `上期(·)`（逐年）与因子的填法
-  是否一致；因子个数是否合适（一个不叫分解，超过五个人核实不过来）；成本传导在营收与
+  是否一致；因子个数是否合适（每条业务线 1–4 个；全公司超过 12 个时，指出影响最小、该合并的那几个）；成本传导在营收与
   毛利率两边是否用同一个传导率。
 - 常量：数值与写的出处是否对得上。常量数值栏不能写占位符；取自账本的，数值照抄账本值、出处栏挂占位符
   `[[key@期间]]`（代码按账本值核对）。
@@ -698,6 +710,7 @@ def strip_bad_refs(text: str) -> str:
 
 def _checked_fields(line: str) -> str:
     """一行里要核数字的那部分文本（spec 5.6：「`常量:` 行的数值，以及 `因子:` 数据线索里的数字」）。
+    `业务线:` 行的上年营收、上年毛利率与出处同常量一样核。
 
     行首前缀（列表符号、编号、加粗、反引号）与解析器同一套（`methodology._FACTOR/_CONST`）。
     - `因子: 短名 | 完整名 | 单位 | 数据线索 | 检索词`：只核**数据线索**（名称、单位、检索词里的
@@ -714,7 +727,41 @@ def _checked_fields(line: str) -> str:
         if len(parts) < 3:
             return " | ".join(parts[1:3])
         return " | ".join(_attach_src_formula(parts[1], parts[2]))
+    if (h := M._LINE.search(line)):
+        parts = M._fields(h.group(1))
+        value, src = _attach_src_formula(parts[1], " | ".join(parts[3:])) if len(parts) > 3 else (" | ".join(parts[1:3]), "")
+        return " | ".join(x for x in (value, *parts[2:3], src) if x)
     return ""
+
+
+# 业务线加总与报表的差：营收超过 2% 就是漏了线或口径不对（分部间抵消并进「其他」，可以是负数）；
+# 毛利率差 2 个百分点交审核者说明，差 5 个百分点以上不能用
+LINE_SUM_TOL, LINE_GM_FACT, LINE_GM_FATAL = Decimal("0.02"), Decimal("0.02"), Decimal("0.05")
+
+
+def line_issues(model, ledger, as_of) -> list[Verdict]:
+    """业务线的上年营收加总、按收入加权的上年毛利率，与报表对账。"""
+    if model is None or not model.lines or ledger is None:
+        return []
+    out = []
+    scale, unit = Decimal(10) ** 8, "亿元"
+    rev, gm = _latest_annual(ledger, "revenue", as_of), _latest_annual(ledger, "gross_margin", as_of)
+    total = sum(ln.base_revenue for ln in model.lines)
+    if rev:
+        dev = total * scale / rev - 1
+        if abs(dev) > LINE_SUM_TOL:
+            out.append(Verdict("代码", "业务线加总 营收", "致命",
+                               f"各业务线上年营收合计 {total:,} {unit}，报表 {rev / scale:,.0f} {unit}，相差 {dev:+.1%}",
+                               suggest="补上漏掉的业务线，或并入「其他」；分部间抵消也并进「其他」（可以是负数）；同时核对单位",
+                               origin="code"))
+    if gm is not None and total and all(ln.base_margin is not None for ln in model.lines):
+        mix = sum(ln.base_revenue * ln.base_margin for ln in model.lines) / total
+        if abs(mix - gm) > LINE_GM_FACT:
+            out.append(Verdict("代码", "业务线加总 毛利率", "致命" if abs(mix - gm) > LINE_GM_FATAL else FACT_LEVEL,
+                               f"各业务线上年毛利率按收入加权是 {mix:.1%}，报表 {gm:.1%}",
+                               suggest="毛利率口径要与报表一致（扣的是营业成本，不是分部费用）；公司只披露分部营业利润的，"
+                                       "毛利率写「未披露」，改写公司合计的毛利率公式", origin="code"))
+    return out
 
 
 def _attach_src_formula(value: str, src: str) -> tuple[str, str]:
@@ -781,7 +828,7 @@ def code_issues(draft: str, hay: str, *, ledger=None, as_of=None, model=None) ->
                         " [[key@期间]]（数值栏不能写占位符）；算出来的常量，数值栏写结果、出处栏写"
                         "（算式：a ÷ b），操作数照抄原文，代码重算核对；或删去这个数字",
                 sentences=(k,), origin="code"))
-    return out + unit_checks.verdicts(model, draft)
+    return out + line_issues(model, ledger, as_of) + unit_checks.verdicts(model, draft)
 
 
 def propose_and_review(proposer, judge, *, industry: str, code: str,

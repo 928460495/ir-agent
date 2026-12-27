@@ -10,7 +10,7 @@ from ir_agent import methodology as M
 def test_examples_parse_both_markets(code="600519"):
     prompt = M.build_prompt("某行业", code)
     exs = M.examples_for(code)
-    assert len(exs) == 3
+    assert len(exs) == 4
     for ex in exs:
         assert ex in prompt
         m = M.parse(ex)

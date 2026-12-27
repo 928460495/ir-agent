@@ -56,7 +56,7 @@ def _eval_arith(wb, sheet, expr, _depth):
     对这种四则运算公式无能为力，会直接把公式字符串丢回去，下游 float()
     立刻炸掉。这里把公式里出现的单元格逐个换成其（可能还要跨表/递归解析
     出来的）数值，再对剩下的纯算式求值。只覆盖本项目自己生成的这类简单
-    算式——不支持函数调用等更复杂形式；解析不出来就返回 None，调用方按
+    算式与 MIN——不支持其他函数等更复杂形式；解析不出来就返回 None，调用方按
     老规矩原样返回公式字符串，不影响其余既有行为。
     """
     def repl(m):
@@ -73,7 +73,8 @@ def _eval_arith(wb, sheet, expr, _depth):
         raise
     except (TypeError, ValueError):
         return None
-    if not re.fullmatch(r"[0-9+\-*/().\s]+", text):
+    plain = text.replace("MIN(", "(")          # MIN 是唯一支持的函数（分解式的「销量不超过有效产能」）
+    if not re.fullmatch(r"[0-9+\-*/().,\s]+", plain) or ("," in text and plain == text):
         return None          # 残留非数字字符（如函数名）——不是我们支持的算式
     if "**" in text:
         # 显式拒绝乘方：白名单按字符放行 '*'，两个相邻就拼成 Python 的乘方
@@ -82,7 +83,7 @@ def _eval_arith(wb, sheet, expr, _depth):
         # 的大整数，把校验进程拖死。
         return None
     try:
-        return float(eval(text, {"__builtins__": {}}, {}))       # noqa: S307
+        return float(eval(text, {"__builtins__": {}}, {"MIN": min}))       # noqa: S307
     except Exception:
         return None
 

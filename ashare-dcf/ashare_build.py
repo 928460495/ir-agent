@@ -698,8 +698,8 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row, live_levels=False):
     r = 1
     ds.cell(r, 1, f"驱动因子分解（{drv['mode']}模式）").font = Font(bold=True, size=12)
     r += 1
-    for t in ("revenue", "gross_margin"):
-        txt = (drv.get("formula_text") or {}).get(t)
+    texts = drv.get("formula_text") or {}
+    for txt in drv.get("explain") or [texts.get("revenue"), texts.get("gross_margin")]:
         if txt:
             ds.cell(r, 1, txt).font = Font(size=9, color="808080"); r += 1
     r += 1
@@ -744,6 +744,10 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row, live_levels=False):
                 out.append("(")
             elif kind == "rp":
                 out.append(")")
+            elif kind == "fn":                     # 只有 MIN；它后面的括号是另外的记号
+                out.append(val)
+            elif kind == "sep":
+                out.append(",")
             elif kind == "name":
                 if val in const_row:
                     out.append(f"$B${const_row[val]}")
@@ -785,16 +789,33 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row, live_levels=False):
 
     rows = {"f": [], "rev": [], "growth": [], "gm": []}
     fm = drv["formulas"]
-    # 第 0 年的营收、毛利率：变化模式取账本（亿元），水平模式由基期因子代入公式。
+    lines = drv.get("lines") or []
+    # 业务线第 0 年：公式读 上期/基期 的取报表数（给定），其余由基期因子代入公式
+    for ln in lines:
+        for key, name, fmt in (("revenue", ln["rev"], "#,##0.00"), ("margin", ln["gm"], PCT)):
+            fx = ln[key]
+            if not fx:
+                continue
+            ds.cell(r, 1, f"基期 {name}").font = Font(size=10)
+            cc = ds.cell(r, 2)
+            if fx["given"] is None:
+                cc.value = "=" + ref(fx["tokens"], -1, "B", "base", rows); cc.font = F_FX
+            else:
+                cc.value = fx["given"]; cc.font = F_IN; cc.fill = P_Y
+            cc.number_format = fmt
+            ds.cell(r, 6, ln.get("source", "")).font = Font(size=9, color="808080")
+            base_row[name] = r; r += 1
+    # 第 0 年的营收、毛利率：变化模式取账本（亿元），水平、分业务线由公式算出。
     ds.cell(r, 1, "基期 营收（亿元）").font = Font(size=10, bold=True)
-    if drv["mode"] == "水平":
+    if drv["mode"] != "变化":
         ds.cell(r, 2, "=" + ref(fm["revenue"], -1, "B", "base", rows)).font = F_FX
     else:
         ds.cell(r, 2, base["revenue"]).font = F_IN
     ds.cell(r, 2).number_format = "#,##0.00"
     rows["rev0"] = r; r += 1
     ds.cell(r, 1, "基期 毛利率").font = Font(size=10, bold=True)
-    if drv["mode"] == "水平":
+    if drv["mode"] == "水平" or (drv["mode"] != "变化" and
+                                not any(k in ("prev", "base") for k, _ in fm["gross_margin"])):
         ds.cell(r, 2, "=" + ref(fm["gross_margin"], -1, "B", "base", rows)).font = F_FX
     else:
         ds.cell(r, 2, base["margin"]).font = F_IN
@@ -816,6 +837,15 @@ def _build_driver_sheet(wb, drv, YE, assum_ws, g_row, m_row, live_levels=False):
             ds.cell(r, 5, f["unit"]).font = Font(size=9, color="808080")
             frow[f["short"]] = r; r += 1
         rows["f"].append(frow)
+        for ln in lines:                           # 按计算顺序写，后面的线可以引用前面的
+            for key, name, fmt in (("revenue", ln["rev"], "#,##0.00"), ("margin", ln["gm"], PCT)):
+                if not ln[key]:
+                    continue
+                ds.cell(r, 1, f"{y} {name}（合成）").font = Font(size=10)
+                for ci, col in enumerate(_SCEN_COLS):
+                    cc = ds.cell(r, 2 + ci, "=" + ref(ln[key]["tokens"], yi, col, cases[ci], rows))
+                    cc.font = F_FX; cc.number_format = fmt
+                frow[name] = r; r += 1
         for key, label, toks, fmt in (("rev", "营收（合成）", fm["revenue"], "#,##0.00"),
                                       ("gm", "毛利率（合成）", fm["gross_margin"], PCT)):
             ds.cell(r, 1, f"{y} {label}").font = Font(size=10, bold=True)

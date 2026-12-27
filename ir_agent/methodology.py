@@ -23,10 +23,10 @@ from dataclasses import dataclass, field
 from ir_agent.drivers import (TARGET_LABEL, Decomposition,
                               DecompositionInvalid, Factor, Op, check_closure,
                               check_search_term)
-from ir_agent.formula import (MODES, RESERVED, TARGETS as _FORMULA_TARGETS,
-                              Constant, FormulaInvalid, FormulaModel,
+from ir_agent.formula import (BY_LINE, LINE_GM, LINE_REV, MODES, RESERVED, TARGETS as _FORMULA_TARGETS,
+                              Constant, FormulaInvalid, FormulaModel, Venture, build_lines,
                               flat_factors as _flat, from_decomps,
-                              parse_constant, parse_formula, valid_name)
+                              parse_constant, parse_formula, total_formulas, valid_name)
 from ir_agent.lineparse import keyed, pick
 
 _DECOMP = keyed("分解")
@@ -41,6 +41,9 @@ _CONST = keyed("常量")
 # 数值栏写成「0.438（算式：3.01 ÷ 6.87）」也读得出：算式交 numcheck 核，公式只代入结果（2026-12-14）
 _CONST_FORMULA = re.compile(r"\s*[（(]\s*算式\s*[:：].*$")
 _FORMULA = keyed("公式")
+_LINE = keyed("业务线")
+_VENTURE = keyed("新业务")
+_NO_MARGIN = re.compile(r"(?:未|没有|不)披露|无|[—–-]*")
 _HISTORY = keyed("历史")            # 因子与常量的历史取法，选填（见 `backtest`）
 _APPROACH = keyed("路径")
 
@@ -131,7 +134,7 @@ def _parse_formulas(text: str) -> Methodology:
     modes = [h.group(1).strip() for h in _MODE.finditer(text)]
     if len(modes) != 1:
         raise MethodologyFailed(
-            f"要有且只有一行「模式: 变化」或「模式: 水平」，得到 {len(modes)} 行")
+            f"要有且只有一行「模式: 变化」「模式: 水平」或「模式: {BY_LINE}」，得到 {len(modes)} 行")
     mode = pick(modes[0], list(MODES)) or modes[0]
     factors: list[Factor] = []
     keys: dict[str, str] = {}
@@ -169,23 +172,35 @@ def _parse_formulas(text: str) -> Methodology:
             raise MethodologyFailed(str(e)) from e
     declared = {f.short for f in factors} | {c.name for c in consts}
     formulas: dict = {}
+    of_lines: dict = {}
     for h in _FORMULA.finditer(text):
         lhs, sep, rhs = h.group(1).replace("＝", "=").partition("=")
         tgt = _FORMULA_TARGETS.get(lhs.strip())
+        if sep and tgt is None and lhs.strip().startswith((LINE_REV, LINE_GM)):
+            if lhs.strip() in of_lines:
+                raise MethodologyFailed(f"「{lhs.strip()}」的公式出现了不止一条 —— 只能给一条")
+            of_lines[lhs.strip()] = rhs
+            continue
         if not sep or tgt is None:
             raise MethodologyFailed(
-                f"公式一行应为「营收 = …」或「毛利率 = …」，得到 {h.group(1)!r}")
+                f"公式一行应为「营收 = …」「毛利率 = …」，分业务线时为「营收_<业务线名> = …」，得到 {h.group(1)!r}")
         if tgt in formulas:
             raise MethodologyFailed(
                 f"「{lhs.strip()}」的公式出现了不止一条 —— 只能给一条")
-        try:
-            formulas[tgt] = parse_formula(rhs, tgt, declared)
-        except FormulaInvalid as e:
-            raise MethodologyFailed(str(e)) from e
-    model = FormulaModel(mode=mode, factors=factors, constants=consts,
-                         formulas=formulas,
-                         history=tuple(h.group(1).strip() for h in _HISTORY.finditer(text)))
+        formulas[tgt] = rhs
+    decls = [_line_decl(h.group(1)) for h in _LINE.finditer(text)]
     try:
+        lines = build_lines(decls, of_lines, declared) if decls or of_lines else []
+        if lines:
+            if "revenue" in formulas:
+                raise FormulaInvalid("分业务线时公司营收由代码把各线相加，不要再写「营收 = …」")
+            formulas = total_formulas(lines, formulas.get("gross_margin", ""), declared)
+        else:
+            formulas = {t: parse_formula(rhs, t, declared) for t, rhs in formulas.items()}
+        model = FormulaModel(mode=mode, factors=factors, constants=consts,
+                             formulas=formulas, lines=lines,
+                             ventures=[_venture_decl(h.group(1)) for h in _VENTURE.finditer(text)],
+                             history=tuple(h.group(1).strip() for h in _HISTORY.finditer(text)))
         model.validate()
     except FormulaInvalid as e:
         raise MethodologyFailed(str(e)) from e
@@ -193,6 +208,28 @@ def _parse_formulas(text: str) -> Methodology:
     # 查，子项目二（2026-10-14）移交审核者 —— [公式] 判因子个数是否合适，[因子]
     # 判是否进了公式、检索词是否过短或过泛。代码只留会让计算或存储做不下去的。
     return Methodology(model=model)
+
+
+def _line_decl(raw: str) -> tuple:
+    """「汽车 | 5230 | 18.4% | [[…]]」→ (名字, 基期营收, 基期毛利率或 None, 出处)。"""
+    parts = _fields(raw)
+    if len(parts) < 4 or not parts[0] or not parts[1] or not parts[3]:
+        raise MethodologyFailed(
+            "业务线一行应为「名字 | 上年营收 | 上年毛利率（没披露写「未披露」） | 出处」，"
+            f"得到 {raw!r}")
+    try:
+        gm = None if _NO_MARGIN.fullmatch(parts[2]) else parse_constant(_CONST_FORMULA.sub("", parts[2]))
+        return parts[0], parse_constant(_CONST_FORMULA.sub("", parts[1])), gm, " | ".join(parts[3:])
+    except FormulaInvalid as e:
+        raise MethodologyFailed(f"业务线「{parts[0]}」：{e}") from e
+
+
+def _venture_decl(raw: str) -> Venture:
+    parts = _fields(raw)
+    if len(parts) < 4 or not all(parts[:4]):
+        raise MethodologyFailed(
+            f"新业务一行应为「名字 | 钱花在哪 | 为什么现在没有收入 | 出处」，得到 {raw!r}")
+    return Venture(*parts[:3], " | ".join(parts[3:]))
 
 
 def _check_name(name: str, what: str) -> None:
@@ -379,10 +416,19 @@ PROMPT = """你正在为一份 A 股公司研究报告做**方法论预研**。
 - **价**：**同口径**单价，即同一产品、同一规格的价格变化。
 - **结构**：高低价产品、不同地区或渠道的占比变化。平均单价上涨可能全部来自结构，没有一分是真提价。
   结构要单独作为因子，或者按板块分开预测，不能混进「价」里。
-- **先看板块**：分产品或分地区收入里，若各板块的增速或毛利率明显不同，先按板块拆（最多两三个板块，
-  其余并入「其他」）—— 板块占比的变化本身就驱动营收和毛利率。
+- **先列业务线**：先列出公司披露的全部业务线（分产品、分部、分地区收入）。收入占比超过 10%、增速或毛利率
+  与其他业务明显不同、或者会让五年后收入相差 5% 以上的，单独写一条线（用「分业务线」模式）。其余并入
+  「其他」，也要给自己的增速。各线相加必须等于上年总收入，分部间抵消并进「其他」。只有一种业务的公司不用分线。
+- **去掉一次性收入**：上年若有不会重复的收入（一次性授权费、大额补贴、处置项目），单独列一条线并让它归零，
+  或在公式里减掉，不要让它成为以后各年的起点。
+- **周期公司**（商品、化工、航运、养殖、存储芯片、汽车等）：先判断上年处在周期的高点还是低点。因子里要有
+  能回到周期中段的价格或毛利率：预测的最后两年回到中段，中段取至少一个完整周期（高点到高点）的平均。
+- **并购和汇率**：并购带来的收入、汇率折算的影响单独写因子或写进陷阱，不要算成自身增长。
+- **有费用、还没有像样收入的业务**（公司文件里写了在投钱，例如新产品线、无人驾驶、机器人）：不要塞进增速，
+  另写一行「新业务:」。它单独估值、单独列示，不计入主估值。
 - 因子尽量取本行业**公认、且公司实际披露**的经营指标。下面只是举例，按标的实际情况选：
-  · 制造：产能、产量、出货量、产能利用率、单价
+  · 制造：销量 × 单价，销量不能超过有效产能 × 最高利用率，写成 `min(需求量, 有效产能 × 最高利用率) × 单价`。
+    有效产能 = 年初产能 + 当年投产折算 − 检修停产；新增产能要与资本开支、在建工程对得上，数据线索里写出项目名和投产时间
   · 零售与餐饮：门店数、同店销售增长、坪效、客单价
   · 订阅与互联网：付费用户数、单用户收入、流失率
   · 运输物流：周转量、装载率、运价
@@ -390,7 +436,7 @@ PROMPT = """你正在为一份 A 股公司研究报告做**方法论预研**。
   · 医药：获批品种、终端用量、中标价
   · 建筑与地产：新签合同、在手订单、结算面积
   · 公用事业：装机容量、利用小时、核定电价或准许回报
-  · 金融：生息资产、净息差、管理资产规模、费率{guides}
+  · 资产管理、交易所、支付：管理规模或交易量 × 费率{guides}
 
 **第三步：拆毛利率** —— 按成本习性拆
 - **变动成本**（原材料、能源、外包加工、按量计费的服务）随量变化，看单位成本；**固定成本**（折旧、
@@ -409,37 +455,49 @@ PROMPT = """你正在为一份 A 股公司研究报告做**方法论预研**。
 季度毛利率外推。首年还没有报表时由判断项决定。第③步首年各因子按真实判断填，合成对不上锚定值时写一句
 锚定说明交审核者，不扭曲因子去凑；因子尽量选**季报、业绩快报、经营数据能观察到**的口径，让首年判断有数可依。
 
-然后先选**模式**（整份分解式只用一种）：
+然后先选**模式**：
 
 - **变化**：每个因子逐年填「变化」（增速、pp 变动……），公式描述「本年的变化 → 本年目标」。营收、
   毛利率的第 0 年取账本实际值。适合拿得到变化率、拿不到绝对量的行业。
 - **水平**：每个因子逐年填「水平」（出货量、单价、单位成本……），公式直接写目标的水平，代码用相邻
   两年算增速。第 0 年的营收、毛利率由各因子基期值代入公式算出（不用报表营收，分子分母同口径）。
   适合量价数据拿得到的行业。
+- **分业务线**：两条以上业务线各写各的公式，代码把营收相加、毛利率按收入加权，你不用写公司合计。每条线自己
+  选写法：公式里读 `上期(营收_X)` 的，因子填变化，起点是你写的上年营收；不读 上期/基期 的，因子填水平，起点由
+  基期因子算出（会与你写的上年营收对账）。上年收入为 0 的线只能用水平写法。
 
 再写路径、因子、常量与两条公式：
 
 ```text
-模式: <变化|水平>
+模式: <变化|水平|分业务线>
 路径: <自下而上|自上而下|混合> | <为什么选它> | <交叉验证的方式>
 因子: <短名> | <完整名> | <单位> | <数据线索> | <检索词>
 常量: <名字> | <数值> | <出处>
 公式: 营收 = <右边>
 公式: 毛利率 = <右边>
+业务线: <线名> | <上年营收> | <上年毛利率，没有披露写「未披露」> | <出处>
+公式: 营收_<线名> = <右边>
+公式: 毛利率_<线名> = <右边>
+新业务: <名字> | <钱花在哪、花了多少> | <为什么现在没有收入> | <出处>
 历史: <因子短名或常量名> | <同比|占比变动|占比|上年占比|原值|无历史> | <账本 key> | <说明>
 历史: <因子短名> | <年份> | <数值> | 「<原文>」
 ```
 
-尖括号连同里面的字一起换成你的内容。示例只示意格式与写法，三个分属不同行业，不要照抄：
+「业务线:」和带下划线的公式只在分业务线模式下写，这时不写「公式: 营收 = …」；各线都写了毛利率公式，就不写
+「公式: 毛利率 = …」；公司不披露各线毛利率时，各线都不写，只写公司合计的一条。「新业务:」没有就不写。
+
+尖括号连同里面的字一起换成你的内容。示例只示意格式与写法，四个分属不同行业，不要照抄：
 
 {examples}
 
 **公式怎么写**（代码只管能不能算；算得对不对，由审核者与人工门看）
 - 只能用加减乘除、括号、数字、因子短名、常量名，以及 `上期(名字)`（上一年的值）、`基期(名字)`
   （第 0 年的值）。名字可以是因子短名，也可以是 营收、毛利率 —— 但营收、毛利率只能写在
-  上期(…)/基期(…) 里。不提供 max、min、条件判断。
+  上期(…)/基期(…) 里。分业务线时，还可以引用已经写在前面的线（`营收_X`、`毛利率_X`）。
+- 可以用 `min(甲, 乙)` 取较小的一个，用来写产能、份额这类上限。不提供 max 和条件判断。
 - 短名不能含运算符、括号、空格，不能以数字开头。
-- 每条公式引用 2–5 个因子（一个不叫分解；超过五个人核实不过来）；声明了的因子都要进公式。
+- 每条业务线用 1–4 个因子（不分线的公司，每条公式 2–5 个）。全公司因子超过 12 个时，合并影响最小的。
+  声明了的因子都要进公式。
 - 因子的单位写清楚是哪一种：百分点（pp）、变化率、比率、金额或实物量；不要只写「%」「百分比」，代码分不清要不要 /100。
 - 毛利率按小数计（26.5% 是 0.265），pp 进公式要 /100。营收的单位是{revenue_unit}（只在你用到
   绝对金额时才要紧）。
@@ -456,11 +514,12 @@ PROMPT = """你正在为一份 A 股公司研究报告做**方法论预研**。
   账本里没有的写 `无历史 | — | <为什么>`，不要找一个不相干的序列充数。
 - 账本 key 照抄上面列出的，不写期间；「其余业务」写成相减，如 `revenue - seg_rev.product.<主业>`，减号两边留空格。常量写了取法，回算某一年时用上一年的值；算出的最新值必须与你写的常量一致。
 - 账本没有、公司逐年公布的数（销量、价格、出货量增速），一年一行写数值与原文；原文逐字照抄，找不到就不用。
+- 业务线自己的历史也写一行：`历史: 营收_X | 原值 | <该线收入的账本 key> | <说明>`，代码会逐条线对照。
 - 两三年对得上只说明公式和口径没写错，不要当作预测依据。
 
 **数字的写法**
 - 一律写阿拉伯数字，数值照抄原文，不四舍五入、不估算。
-- `常量:` 的数值栏与出处栏、`因子:` 的数据线索栏里的数字，代码都会拿去{src_filings}和语料原文里核，
+- `常量:`、`业务线:` 的数值栏与出处栏、`因子:` 的数据线索栏里的数字，代码都会拿去{src_filings}和语料原文里核，
   找不到会被退回；这几栏本身就是数据位，不必加 `⟨⟩` 标签（加了也认）。引号「」里照抄原文。
 - 常量取自账本时，数值栏照抄账本值（写 `34.52%` 这样的显示值或原值都行），出处栏挂占位符
   `[[key@期间]]`，代码会拿账本值核对；数值栏本身不能写占位符（公式要直接代入数字）。
@@ -631,6 +690,28 @@ _EXAMPLES = (
 因子: 单位折旧 | 单位折旧与摊销 | {cur}/吨 | {cost} | 单位折旧
 公式: 营收 = 产量 × 实现价格 / {scale}
 公式: 毛利率 = 1 - (现金成本 + 单位折旧) / 实现价格""",
+    """示例四，设备制造，分业务线模式（产能是上限；服务跟着装机走；新产品从零开始；还没收入的业务单列）：
+模式: 分业务线
+路径: 自下而上 | 分产品收入、产能与在建工程都有披露 | 设备收入除以行业装机额，核对隐含份额
+业务线: 设备 | 6200 | 24.5% | {annual}分产品收入表
+业务线: 服务 | 1500 | 41.0% | {annual}分产品收入表
+业务线: 新材料 | 0 | 未披露 | {annual}：产线去年底投产，尚无收入
+因子: 需求量 | 下游要买的设备台数 | 台 | {call} | 设备需求
+因子: 有效产能 | 年初产能加当年投产折算减检修 | 台 | {annual}在建工程 | 设计产能
+因子: 单台价格 | 设备平均售价 | {rev}/台 | {ops} | 平均售价
+因子: 单台成本率 | 设备营业成本占收入 | 比率 | {cost} | 设备成本
+因子: 服务增速 | 服务收入同比增速 | 变化率 | {ops} | 维保收入
+因子: 服务毛利率 | 服务业务毛利率 | 比率 | {cost} | 服务毛利
+因子: 新材料收入 | 新材料投产后的收入 | {rev} | {call} | 新材料销售
+因子: 新材料毛利率 | 新材料爬坡后的毛利率 | 比率 | {call} | 新材料毛利
+常量: 最高利用率 | 0.92 | {annual}：近五年最高产能利用率
+公式: 营收_设备 = min(需求量, 有效产能 × 最高利用率) × 单台价格
+公式: 毛利率_设备 = 1 - 单台成本率
+公式: 营收_服务 = 上期(营收_服务) × (1 + 服务增速)
+公式: 毛利率_服务 = 服务毛利率
+公式: 营收_新材料 = 新材料收入
+公式: 毛利率_新材料 = 新材料毛利率
+新业务: 机器人 | 研发费用里单列的机器人项目 | 样机阶段，没有订单 | {annual}研发项目表""",
 )
 
 _MARKET = {
@@ -661,7 +742,7 @@ def _mk(code: str) -> str:
 
 
 def examples_for(code: str) -> list[str]:
-    """该市场的三个示例（按市场给数据线索与单位），每个都能被 `parse` 读出。"""
+    """该市场的四个示例（按市场给数据线索与单位），每个都能被 `parse` 读出。"""
     fill = _EX_FILL[_mk(code)]
     return [e.format(**fill) for e in _EXAMPLES]
 
@@ -696,8 +777,10 @@ def _to_dsl(m: Methodology) -> str:
         lines += [f"因子: {f.short} | {f.label} | {f.unit} | {f.source_hint} "
                   f"| {f.search_term}" for f in mm.factors]
         lines += [f"常量: {c.name} | {c.value} | {c.source}" for c in mm.constants]
-        lines += [f"公式: {mm.describe(t)}" for t in ("revenue", "gross_margin")
-                  if t in mm.formulas]
+        lines += [f"业务线: {ln.name} | {ln.base_revenue} | "
+                  f"{'未披露' if ln.base_margin is None else ln.base_margin} | {ln.source}" for ln in mm.lines]
+        lines += [f"公式: {x}" for x in mm.written()]
+        lines += [f"新业务: {v.name} | {v.spend} | {v.why} | {v.source}" for v in mm.ventures]
         lines += [f"历史: {x}" for x in mm.history]
     for d in (m.decompositions if (m.model is None or m.model.legacy) else []):
         parts = [_TARGET_CN.get(d.target, d.target), _OP_CN.get(d.op, d.op.value)]
@@ -917,7 +1000,7 @@ def to_markdown(m: Methodology, coverage=(), hits=None,
               "重跑第一阶段时会先读这里的代码块，而不是重新联网预研——"
               "**编辑下面这段文字再重跑即可覆盖**，语法与预研阶段完全一致："
               "`模式:`、`因子: 短名 | 完整名 | 单位 | 数据线索 | 检索词`、"
-              "`常量: 名字 | 数值 | 出处`、`公式: 营收 = …`、`历史: 名字 | 取法 | 账本 key | 说明`（选填）、"
+              "`常量: 名字 | 数值 | 出处`、`业务线: 名字 | 上年营收 | 上年毛利率 | 出处`、`公式: 营收 = …`、`历史: 名字 | 取法 | 账本 key | 说明`（选填）、"
               "`陷阱: 一句话`（旧的 `分解: 目标 | 运算 | …` 写法也认）。删掉这段代码块或改坏语法，重跑时会**明确"
               "报错**而不是被静默忽略——不然你会以为自己的修改生效了，"
               "实际却被悄悄丢弃、重新联网跑出一份新的分解式。", "",
@@ -931,11 +1014,22 @@ def _formula_markdown(mm: FormulaModel) -> list[str]:
              ("每个因子逐年填**变化**（增速、pp 变动…），第 0 年营收与毛利率取账本。"
               if mm.mode == "变化" else
               "每个因子逐年填**水平**（量、价、成本…），第 0 年营收与毛利率由基期"
-              "因子值代入公式算出 —— 不用报表营收，分子分母同口径。"), ""]
+              "因子值代入公式算出 —— 不用报表营收，分子分母同口径。"
+              if mm.mode == "水平" else
+              "每条业务线各有自己的营收和毛利率公式，公司合计由代码相加、按收入加权。公式里读 上期(…) 的线从上年"
+              "实际数接着算，其余的线由量、价等因子直接算出。"), ""]
+    if mm.lines:
+        total = sum(ln.base_revenue for ln in mm.lines)
+        lines += ["## 业务线", "", "| 业务线 | 上年营收 | 占比 | 上年毛利率 | 出处 |", "| --- | --- | --- | --- | --- |"]
+        lines += [f"| {ln.name} | {ln.base_revenue:,} | {f'{ln.base_revenue / total:.1%}' if total else '—'} "
+                  f"| {'未披露' if ln.base_margin is None else f'{ln.base_margin:.1%}'} | {ln.source} |" for ln in mm.lines]
+        lines.append("")
     lines += ["## 公式", ""]
-    lines += [f"- {mm.describe(t)}" for t in ("revenue", "gross_margin")
-              if t in mm.formulas]
+    lines += [f"- {x}" for x in mm.explain()]
     lines.append("")
+    if mm.ventures:
+        lines += ["## 单独估值的新业务（不进主估值）", "", "| 业务 | 钱花在哪 | 为什么现在没有收入 | 出处 |", "| --- | --- | --- | --- |"]
+        lines += [f"| {v.name} | {v.spend} | {v.why} | {v.source} |" for v in mm.ventures] + [""]
     # 检索词要在人读表里露出来：它决定代码实际去搜什么词。
     lines += ["## 因子", "",
               "| 短名 | 因子 | 单位 | 数据线索 | 检索词 |",

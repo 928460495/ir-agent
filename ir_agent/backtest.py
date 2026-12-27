@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from ir_agent.formula import FormulaError, FormulaModel, evaluate
+from ir_agent.formula import BY_LINE, TARGET_CN, FormulaError, FormulaModel, evaluate, one_year
 
 METHODS = ("同比", "占比变动", "占比", "上年占比", "原值", "无历史")
 CONST_TOL = Decimal("0.01")          # 常量与取法算出的最新值，相对差在 1% 内算同一个数
@@ -37,6 +37,8 @@ def parse_lines(model: FormulaModel, hay: str) -> tuple[dict, dict, list[str]]:
     from ir_agent.sources.external import norm
 
     units = {f.short: f.unit for f in model.factors} | {c.name: "" for c in model.constants}
+    for ln in model.lines:                     # 业务线自己的营收、毛利率：各年的实际数，变化写法的线要用它起算
+        units |= {ln.rev: "", ln.gm: "变化率"}
     decls: dict = {}
     seen: dict = {}
     notes: list[str] = []
@@ -212,7 +214,7 @@ def _run(model: FormulaModel, ledger, as_of, years: int, hay: str) -> dict:
 
     periods = annual_periods(ledger, as_of, years=years + 1)
     decls, seen, notes = parse_lines(model, hay or model.hay)
-    level = model.mode == "水平"
+    level = model.base_computed
     src = _Series(ledger, periods, as_of, level)
     declared = {c.name: c.value for c in model.constants}
     last = len(periods) - 1
@@ -224,7 +226,7 @@ def _run(model: FormulaModel, ledger, as_of, years: int, hay: str) -> dict:
             return v
         if (d := decls.get(f.short)) is not None:
             return src.value(f.short, d, f.unit, i)
-        if f.short in seen:
+        if f.short in seen or model.mode == BY_LINE:
             return None
         # 没有声明（旧分解式）：按数据线索里的账本键、因子单位换算，与改动前相同；
         # 只改一处：序列本身已是增速的，不再除一次
@@ -256,6 +258,38 @@ def _run(model: FormulaModel, ledger, as_of, years: int, hay: str) -> dict:
         f = src.fact(key, i)
         return None if f is None else f.value
 
+    def line_actual(ln, i: int, margin: bool = False) -> Decimal | None:
+        """业务线第 i 年的实际营收（换成模型的营收单位）或毛利率；没有历史行、口径对不上为 None。"""
+        name = ln.gm if margin else ln.rev
+        got = seen.get(name, {}).get(int(periods[i][:4])) if i >= 0 else None
+        if got is not None or (d := decls.get(name)) is None:
+            return got
+        if margin:
+            return src.value(name, d, "变化率", i)
+        now = src.fact(d.key, last)
+        k = None if now is None or not ln.base_revenue else _const_scale(now.value, ln.base_revenue, now)
+        if k is None:
+            src.note(f"「{name}」的历史序列 {d.key} 与声明的基期营收 {ln.base_revenue} 对不上，不用这条历史")
+            return None
+        f = src.fact(d.key, i)
+        return None if f is None else f.value / k
+
+    def by_line(i: int, cur: dict, prev: dict, consts: dict) -> tuple[dict, dict]:
+        """分业务线：第 i-1 年各线的起点（有实际数用实际数，水平写法的由因子算）→ 第 i 年各项。"""
+        start = dict(prev)
+        for ln in model.lines:
+            for name, fm, margin in ((ln.rev, ln.revenue, False), (ln.gm, ln.margin, True)):
+                if fm is None:
+                    continue
+                v = line_actual(ln, i - 1, margin)
+                if v is None or not fm.lagged():
+                    v = None if fm.lagged() else evaluate(fm, start, None, start, consts)
+                if v is None:
+                    raise FormulaError(f"没有「{name}」{periods[i - 1]} 的实际数")
+                start[name] = v
+        start["营收"] = sum(start[ln.rev] for ln in model.lines)
+        return start, one_year(model, cur, start, start, consts)
+
     def growth(i: int) -> Decimal | None:
         a, b = actual("revenue", i), actual("revenue", i - 1)
         return None if a is None or not b else a / b - 1
@@ -263,7 +297,7 @@ def _run(model: FormulaModel, ledger, as_of, years: int, hay: str) -> dict:
     out: dict = {}
     for target, fm in model.formulas.items():
         used = model.factors_of(target)
-        names = fm.names() | {n for _, n in fm.lagged()}
+        names = model.reach(TARGET_CN[target])
         res, baseline = [], {}
         have = {f.short: 0 for f in used}
         by = {f.short: f for f in used}
@@ -283,10 +317,21 @@ def _run(model: FormulaModel, ledger, as_of, years: int, hay: str) -> dict:
             prev = {k: v for k, v in prev.items() if v is not None}
             prev |= {"营收": actual("revenue", i - 1), "毛利率": actual("gross_margin", i - 1)}
             try:
+                if model.lines:
+                    if target == "gross_margin" and prev["毛利率"] is None:
+                        continue
+                    start, got = by_line(i, cur, prev, consts)
+                    if target == "revenue":
+                        for ln in model.lines:
+                            real, was = line_actual(ln, i), start[ln.rev]
+                            if real is not None and was:
+                                src.note(f"业务线「{ln.name}」{periods[i]} 营收增速：公式回算 {got[ln.rev] / was - 1:.1%}，实际 {real / was - 1:.1%}")
                 if target == "revenue":
                     if (real := growth(i)) is None:
                         continue
-                    if level:
+                    if model.lines:
+                        composed = got["营收"] / start["营收"] - 1
+                    elif level:
                         composed = (evaluate(fm, cur, prev, prev, consts)
                                     / evaluate(fm, prev, None, prev, consts) - 1)
                     else:
@@ -299,7 +344,7 @@ def _run(model: FormulaModel, ledger, as_of, years: int, hay: str) -> dict:
                     real, base = actual("gross_margin", i), prev["毛利率"]
                     if real is None or (not level and base is None):
                         continue
-                    composed = evaluate(fm, cur, prev, prev, consts)
+                    composed = got["毛利率"] if model.lines else evaluate(fm, cur, prev, prev, consts)
             except (FormulaError, ZeroDivisionError, ArithmeticError):
                 continue
             res.append(Residual(period=periods[i], composed=composed, actual=real, gap=real - composed))
