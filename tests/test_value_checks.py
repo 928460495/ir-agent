@@ -205,3 +205,10 @@ def test_建模时折现率变了要提醒(base):
     assert RC.drift(a.rates, cal, 0) == ""
     c = {**cal, "dcf": {**cal["dcf"], "rf": cal["dcf"]["rf"] + .01}}
     assert "签字时不同" in RC.drift(a.rates, c, 0)
+
+
+def test_prompt_fills_in_every_unit():
+    """「写成 0 亿美元」那句曾漏了替换，提示词里留着 {unit}。"""
+    for us in (True, False):
+        assert "{" not in VC.prompt(us)
+        assert ("0 亿美元" if us else "0 亿元") in VC.prompt(us)
