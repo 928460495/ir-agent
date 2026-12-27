@@ -583,7 +583,8 @@ def calibrate(code: str, nyears: int = 5, stmts: dict | None = None,
 
     gm_hist = [1 - cogs[p]/rev[p] for p in hp if rev.get(p) and cogs.get(p)]
     g_hist = [rev[ann[i]]/rev[ann[i-1]] - 1 for i in range(1, len(ann)) if rev.get(ann[i-1])]
-    cagr3 = (rev[ann[-1]]/rev[ann[-4]])**(1/3) - 1 if rev.get(ann[-4]) else _mean(g_hist, default=0.05)
+    _k = min(3, len(ann) - 1)               # 上市不久的公司只有三年年报：用两年的年均增速
+    cagr3 = (rev[ann[-1]]/rev[ann[-1-_k]])**(1/_k) - 1 if rev.get(ann[-1-_k]) else _mean(g_hist, default=0.05)
 
     def _other_op(p):
         tot = 0.0; hit = False

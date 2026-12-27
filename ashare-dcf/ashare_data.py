@@ -17,6 +17,11 @@ class DataError(RuntimeError): pass
 FIN_BS_MARKERS = ["发放贷款及垫款", "吸收存款", "保户储金", "向中央银行借款"]
 FIN_IS_MARKERS = ["已赚保费", "赔付支出", "提取保险责任准备金", "手续费及佣金净收入"]
 
+# 营业总收入里「营业收入」之外的部分（利息、手续费及佣金、保费）占比达到此数就是金融业务为主。有财务公司的实业公司
+# 只有几个百分点（茅台 1.9%）；东方财富 2025 年报 78%：只按营业收入建模，管理费用率会变成 77%，毛利率却有 85%
+FIN_INCOME_SHARE = 0.20
+MIN_YEARS = 3                  # 招股说明书带三年报表，刚上市的公司至少有这么多
+
 def _mk(code: str) -> str:
     """交易所前缀：6/9 开头沪市，其余深市/北交所"""
     return "sh" if code[0] in "69" else ("bj" if code[0] == "8" or code[:2] == "43" else "sz")
@@ -70,6 +75,11 @@ def assert_non_financial(bal: pd.DataFrame, last: str, inc: pd.DataFrame | None 
     """按【占总资产比重】判定，而非科目是否存在——很多实业公司有财务公司子公司，
     报表里同样出现「发放贷款及垫款」，但主业并非金融。"""
     if inc is not None:
+        total, sales = val(inc, "营业总收入", last), val(inc, "营业收入", last)
+        if total and sales is not None and (total - sales) / total > FIN_INCOME_SHARE:
+            raise DataError(
+                f"营业总收入 {total:.1f} 亿，其中营业收入只有 {sales:.1f} 亿，其余 {total - sales:.1f} 亿是利息、手续费等金融业务收入。\n"
+                "银行/保险/券商的自由现金流不可定义，DCF 不适用——请改用股利折现（DDM）或超额收益模型。")
         ins = {c: val(inc, c, last) for c in _cols_matching(inc, FIN_IS_MARKERS)}
         ins = {k: v for k, v in ins.items() if v}
         rev = val(inc, "营业总收入", last) or val(inc, "营业收入", last)
@@ -93,9 +103,10 @@ def assert_non_financial(bal: pd.DataFrame, last: str, inc: pd.DataFrame | None 
             "。\n银行/保险/券商的自由现金流不可定义，DCF 不适用——请改用股利折现（DDM）或超额收益模型。")
 
 def annual_periods(inc: pd.DataFrame, n: int = 5) -> list[str]:
+    """最近 n 个年报期；不满 n 年但至少 MIN_YEARS 年时有几年给几年。"""
     ann = sorted([p for p in inc.index if p.endswith("1231")], reverse=True)
-    if len(ann) < n:
-        raise DataError(f"仅有 {len(ann)} 个完整年度数据（需要 {n} 年）。上市时间可能不足。")
+    if len(ann) < MIN_YEARS:
+        raise DataError(f"仅有 {len(ann)} 个完整年度数据（至少需要 {MIN_YEARS} 年）。上市时间可能不足。")
     return list(reversed(ann[:n]))
 
 def latest_interim(inc: pd.DataFrame, annuals: list[str]) -> str | None:
