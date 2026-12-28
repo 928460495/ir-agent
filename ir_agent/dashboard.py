@@ -16,6 +16,7 @@ import html as _html
 import re
 from pathlib import Path
 
+from ir_agent import charts
 from ir_agent.citation import REF_RE, format_value
 from ir_agent.labels import fact_label, source_label
 from ir_agent.market import engine_name, money_unit
@@ -227,8 +228,9 @@ def build_dashboard(
 
     # ── 正文 ──────────────────────────────────────────────
     body, notes = _marked(a)
+    pics = charts.figures(Path(path).parent) if dcf is not None else {}      # 只有完整研报有图
     section("body", "研究正文",
-            f'<div class="card read">{to_html(body, notes, base=3, uid="b")}</div>'
+            f'<div class="card read">{to_html(body, notes, base=3, uid="b", figures=pics)}</div>'
             '<p class="mono">点击、悬停或用键盘聚焦正文中的数字，可查看其来源与披露日。</p>', subs=True)
 
     # ── 估值 ──────────────────────────────────────────────
@@ -313,7 +315,7 @@ def build_dashboard(
            f"<meta name=\"color-scheme\" content=\"light dark\">"
            f"<meta name=\"text-scale\" content=\"scale\">"
            f"<title>{_e(run.code)} {_e(run.period)} 投研看板</title>"
-           f"<style>{_CSS}</style></head><body><div class=\"wrap\">"
+           f"<style>{_CSS}{charts.CSS if pics else ""}</style></head><body><div class=\"wrap\">"
            f"<header><h1>{_e(head)}　{_e(run.period)}</h1>"
            f"<div class=\"sub\">分析时点 {run.as_of.isoformat()}　"
            f"本看板所有数字均可反查至原始接口响应</div>{''.join(top)}</header>"

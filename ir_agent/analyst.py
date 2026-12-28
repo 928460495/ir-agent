@@ -25,6 +25,7 @@ from decimal import Decimal
 from typing import Callable
 
 from ir_agent import citable
+from ir_agent import history as HI
 from ir_agent.citation import (
     REF_RE,
     UnresolvedReferenceError,
@@ -179,6 +180,7 @@ class CatalogEntry:
     derived_from: tuple[str, ...] = ()
     changes: tuple[str, ...] = ()
     note: str = ""                      # 提示词里跟在数字后面的说明；账本事实留空
+    in_table: bool = False              # 已在年份表里（`history`），提示词不再单列一行
 
     @property
     def id(self) -> str:
@@ -194,10 +196,13 @@ class FactCatalog:
     # 是因为 revision.py 复用 _violations —— 撰写与修订两条路径要用同
     # 一副闸门，否则修订稿可以把撰写时被拦下的转述再写回去。
     evidence: object = None
+    years: object = None                # 十年数据的年份表（`history.Table`）；只有写研报时才有
 
     @classmethod
     def from_ledger(cls, ledger: FactLedger, period: str, as_of: date,
-                    extra_periods: tuple[str, ...] = ()) -> "FactCatalog":
+                    extra_periods: tuple[str, ...] = (), history: bool = False) -> "FactCatalog":
+        """`history=True` 只给写研报那一步：清单多一张十年数据表。简报、预研、立场辩论会影响
+        估值假设，不带它，清单与从前逐字相同。"""
         entries: list[CatalogEntry] = []
         seen: set[tuple[str, str]] = set()
         for key, per in sorted(ledger._facts):          # noqa: SLF001
@@ -224,13 +229,29 @@ class FactCatalog:
                 disclosed=f.as_of, derived_from=tuple(f.derived_from)))
         # 引用区：只供引用、不进估值的数字。没有时清单与从前逐字相同
         for c in (ledger.cites.visible(as_of) if getattr(ledger, "cites", None) else ()):
+            if c.key.startswith(HI.IN_TABLE):
+                continue
             entries.append(CatalogEntry(
                 key=c.key, period=c.period, token=c.token, label=c.label, display=format_value(c.fact),
                 unit=c.unit, raw=f"{c.value:f}", kind=c.kind.value, entity=c.entity, basis=c.basis,
                 currency=c.currency or "", source=c.source, source_id=c.source_id, locator=c.locator, quote=c.quote,
                 data_date=c.data_date, disclosed=c.disclosed, verified=c.verified, formula=c.formula,
                 derived_from=c.derived_from, changes=c.changes, note=c.describe()))
-        return cls(entries=entries, ledger=ledger, as_of=as_of)
+        if not history:
+            return cls(entries=entries, ledger=ledger, as_of=as_of)
+        years = HI.table(ledger, period, as_of)
+        for row in years.rows:
+            for per, f in row.cells.items():
+                if (row.key, per) in seen:
+                    continue
+                c = citable.find(ledger, row.key, per)
+                entries.append(CatalogEntry(
+                    key=row.key, period=per, token=f"[[{row.key}@{per}]]", label=row.label, display=format_value(f),
+                    unit=f.unit, raw=f"{f.value:f}", kind=(c.kind if c else citable.ledger_kind(f)).value, entity="本公司",
+                    basis=c.basis if c else "", currency=f.currency or "", source=c.source if c else source_label(f.source_id),
+                    source_id=f.source_id, disclosed=f.as_of, formula=c.formula if c else "", derived_from=tuple(f.derived_from),
+                    changes=c.changes if c else (), in_table=True))
+        return cls(entries=entries, ledger=ledger, as_of=as_of, years=years)
 
     @property
     def tokens(self) -> list[str]:
@@ -241,13 +262,15 @@ class FactCatalog:
         原值 ×100 的百分数，而方法论预研据以声明因子单位、代码取基期值时用原值；
         只看到百分数会把单位声明成 pp/% 再除一次 100（中国巨石 2026-10-18 试跑）。
         """
-        w = max((len(e.label) for e in self.entries if not e.note), default=8)
-        return "\n".join(
+        rows = [e for e in self.entries if not e.in_table]
+        w = max((len(e.label) for e in rows if not e.note), default=8)
+        text = "\n".join(
             f"  {e.label:<{w}}  {e.display:>14}"
             + (f"（账本原值 {_trim(e.raw)}）" if e.unit == "ratio" else "")
             + f"   写作 {e.token}"
             + (f"（{e.note}）" if e.note else "")
-            for e in self.entries)
+            for e in rows)
+        return text + (f"\n\n{t}" if self.years is not None and (t := HI.render(HI.only(self.years, self.entries))) else "")
 
 
 # 占位符契约的纪律说明 —— **全流程唯一一份**。

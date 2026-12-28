@@ -264,9 +264,10 @@ def _table(rows: list[str], notes, ids) -> str:
 
 
 def to_html(text: str, notes: dict[str, str] | None = None, *, base: int = 2, uid: str = "v",
-            fold_over: int = 0, fold_heads: tuple[str, ...] = ()) -> str:
+            fold_over: int = 0, fold_heads: tuple[str, ...] = (), figures: dict[str, str] | None = None) -> str:
     """规整 Markdown → HTML。`notes` 是脚注号 → 来源说明；`base` 为正文最高标题级别；`uid` 区分同页多次渲染。
-    `fold_over` > 0 时，超过这么多条的列表折叠；标题以 `fold_heads` 之一开头的小节（到下一个标题为止）折叠。全部文字先转义，链接只放行 http/https。"""
+    `fold_over` > 0 时，超过这么多条的列表折叠；标题以 `fold_heads` 之一开头的小节（到下一个标题为止）折叠。
+    `figures`：{整行文字: 图的 HTML}，正文里恰好是这一行的位置换成图（`charts.caption`）。全部文字先转义，链接只放行 http/https。"""
     notes, ids = notes or {}, _Ids(uid)
     bl = blocks(text)
     heads = [len(HEADING_RX.match(b[1][0]).group(1)) for b in bl if b[0] == "head"]
@@ -298,6 +299,8 @@ def to_html(text: str, notes: dict[str, str] | None = None, *, base: int = 2, ui
         elif kind == "code":
             body = [x for x in lines if not _FENCE.match(x)]
             out.append(f"<pre><code>{_e(chr(10).join(body))}</code></pre>")
+        elif figures and lines[0].strip() in figures:
+            out.append(figures[lines[0].strip()])
         else:
             out.append(f"<p>{inline(lines[0], notes, ids)}</p>")
     if folding:

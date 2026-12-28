@@ -79,6 +79,33 @@ def test_第二次调用读回_不再联网(tmp_path, calls):
            [w for w in r1.warnings if w.startswith("分部收入：")]
 
 
+def test_十年分业务随缓存读回_只在引用区(tmp_path, calls, monkeypatch):
+    from ir_agent import citable
+
+    one = em_mainop.fetch
+
+    def ten(code, store):                             # 存档只有一年，照着补出往年
+        rows, sid = one(code, store)
+        now = [x for x in rows if str(x["REPORT_DATE"]).startswith("2025-12-31")]
+        return [{**x, "REPORT_DATE": f"{y}-12-31 00:00:00"} for y in range(2016, 2026) for x in now], sid
+
+    monkeypatch.setattr(em_mainop, "fetch", ten)
+
+    def run():
+        r = _run(tmp_path)
+        for y in range(2016, 2024):
+            r.ledger.put(Fact("revenue", D("172000000000"), "元", f"{y}FY", date(y + 1, 4, 1), "em_g_income_x", Method.REPORTED))
+        full._load_segments("600519", r, AS_OF)
+        return r
+
+    r1, r2 = run(), run()
+    long = [c for c in citable.cites(r1.ledger) if c.key.startswith("cite.seg_")]
+    assert calls["fetch"] == 1 and long and long == list(citable.cites(r2.ledger))
+    old = {f.period for f in _seg(r1)}
+    assert {"2024FY", "2025FY"} <= old and min(old) >= "2023FY"            # 账本里仍只有近三年
+    assert min(c.period for c in long) < "2023FY"
+
+
 def test_东财失败全走年报(tmp_path, calls, monkeypatch):
     def boom(code, store):
         raise ConnectionError("eastmoney down")

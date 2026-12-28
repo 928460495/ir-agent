@@ -468,6 +468,13 @@ def run(
                       f"缺 {prior_period}")
             break
 
+    # 十年指标放进引用区：研报各处要按同一编号查得到，估值代码看不见
+    try:
+        from ir_agent import history
+        history.attach(led, period, as_of)
+    except Exception as e:                          # noqa: BLE001
+        warnings.append(f"十年指标没有算出来（{e.__class__.__name__}: {str(e)[:120]}），研报不能引用往年比率")
+
     # 5) 校验 + 草稿 + 审计
     try:
         from ir_agent.operators.quality import cash_gap_warning

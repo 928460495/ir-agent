@@ -23,6 +23,7 @@ from pathlib import Path
 from ir_agent.ledger import Fact, FactLedger, LookAheadError, Method
 
 PREFIX = "cite."
+REBUILT = ("cite.hist.", "cite.seg_")            # 每个阶段都由代码重新放进来的，不必存进 citable.json
 CITES_JSON = "citable.json"
 _KEY = re.compile(r"cite\.[\w.]+")
 _PERIOD = re.compile(r"[A-Za-z0-9_\-]+")
@@ -140,6 +141,14 @@ class Cites:
         self._rows[(c.key, c.period)] = c
         return c
 
+    def rebuild(self, prefix: str, rows: list[Cite]) -> None:
+        """整批换掉某个前缀的数：代码每次都能从账本重算出来的（十年指标）用它，不与旧数比对。"""
+        self._rows = {k: c for k, c in self._rows.items() if not k[0].startswith(prefix)}
+        for c in rows:
+            if not c.key.startswith(prefix):
+                raise ValueError(f"{c.id} 不以 {prefix} 开头")
+            self.add(c)
+
     def find(self, key: str, period: str) -> Cite | None:
         return self._rows.get((key, period))
 
@@ -180,7 +189,7 @@ def lookup(ledger: FactLedger, key: str, period: str, as_of: date) -> Fact:
 
 def save(ledger, out: Path) -> Path:
     path = Path(out) / CITES_JSON
-    path.write_text(json.dumps([c.to_json() for c in cites(ledger)], ensure_ascii=False, indent=2), encoding="utf-8")
+    path.write_text(json.dumps([c.to_json() for c in cites(ledger) if not c.key.startswith(REBUILT)], ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 
