@@ -23,7 +23,7 @@ from ir_agent.dashboard import build_dashboard
 from ir_agent.debate import Challenge, DebateRefused, run_debate
 from ir_agent.drivers import DecompositionInvalid
 from ir_agent.market import market_of
-from ir_agent import dcf, escalation
+from ir_agent import dcf, escalation, reading
 from ir_agent.research import (
     ASSUMPTIONS_FAILED_JSON,
     ASSUMPTIONS_MD,
@@ -33,7 +33,7 @@ from ir_agent.research import (
     next_actions,
 )
 from ir_agent.revision import RevisionFailed, revise_in_loop
-from ir_agent.sources import eastmoney
+from ir_agent.sources import eastmoney, topics
 from ir_agent.xlsx import build_workbook
 
 FORECAST_YEARS = 5
@@ -769,6 +769,12 @@ def _render_ids(r, text: str) -> str:
     return provenance.render_ids_prose(text, **_id_kw(r))
 
 
+def _use_reading(r, out: Path | None) -> None:
+    """用上逐份阅读存下的原句：资料库里的文档现在就换，年报各节在 `_load_sections` 读取时换。没有读过就照旧。"""
+    r.reading_dir = out
+    reading.apply(getattr(r, "corpus", None), out)
+
+
 def _load_sections(r):
     """年报叙述章节 —— 战略与产业链分析的证据基础。"""
     from ir_agent.sources.annual_sections import extract
@@ -778,7 +784,7 @@ def _load_sections(r):
         return None, "年报叙述章节（未找到年报公告）"
     try:
         data = _download(r.annual_url, _annual_cache_dir())
-        return extract(data, code=r.code), ""
+        return reading.with_sections(extract(data, code=r.code), getattr(r, "reading_dir", None)), ""
     except Exception as e:                                  # noqa: BLE001
         return None, f"年报叙述章节（{e.__class__.__name__}: {e}）"
 
@@ -1869,6 +1875,14 @@ def _analyse_qualitative(code: str, r, as_of: date, model,
                                        {"公司业务": brief, **ctx}, fallback=refill_client))
         _refresh_external_md(r, md)
 
+    if online and out is not None and topics.flow() == topics.TOPICS:
+        # 先把全部主题收齐、长资料读完，再写三个模块；下面的 collect 只是把落盘的读回来
+        halted = _collect_and_read(code, r, as_of, out, model, skipped, client=research_client, fallback=refill_client,
+                                   context={"公司业务": brief, "主要对手": _rivals(r), "关注的传导渠道": _CHANNELS_HINT})
+        _refresh_external_md(r, md)
+        if halted:
+            stops.append(halted)
+            return qual_client
     collect("macro", {"关注的传导渠道": _CHANNELS_HINT, "本行业监管机构": us_ctx.get("regulators", "")})
     take("宏观定性", lambda: _load_macro_view(r, as_of, qual_client, pr["宏观"],
                                               industry=pr.get("行业", ""), **kw))
@@ -1879,6 +1893,36 @@ def _analyse_qualitative(code: str, r, as_of: date, model,
     collect("value_chain", {"战略结论（供应商与买方议价）": _chain_context(md.get("战略", ""))})
     take("产业链", lambda: _load_value_chain(r, as_of, qual_client, **kw))
     return qual_client
+
+
+def _collect_and_read(code: str, r, as_of: date, out: Path, model, skipped: list[str], *, client, fallback,
+                      context: dict[str, str]) -> str:
+    """分主题收集，再逐份阅读（2026-12-28）。返回空串；额度用完、登录过期时返回给人看的停下原因，做完的都已存下。"""
+    from ir_agent.sources import openweb
+    from ir_agent.sources.external import Corpus
+
+    if getattr(r, "corpus", None) is None:
+        r.corpus = Corpus(as_of=as_of)
+    files = {m: out / f"openweb_{m}.json" for m in openweb.MODULES}
+    if not all(f.exists() for f in files.values()):             # 三份齐了就是以前收完的，与原来一样不重收
+        got = topics.run(client, code=code, company=_company_name(code), industry=_industry_path(code), as_of=as_of, out=out,
+                         context=context, fallback=fallback, model=models.resolve(model, "collect"))
+        skipped.extend(got.notes)
+        if got.halted is not None:
+            return f"资料收集停下（{got.halted.__class__.__name__}: {str(got.halted)[:120]}）。{got.notes[0]}"
+    for f in files.values():
+        openweb.load(f, r.corpus)
+    r.reading_dir = None                                        # 要读的是原文，不是上次挑出的原句
+    secs, _ = _load_sections(r)
+    reader = _client_for(out, "analyse-read", role="read", model=model)
+    got = reading.run(reader, corpus=r.corpus, sections=secs, out=out, model=models.resolve(model, "read"),
+                      subject=f"{_company_name(code)}（{code}），{_industry_path(code) or '行业未知'}")
+    r.reading_cost = getattr(reader, "total_cost_usd", 0)
+    skipped.extend(got.notes)
+    if got.halted is not None:
+        return f"逐份阅读停下（{got.halted.__class__.__name__}: {str(got.halted)[:120]}）。{got.notes[0]}"
+    _use_reading(r, out)
+    return ""
 
 
 class QualStop(Exception):
@@ -2207,6 +2251,7 @@ def _restore_corpus(r, out: Path, md: dict, *, sections: bool) -> list[str]:
     """
     skipped = _restore_openweb(r, out)
     skipped += _restore_announce(r, out)
+    _use_reading(r, out)
     _restore_section_pages(r, out)
     if sections:
         secs, err = _load_sections(r)
@@ -3460,7 +3505,7 @@ def run_analyse(code: str, r, as_of: date, out_dir: str | Path, *,
     qual_client = _analyse_qualitative(code, r, as_of, model, md, pr, skipped,
                                        out=out, stops=stops, statuses=statuses,
                                        research_client=research_client, refill_client=refill_client)
-    cost = Decimal(str(research_client.total_cost_usd + qual_client.total_cost_usd + getattr(peer_client, "total_cost_usd", 0)
+    cost = Decimal(str(research_client.total_cost_usd + qual_client.total_cost_usd + getattr(r, "reading_cost", 0) + getattr(peer_client, "total_cost_usd", 0)
                        + (refill_client.total_cost_usd if refill_client is not None else 0)))
     for st in statuses:
         if st["state"] == HUMAN_SIGNED:
@@ -4591,6 +4636,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
     # 与 `_restore_announce` 的 docstring。**必须是 `skipped +=`**：
     # 裸调用时文档照样读回，但三种零文档措辞永远进不了产物清单。
     skipped += _restore_announce(r, out)
+    _use_reading(r, out)
     _restore_section_pages(r, out)        # 阅读版、研报材料包里的章节编号要页码（不重读年报）
 
     # 基期毛利率也要在重建之后再取——gross_margin 同样来自派生层。

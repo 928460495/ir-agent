@@ -18,7 +18,7 @@ BASE = ["NVDA", "--year", "2026"]
 
 @pytest.mark.real_finals
 def test_默认表():
-    assert models.DEFAULTS == {"collect": "sonnet", "judgment": "sonnet", "patch": "haiku", "disclosed": "haiku", "peers": "haiku",
+    assert models.DEFAULTS == {"collect": "sonnet", "judgment": "sonnet", "patch": "haiku", "disclosed": "haiku", "peers": "haiku", "read": "sonnet",
                                "default": "sonnet", "final_judgment": "opus", "final_report": "opus"}
     assert models.resolve(None, "patch") == "haiku" and models.resolve(None, "final_report") == "opus"
 
@@ -107,7 +107,7 @@ def test_各阶段客户端的角色():
             kw = {k.arg: k.value for k in n.keywords}
             role = kw["role"].value if "role" in kw else "default"
             got[n.args[1].value] = (role, "tools" in kw)
-    assert got == {"analyse": ("default", False), "analyse-web": ("collect", True), "brief": ("default", False),
+    assert got == {"analyse": ("default", False), "analyse-web": ("collect", True), "analyse-read": ("read", False), "brief": ("default", False),
                    "brief-method": ("default", True), "brief-web": ("collect", True),
                    "assume": ("judgment", False), "disclosed": ("disclosed", False), "peers": ("peers", False), "value": ("default", False), "value-patch": ("patch", False)}
 

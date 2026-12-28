@@ -143,3 +143,69 @@ def test_run_analyse_no_longer_collects_upfront():
     import inspect
     src = inspect.getsource(full.run_analyse)
     assert "_load_openweb(" not in src and "research_client=research_client" in src
+
+
+# ══ 分主题收集、逐份阅读（2026-12-28）══
+
+def _topics_on(monkeypatch, reader):
+    from ir_agent.sources import topics
+    monkeypatch.setenv(topics.ENV, topics.TOPICS)
+    monkeypatch.setattr(openweb, "fetch", lambda url, **k: openweb.Fetched(
+        final_url=url, text="开头。" + "闲话。" * 900 + "结尾这一句有用：销量 1,234 万台。", meta_published=date(2026, 10, 1)))
+
+    class Client:
+        total_cost_usd = 0.5
+
+        def __call__(self, p):
+            return reader(p)
+    monkeypatch.setattr(full, "make_client", lambda **k: Client())
+    monkeypatch.setattr(full, "_load_sections", lambda r: (None, ""))
+
+
+def _topic_answer(p):
+    import re
+    t = re.search(r"研究报告的「(.+?)」一节", p).group(1)
+    return "\n".join(f"候选: {t} | 标题 | https://www.stats.gov.cn/{t}/{i} | 某机构 | 2026-10-01 | 年度" for i in range(2))
+
+
+def test_topics_are_collected_and_read_before_the_first_module(tmp_path, monkeypatch):
+    order, asked = [], []
+    _stub_modules(monkeypatch, order)
+    _topics_on(monkeypatch, lambda p: '{"quotes": ["结尾这一句有用：销量 1,234 万台。"]}')
+
+    def client(p):
+        asked.append(p)
+        order.append("收集")
+        return _topic_answer(p)
+    r = _r()
+    seen = {}
+    monkeypatch.setattr(full, "_load_macro_view", lambda r, *a, **k: seen.update(
+        docs=[d.for_prompt() for d in r.corpus.visible("macro")]) or ("宏观", "宏观", ""))
+    _, skipped = _run(tmp_path, client, r)
+    assert len(asked) == 9 and order == ["收集"] * 9 + ["撰写:strategy", "撰写:value_chain"]
+    assert seen["docs"] and all("1,234 万台" in x and "闲话" not in x for x in seen["docs"])     # 读到了结尾，不是开头两千字
+    assert any("逐份阅读：读了 18 份全文" in x for x in skipped) and r.reading_cost == 0.5
+
+    # 第二阶段：读回同样的原句，不再收集、不再调模型
+    later = _r()
+    full._restore_openweb(later, tmp_path)
+    full._use_reading(later, tmp_path)
+    assert [d.for_prompt() for d in later.corpus.visible("macro")] == seen["docs"]
+    # 第一阶段重跑：三份齐了就不再收集
+    _run(tmp_path, client, _r())
+    assert len(asked) == 9
+
+
+@pytest.mark.parametrize("where", ["收集", "阅读"])
+def test_quota_stops_before_any_module_is_written(tmp_path, monkeypatch, where):
+    from ir_agent.clients.claude_cli import ClaudeCliError
+    order = []
+    _stub_modules(monkeypatch, order)
+
+    def spent(p):
+        raise ClaudeCliError("usage limit reached")
+    _topics_on(monkeypatch, spent)
+    stops = []
+    full._analyse_qualitative("600519", _r(), AS_OF, None, {}, {"宏观": ""}, [], out=tmp_path, stops=stops, statuses=[],
+                              research_client=spent if where == "收集" else _topic_answer)
+    assert order == [] and len(stops) == 1 and where in stops[0] and "原命令再跑一次" in stops[0]

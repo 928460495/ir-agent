@@ -41,6 +41,7 @@ class Outcome:
     failed: dict[str, BaseException] = field(default_factory=dict)
     not_started: list[str] = field(default_factory=list)
     reused: list[str] = field(default_factory=list)                # 上次已做完、这次直接用的
+    halted: BaseException | None = None                            # 让后面的都没再开始的那个错误（额度、登录）
 
     @property
     def complete(self) -> bool:
@@ -84,7 +85,8 @@ class Store:
         self.rows = rows
 
 
-def _hopeless(e: BaseException) -> bool:
+def hopeless(e: BaseException) -> bool:
+    """再试也没用的错误：额度用尽、登录过期、没装命令行。"""
     return isinstance(e, ClaudeCliError) and not isinstance(e, _ONE_OFF)
 
 
@@ -114,7 +116,8 @@ def run(jobs: list[Job], *, store: Store | None = None, limit: int = LIMIT, labe
                 j = running.pop(f)
                 if (e := f.exception()) is not None:
                     out.failed[j.name] = e
-                    stop = stop or _hopeless(e)
+                    if hopeless(e):
+                        stop, out.halted = True, out.halted or e
                     print(f"{label}{j.name}：没做成（{e.__class__.__name__}: {str(e)[:120]}）", file=sys.stderr)
                     continue
                 got[j.name] = f.result()

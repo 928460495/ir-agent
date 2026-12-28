@@ -154,6 +154,10 @@ _TRUNCATED = ("\n\n[系统提示：以上为该文档因长度限制被截断后
              "引用范围须限于以上部分]")
 
 
+_DIGESTED = ("\n\n[系统提示：以上是从该文档全文里挑出的原句，一行一条，前后两行在原文里不一定相连；"
+             "只有以上文字可供引用，每次引用限于一行之内；请勿引用本提示]")
+
+
 # 资料编号（spec 2026-12-06 出处编号）：撰写者写 `〔D:0e344a〕`，代码按编号精确查表。
 # 取 doc_id 去掉来源前缀「xx_」后的前 REF_LEN 位（`ow_0e344a608a8b` → `D:0e344a`）；
 # 同一 Corpus 内冲突时由 `Corpus.ref_ids` 对冲突的几篇加长到唯一。
@@ -219,6 +223,8 @@ class Document:
     scope: str = ""
     # 开放网络资料属于本模块的哪个主题（如「竞争格局与份额」）；门① 清单按它标注。非开放网络文档为空
     slot: str = ""
+    # 读完全文后挑出、逐句核对过的原句（`reading.py`），一行一条。有了它，进提示词的就是这些原句，不再是开头若干字
+    digest: str = ""
 
     @property
     def ref_id(self) -> str:
@@ -243,6 +249,8 @@ class Document:
         """
         if self.prompt_limit is None or len(self.text) <= self.prompt_limit:
             return self.text
+        if self.digest:
+            return self.digest + _DIGESTED
         return self.text[:self.prompt_limit] + _TRUNCATED
 
 
