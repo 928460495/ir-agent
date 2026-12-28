@@ -158,12 +158,12 @@ def test_只有行业多年数据这个主题收Excel(monkeypatch):
         monkeypatch.setattr(openweb, "parse_candidates",
                             lambda raw, slots, u=url, n=name: [openweb.Candidate(slot=n, title="t", url=u, publisher="p", published=date(2025, 1, 1), extra=False)])
         openweb._ingest(line, (name,), openweb.OpenWebResult(), Corpus(as_of=date(2026, 1, 1)), date(2026, 1, 1), {}, 4, 4,
-                        sheets=name == topics.HISTORY)
+                        sheets=(topics.HISTORY,))
     assert list(asked.values()) == [{"sheets": True}, {}]
 
 
 def test_后面几步按句切开_每句还带着行名和年份():
-    from ir_agent import excerpts, outside
+    from ir_agent import outside, reading
     got = workbook.text(_bytes(_rows(["Item", 2022, 2023], *[[f"U.S. output, no. {i}; total", 100 + i, 200 + i] for i in range(40)])))
     want = "U.S.output, no.7;total：2022 107，2023 207。"
-    assert want in excerpts._split(got) and want in outside.excerpt(got).split("\n")
+    assert want in reading.split(got) and want in outside.excerpt(got).split("\n")

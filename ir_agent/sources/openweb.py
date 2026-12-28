@@ -1040,9 +1040,9 @@ def _doc_id(final_url: str) -> str:
 
 def _ingest(raw: str, slots: tuple[str, ...], res: OpenWebResult, corpus, as_of: date,
             per_slot: dict[str, int], per_slot_cap: int, max_docs: int, module: str = "", failed: list[str] | None = None,
-            sheets: bool = False) -> None:
+            sheets: tuple[str, ...] = ()) -> None:
     """模型给的候选行 → 逐个抓正文 → 入语料库，记进 `res`。`per_slot` 由调用方持有（补搜时累计）。
-    `failed`：给了就逐条记下打不开的「网址：原因」（不去重），分主题收集据此请同一个 agent 换网址。"""
+    `failed`：给了就逐条记下打不开的「网址：原因」（不去重），分主题收集据此请同一个 agent 换网址。`sheets`：哪几个主题可以收 Excel。"""
     seen = {d.url for d in corpus.docs}
     # 去重键集合：存的是去掉 URL 前缀之后的诊断部分，不是完整消息——
     # 见 `OpenWebResult.fetch_failed_reasons` 字段注释。
@@ -1061,7 +1061,7 @@ def _ingest(raw: str, slots: tuple[str, ...], res: OpenWebResult, corpus, as_of:
         if cand.url in seen:
             continue
         try:
-            got = fetch(cand.url, sheets=True) if sheets else fetch(cand.url)
+            got = fetch(cand.url, sheets=True) if cand.slot in sheets else fetch(cand.url)
         except Exception as e:                              # noqa: BLE001
             # **必须接 Exception，不能只接 FetchFailed。** `fetch()` 现在
             # 已经把整段读取（含流式正文）都收进了 with_retry +
@@ -1239,17 +1239,24 @@ def module_prompt(module: str, *, company: str, code: str, industry: str, as_of:
         as_of=as_of.isoformat(), market_rules=rules)
 
 
-def topic_prompt(name: str, guide: str, *, company: str, code: str, industry: str, as_of: date,
+def topic_prompt(name: str, guides: dict[str, str], *, extra: bool, company: str, code: str, industry: str, as_of: date,
                  context: dict[str, str]) -> str:
-    """只查一个主题的检索提示词（分主题收集，`sources/topics.py`）。`guide` 为空 = 请它自己定行业专属主题。"""
+    """一次查几个主题的检索提示词（分主题收集，`sources/topics.py`）。`guides`：{主题: 要找什么}；`extra`：另外请它自己定行业专属主题。"""
+    mk = _mk(code)
+    per_slot = PER_SLOT_US if mk == "us" else PER_SLOT
     ctx = {k: v.strip() for k, v in (context or {}).items() if v and v.strip()}
-    done = "、".join(s for m in MODULES for s in module_slots(m, code))
-    ask = f"- {name}：{guide}" if guide else f"（下面这些主题已有别人在查，不要再给：{done}）"
+    regulators = ctx.pop("本行业监管机构", "") if mk == "us" else ""
+    rules = (_US_RULES.format(unfetchable="、".join(UNFETCHABLE_US),
+                              regulators=f"\n     本行业监管机构官网：{regulators}" if regulators else "")
+             if mk == "us" else _CN_RULES)
+    done = [s for m in MODULES for s in module_slots(m, code) if s not in guides]
     return _MODULE_PROMPT.format(
-        market=" A 股", name=name, company=company or code, code=code, industry=industry or "未知",
-        context_block="".join(f"\n{k}：\n{v}\n" for k, v in ctx.items()), per_slot=PER_SLOT, theme_guide=ask,
-        extra_block="" if guide else _EXTRA_BLOCK.format(n=EXTRA_THEMES, per_slot=PER_SLOT),
-        as_of=as_of.isoformat(), market_rules=_CN_RULES)
+        market="美股" if mk == "us" else " A 股", name=name, company=company or code, code=code,
+        industry=industry or "未知", context_block="".join(f"\n{k}：\n{v}\n" for k, v in ctx.items()), per_slot=per_slot,
+        theme_guide="\n".join(f"- {s}：{g}" for s, g in guides.items())
+        + (f"\n（这些主题已有别人在查，不要给：{'、'.join(done)}）" if done else ""),
+        extra_block=_EXTRA_BLOCK.format(n=EXTRA_THEMES, per_slot=per_slot) if extra else "",
+        as_of=as_of.isoformat(), market_rules=rules)
 
 
 def gather_module(client, module: str, *, code: str, company: str, industry: str, as_of: date,

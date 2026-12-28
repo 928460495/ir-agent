@@ -1,12 +1,12 @@
-"""分主题收集（2026-12-28）：每个主题一个 agent 上网找资料，几个同时进行。
+"""分主题收集（2026-12-28）：三个 agent 同时上网找资料，宏观、战略、产业链各一个（用户决定最多三个，省 token）。
 
-以前宏观、战略、产业链各由一个 agent 收集，一次要查两三类，试跑里 51 个主题有 13 个只有一篇。现在：
+以前也是三个，但一个主题只要有一篇就算够，打不开的网址也不告诉它，试跑里 51 个主题有 13 个只有一篇。现在：
 
 - 主题清单只有一份（`topics`）：七个固定主题（客户并在上下游价格与供需里；美股单列，共八个）、最多两个行业专属主题、一个行业多年数据。
-  行业指南以后往 `extra` 里填主题名和要找什么，就各有各的 agent；没有指南时由一个 agent 自己定最多两个。
-- 每个 agent 交出网址，代码去打开。不够数就把打不开的网址和原因告诉它，请它换别的网址再找一次。
+  行业指南以后往 `extra` 里填主题名和要找什么；没有指南时由产业链那个 agent 自己定最多两个。
+- 每个 agent 交出网址，代码去打开。有主题不够数，就把打不开的网址和原因告诉它，请它只补那几个主题，最多再找一次。
   一般主题至少两篇；多年数据有一份官方的多年资料就够，缺的年份留空，不拼不补。
-- 每个主题做完就存（`topics.json`），额度中断后重跑只补没做完的。全部做完后由调用方按清单顺序一次放进资料库，
+- 每个 agent 做完就存（`topics.json`），额度中断后重跑只补没做完的。全部做完后
   写成原来的 `openweb_<模块>.json`，所以后面各步、各阶段的读法都不变。
 
 `IR_COLLECT=topics` 打开；不设就是原来的按模块收集。
@@ -25,7 +25,7 @@ from ir_agent.stage4_ckpt import fingerprint
 
 ENV, MODULES, TOPICS = "IR_COLLECT", "modules", "topics"
 STORE = "topics.json"
-NEED, EXTRA_MAX, ASK = 2, 2, 2                 # 一般主题至少几篇；行业专属主题最多几个；同一个 agent 最多找几次
+NEED, EXTRA_MAX, ASK = 2, 2, 2                 # 一般主题至少几篇；行业专属主题最多几个；一个 agent 最多找几次
 EXTRA, HISTORY = "行业专属主题", "行业多年数据"
 # 多年数据的要求。2026-12-28 逐个打开过：国家统计局近年的年鉴表是图片，部委公报的五年图也是图片；美国商务普查局、
 # 运输统计局、医疗保险中心的历史表多为 Excel。代码读得了网页文字、PDF 文字层和 .xlsx（`workbook`，只有这个主题收），所以要写明哪些地方的数字读得到。
@@ -72,63 +72,70 @@ def topics(code: str, extra: dict[str, str] | None = None) -> list[Topic]:
     return out + [Topic(HISTORY, "value_chain", HISTORY_GUIDE_CN, need=1, official=True, shared=True)]
 
 
-# ══ 一个主题 ══
+# ══ 一个 agent：一个模块的全部主题 ══
 
 _AGAIN = """
 
-**你上一次找的还不够。** 这个主题要至少 {need} 篇{official}能打开的资料，现在有 {got} 篇。
-{failed}{have}请换别的网页再找，不要重复上面的网址；同一份资料可以给别的官方转载页或 PDF。确实没有就什么都不要输出。
+**你上一次找的还不够。** 只补下面这几个主题，别的主题不要再给：
+{short}
+{failed}{have}请换别的网页再找，不要重复上面的网址；同一份资料可以给别的官方转载页或 PDF。确实没有就不要输出那个主题的行。
 """
 
 
-def _prompt(t: Topic, **kw) -> str:
-    return openweb.topic_prompt(t.name, "" if t.free else t.guide, **kw)
+def _prompt(module: str, ts: list[Topic], **kw) -> str:
+    return openweb.topic_prompt(openweb.MODULE_NAME[module], {t.name: t.guide for t in ts if not t.free}, extra=any(t.free for t in ts), **kw)
 
 
-def _enough(t: Topic, docs) -> int:
-    return sum(1 for d in docs if not t.official or d.tier is Tier.OFFICIAL)
+def _got(t: Topic, docs, names: set[str]) -> int:
+    """这个主题够格的篇数。行业专属主题的名字是 agent 起的：不在清单里的都算它的。"""
+    return sum(1 for d in docs if (d.slot not in names if t.free else d.slot == t.name) and (not t.official or d.tier is Tier.OFFICIAL))
 
 
-def _collect(t: Topic, client, *, fallback, as_of: date, kw: dict) -> dict:
+def _collect(module: str, ts: list[Topic], client, *, fallback, as_of: date, kw: dict) -> dict:
     """一个 agent 的全部工作。只用自己的临时资料库，不碰共用的，返回能写成 JSON 的结果。"""
     mine, res, per = Corpus(as_of=as_of), openweb.OpenWebResult(), {}
     cap = openweb.PER_SLOT
-    slots, most = (() if t.free else (t.name,)), cap * (EXTRA_MAX if t.free else 1)
-    base = _prompt(t, as_of=as_of, **kw)
+    slots, names = tuple(t.name for t in ts if not t.free), {t.name for t in ts if not t.free}
+    most = cap * (len(slots) + (EXTRA_MAX if any(t.free for t in ts) else 0))
+    shared = {t.name for t in ts if t.shared}
+    base = _prompt(module, ts, as_of=as_of, **kw)
     failed: list[str] = []
 
     def ask(who, prompt: str) -> None:
-        openweb._ingest(who(prompt), slots, res, mine, as_of, per, cap, most, "" if t.shared else t.module, failed=failed, sheets=t.name == HISTORY)
-        if t.free and len(res.extra_slots) > EXTRA_MAX:             # 只收前两个主题
-            keep = set(res.extra_slots[:EXTRA_MAX])
-            res.docs = [d for d in res.docs if d.slot in keep]
-            mine.docs = list(res.docs)
-            res.extra_slots = res.extra_slots[:EXTRA_MAX]
+        openweb._ingest(who(prompt), slots, res, mine, as_of, per, cap, most, module, failed=failed, sheets=(HISTORY,))
+        keep = set(res.extra_slots[:EXTRA_MAX]) | names              # 行业专属主题只收前两个
+        res.docs = [replace(d, module="") if d.slot in shared else d for d in res.docs if d.slot in keep]
+        mine.docs = list(res.docs)
+        res.extra_slots = res.extra_slots[:EXTRA_MAX]
+
+    def short() -> list[Topic]:
+        return [t for t in ts if _got(t, res.docs, names) < t.need]
 
     ask(client, base)
     askers = [client] * (ASK - 1) + ([fallback] if fallback is not None else [])
     for who in askers:
-        if (got := _enough(t, res.docs)) >= t.need:
+        if not (lack := short()):
             break
+        want = "\n".join(f"- {t.name}：至少 {t.need} 篇{'官方' if t.official else ''}能打开的资料，现在有 {_got(t, res.docs, names)} 篇" for t in lack)
         bad = "这些网址用不了：\n" + "\n".join(f"- {x[:300]}" for x in failed[-12:]) + "\n" if failed else ""
         have = "已经有的：\n" + "\n".join(f"- {d.title}　{d.url}" for d in res.docs) + "\n" if res.docs else ""
+        before = {t.name: _got(t, res.docs, names) for t in lack}
         try:
-            ask(who, base + _AGAIN.format(need=t.need, official="官方" if t.official else "", got=got, failed=bad, have=have))
+            ask(who, _prompt(module, lack, as_of=as_of, **kw) + _AGAIN.format(short=want, failed=bad, have=have))
         except Exception as e:                                      # noqa: BLE001
-            if parallel.hopeless(e):                                # 额度、登录：这个主题没做完，不能存成做完了
+            if parallel.hopeless(e):                                # 额度、登录：这一批没做完，不能存成做完了
                 raise
-            res.search_failed.append(f"{t.name}再找一次：检索调用失败（{e.__class__.__name__}: {str(e)[:80]}）")
+            res.search_failed.append(f"{openweb.MODULE_NAME[module]}再找一次：检索调用失败（{e.__class__.__name__}: {str(e)[:80]}）")
         else:
-            if who is fallback and who is not client and _enough(t, res.docs) > got:
-                res.refilled = [t.name]
-    if not t.free and not res.docs:
-        res.missing_slots = [t.name]
+            if who is fallback and who is not client:
+                res.refilled = [t.name for t in lack if _got(t, res.docs, names) > before[t.name]]
+    res.missing_slots = [t.name for t in ts if not t.free and not any(d.slot == t.name for d in res.docs)]
     out = openweb.dump(res)
-    out["enough"] = _enough(t, res.docs) >= t.need
+    out["short"] = [t.name for t in short() if not t.free and t.name not in res.missing_slots]
     return out
 
 
-# ══ 全部主题 ══
+# ══ 三个 agent ══
 
 @dataclass
 class Collected:
@@ -139,47 +146,40 @@ class Collected:
 def run(client, *, code: str, company: str, industry: str, as_of: date, out: Path, context: dict[str, str] | None = None,
         fallback=None, model: str = "", extra: dict[str, str] | None = None) -> Collected:
     """收集全部主题，写出 `openweb_<模块>.json`。文件写齐之后，各模块照原来的办法读回。"""
-    todo = topics(code, extra)
+    todo = {m: [t for t in topics(code, extra) if t.module == m] for m in openweb.MODULES}
     kw = dict(code=code, company=company, industry=industry, context=context or {})
-    jobs = [parallel.Job(t.name, fingerprint(model, _prompt(t, as_of=as_of, **kw), str((t.need, t.official, ASK, fallback is not None))),
-                         lambda t=t: _collect(t, client, fallback=fallback, as_of=as_of, kw=kw))
-            for t in todo]
+    jobs = [parallel.Job(openweb.MODULE_NAME[m], fingerprint(model, _prompt(m, ts, as_of=as_of, **kw), str([(t.name, t.need, t.official) for t in ts]),
+                                                             str((ASK, fallback is not None))),
+                         lambda m=m, ts=ts: _collect(m, ts, client, fallback=fallback, as_of=as_of, kw=kw))
+            for m, ts in todo.items()]
     done = parallel.run(jobs, store=parallel.Store(Path(out) / STORE), label="收集·")
     if done.halted is not None:
         return Collected([f"开放网络资料采集：{done.note()}"], done.halted)
     _write(todo, done, as_of, Path(out))
-    short = [t.name for t in todo if not t.free and (g := done.results.get(t.name)) and g["docs"] and not g["enough"]]
+    short = [x for g in done.results.values() for x in g["short"]]
     return Collected([f"开放网络资料采集：这些主题找了 {ASK} 次仍不够数：{'、'.join(short)}"] if short else [])
 
 
-def _write(todo: list[Topic], done: parallel.Outcome, as_of: date, out: Path) -> None:
-    """按清单顺序合到一起。同一篇被不同模块的主题找到时，三个模块都看得到，不会只归先找到的那个。"""
+def _write(todo: dict[str, list[Topic]], done: parallel.Outcome, as_of: date, out: Path) -> None:
+    """合到一起。同一篇被不同模块找到时，三个模块都看得到，不会只归先找到的那个。"""
     parts = {m: openweb.OpenWebResult() for m in openweb.MODULES}
     seen: dict[str, tuple[str, int]] = {}
-    for t in todo:
-        res = parts[t.module]
-        if t.name not in done.results:
-            res.search_failed.append(f"{t.name}：检索没做成（{_why(done.failed.get(t.name))}）")
-            if not t.free:
-                res.missing_slots.append(t.name)
+    for m, ts in todo.items():
+        name = openweb.MODULE_NAME[m]
+        if name not in done.results:
+            parts[m].search_failed.append(f"{name}：检索没做成（{_why(done.failed.get(name))}）")
+            parts[m].missing_slots = [t.name for t in ts if not t.free]
             continue
-        got = openweb.restore(done.results[t.name], Corpus(as_of=as_of))
-        for d in got.docs:
+        parts[m] = res = openweb.restore(done.results[name], Corpus(as_of=as_of))
+        docs, res.docs = res.docs, []
+        for d in docs:
             if d.url in seen:
-                m, i = seen[d.url]
-                old = parts[m].docs[i]
-                if old.module and old.module != d.module:
-                    parts[m].docs[i] = replace(old, module="")
+                was, i = seen[d.url]
+                if (old := parts[was].docs[i]).module != d.module:
+                    parts[was].docs[i] = replace(old, module="")
                 continue
-            seen[d.url] = (t.module, len(res.docs))
+            seen[d.url] = (m, len(res.docs))
             res.docs.append(d)
-        for f in ("missing_slots", "refilled", "search_failed", "extra_slots"):
-            getattr(res, f).extend(x for x in getattr(got, f) if x != HISTORY or f != "extra_slots")
-        for x in got.fetch_failed_reasons:
-            if x.split("：", 1)[-1] not in {y.split("：", 1)[-1] for y in res.fetch_failed_reasons}:
-                res.fetch_failed_reasons.append(x)
-        for f in ("fetch_failed", "model_dated", "host_check_degraded"):
-            setattr(res, f, getattr(res, f) + getattr(got, f))
     for m, res in parts.items():
         openweb.save(res, out / f"openweb_{m}.json")
 

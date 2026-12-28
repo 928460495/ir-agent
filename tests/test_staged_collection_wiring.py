@@ -151,7 +151,7 @@ def _topics_on(monkeypatch, reader):
     from ir_agent.sources import topics
     monkeypatch.setenv(topics.ENV, topics.TOPICS)
     monkeypatch.setattr(openweb, "fetch", lambda url, **k: openweb.Fetched(
-        final_url=url, text="开头。" + "闲话。" * 1500 + "结尾这一句有用：销量 1,234 万台。", meta_published=date(2026, 10, 1)))
+        final_url=url, text="开头。" + "这一大段都是和公司没有关系的闲话。" * 200 + "结尾这一句有用：销量 1,234 万台。", meta_published=date(2026, 10, 1)))
 
     class Client:
         total_cost_usd = 0.5
@@ -164,14 +164,22 @@ def _topics_on(monkeypatch, reader):
 
 def _topic_answer(p):
     import re
-    t = re.search(r"研究报告的「(.+?)」一节", p).group(1)
-    return "\n".join(f"候选: {t} | 标题 | https://www.stats.gov.cn/{t}/{i} | 某机构 | 2026-10-01 | 年度" for i in range(2))
+    part = p.split("主题名照抄")[1].split("每条一行")[0]
+    ts = re.findall(r"^- (.+?)：", part, re.M) + (["专属"] if "行业专属主题" in part else [])
+    return "\n".join(f"候选: {t} | 标题 | https://www.stats.gov.cn/{t}/{i} | 某机构 | 2026-10-01 | 年度" for t in ts for i in range(2))
+
+
+def _pick_last(p):
+    """每份资料都只选最后一句。"""
+    import re
+    return "{" + ", ".join(f'"{k}": [{re.findall(r"^.([0-9]+). ", body, re.M)[-1]}]'
+                           for k, body in re.findall(r"^## 资料 (\d+)：(.+?)(?=^## 资料|\Z)", p, re.M | re.S)) + "}"
 
 
 def test_topics_are_collected_and_read_before_the_first_module(tmp_path, monkeypatch):
     order, asked = [], []
     _stub_modules(monkeypatch, order)
-    _topics_on(monkeypatch, lambda p: '{"quotes": ["结尾这一句有用：销量 1,234 万台。"]}')
+    _topics_on(monkeypatch, _pick_last)
 
     def client(p):
         asked.append(p)
@@ -182,9 +190,9 @@ def test_topics_are_collected_and_read_before_the_first_module(tmp_path, monkeyp
     monkeypatch.setattr(full, "_load_macro_view", lambda r, *a, **k: seen.update(
         docs=[d.for_prompt() for d in r.corpus.visible("macro")]) or ("宏观", "宏观", ""))
     _, skipped = _run(tmp_path, client, r)
-    assert len(asked) == 9 and order == ["收集"] * 9 + ["撰写:strategy", "撰写:value_chain"]
+    assert len(asked) == 3 and order == ["收集"] * 3 + ["撰写:strategy", "撰写:value_chain"]
     assert seen["docs"] and all("1,234 万台" in x and "闲话" not in x for x in seen["docs"])     # 读到了结尾，不是开头两千字
-    assert any("逐份阅读：读了 18 份全文" in x for x in skipped) and r.reading_cost == 0.5
+    assert any("读长资料：1 个 agent 读了 18 份" in x for x in skipped) and r.reading_cost == 0.5
 
     # 第二阶段：读回同样的原句，不再收集、不再调模型
     later = _r()
@@ -193,7 +201,7 @@ def test_topics_are_collected_and_read_before_the_first_module(tmp_path, monkeyp
     assert [d.for_prompt() for d in later.corpus.visible("macro")] == seen["docs"]
     # 第一阶段重跑：三份齐了就不再收集
     _run(tmp_path, client, _r())
-    assert len(asked) == 9
+    assert len(asked) == 3
 
 
 @pytest.mark.parametrize("where", ["收集", "阅读"])

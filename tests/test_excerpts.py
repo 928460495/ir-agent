@@ -36,9 +36,9 @@ def test_只取读过的_网页不进来_未来的不要():
     assert X.sources(None, None, AS_OF) == [] and X.md([]) == ""
 
 
-def _read_annual(tmp_path, text="业务。" * 4 + "套话。" * 4000):
+def _read_annual(tmp_path, text="业务销量增长一成。" + "套话。" * 4000):
     secs = SectionSet(code="600519", pages=1, sections={"business": Section("business", "业务情况", "业务", 3, text[:20], True)}, full={"business": text})
-    reading.run(lambda p: json.dumps({"quotes": [text[:12]]}, ensure_ascii=False), corpus=None, sections=secs, subject="某公司", out=tmp_path)
+    reading.run(lambda p: '{"1": [1]}', corpus=None, sections=secs, subject="某公司", out=tmp_path)
     r = SimpleNamespace(period="2025FY", reading_dir=tmp_path, sections=reading.with_sections(secs, tmp_path), corpus=None)
     full._save_state(tmp_path, "600519", r, AS_OF, {}, {})
     return r
@@ -47,10 +47,10 @@ def _read_annual(tmp_path, text="业务。" * 4 + "套话。" * 4000):
 def test_写研报时不重读年报_也拿得到年报原句(tmp_path, monkeypatch):
     assert reading.annual(tmp_path) == [] and reading.annual(None) == []
     _read_annual(tmp_path)
-    assert reading.annual(tmp_path) == [("business", "业务情况", ["业务。" * 4])]
+    assert reading.annual(tmp_path) == [("business", "业务情况", ["业务销量增长一成。"])]
     monkeypatch.setattr(full, "_peer_names", lambda code: ())
     ev = full._build_evidence(SimpleNamespace(corpus=None, reading_dir=tmp_path), "600519")
-    assert ev.find("业务。业务。") == "年报原文"
+    assert ev.find("业务销量增长") == "年报原文"
     assert full._build_evidence(SimpleNamespace(corpus=None), "600519").annual == ""
 
 
@@ -65,7 +65,7 @@ def test_整篇给的资料切成句子_整章和各节重复的只留一次(tmp
     whole = "公司产量为 12\n万吨，同比\n增长。\n成本里饲料占大头。Net sales rose. Costs\nfell."
     [s] = X.sources(_corpus(Document(**{**_doc(1).__dict__, "text": whole, "digest": whole})), None, AS_OF)
     assert s.quotes == ("公司产量为 12 万吨，同比增长。", "成本里饲料占大头。", "Net sales rose.", "Costs fell.")
-    assert len(X._split("表" * 1500)) == 3
+    assert len(reading.split("表" * 1500)) == 3
     monkeypatch.setattr(reading, "annual", lambda out: [("mda", "整章", ["甲事已经说过。" + "乙事只在整章里。" * 90]), ("business", "业务", ["甲事已经说过。"])])
     got = X.sources(None, tmp_path, AS_OF)
     assert [s.group for s in got] == ["annual:business", "annual:mda"] and "甲事已经说过。" not in got[1].quotes

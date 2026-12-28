@@ -24,7 +24,7 @@ from typing import Any, Callable
 
 from ir_agent.clients.claude_cli import ClaudeCliError, ClaudeCliTimeout, ClaudeCliTransient, NoAnswer, SessionGone
 
-LIMIT = 4
+LIMIT = 3              # 用户 2026-12-28 决定
 _ONE_OFF = (ClaudeCliTimeout, ClaudeCliTransient, NoAnswer, SessionGone)      # 只怪这一次调用，别的照常开始
 
 
