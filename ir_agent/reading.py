@@ -5,7 +5,7 @@
 
 - **只交原句，不交转述**。代码逐句到原文里找，找不到的直接删掉；留下的按原文先后排好；
 - 后面各步看到的就是这些原句，照样能逐字引用、逐字核对，资料编号不变；
-- 本来就不超过长度限制的不读，照旧整篇给；读不成的沿用原来的前若干字，并记下来；
+- 本来就不超过长度限制的不读，照旧整篇给；只超出一点、放宽后放得下的，也直接整篇给，不必问模型；读不成的沿用原来的前若干字，并记下来；
 - 每份读完就存（`reading.json`），额度中断后重跑只补没读的；以后各阶段读回同一份，不再调模型。原文变了就不用旧的摘录。
 
 和分主题收集同一个开关（`topics.flow`）。
@@ -23,10 +23,11 @@ from ir_agent.sources.external import norm
 from ir_agent.stage4_ckpt import fingerprint
 
 STORE = "reading.json"
+USED = "annual_read"                         # `state.json` 里的键
 PART = 100_000                              # 一次最多读多少字；更长的分段，每段一次，读完合在一起
 QUOTE_MIN, QUOTE_MAX = 8, 600
 ATTEMPTS = 2
-WEB, CALL, SECTION = 3_000, 10_000, 8_000    # 每份最多留多少字的原句：网页；电话会议、公告、同行年报；本公司年报每节
+WEB, CALL, SECTION, MDA = 3_000, 10_000, 8_000, 12_000    # 每份最多留多少字：网页；电话会议、同行年报；本公司年报每节；管理层讨论整章
 _LIMIT = {"transcript": CALL, "peer_filing": CALL}
 
 _PROMPT = """你在为一份公司研究报告读资料。下面是一份资料{part}的全文，请从头读到尾，挑出对研究这家公司有用的原句。
@@ -88,15 +89,17 @@ def _doc_items(corpus) -> list[Item]:
 
 
 def _section_items(secs) -> list[Item]:
-    """本公司年报：认出的每一节读全文；有几节没认出来时，再读「管理层讨论与分析」整章补上。"""
+    """本公司年报：认出的每一节读全文，再读「管理层讨论与分析」整章。
+
+    整章必读：四份真实 A 股年报里，认出的几节合计只有几千到两万字，经营情况、产销量、成本构成都在各节之外。"""
     if secs is None:
         return []
     from ir_agent.sources.annual_sections import MDA_LABEL
 
     out = [Item(f"annual:{k}", f"公司年报「{s.label}」", secs.full[k], SECTION)
            for k, s in secs.sections.items() if len(secs.full.get(k, "")) > len(s.text)]
-    if secs.mda and secs.missing:
-        out.append(Item("annual:mda", f"公司年报「{MDA_LABEL}」", secs.mda, SECTION))
+    if secs.mda and not any(norm(secs.mda) in norm(t) for t in secs.full.values()):
+        out.append(Item("annual:mda", f"公司年报「{MDA_LABEL}」", secs.mda, MDA))
     return out
 
 
@@ -142,6 +145,8 @@ def check(quotes: list[str], text: str, limit: int) -> tuple[list[str], int]:
 
 
 def _read(item: Item, client, subject: str) -> dict:
+    if len(item.text) <= item.limit:
+        return {"stamp": item.stamp, "quotes": [item.text], "dropped": 0, "whole": True}
     parts, quotes, bad = _parts(item.text), [], 0
     share = item.limit // len(parts)
     for i, text in enumerate(parts, 1):
@@ -170,7 +175,7 @@ def run(client, *, corpus, sections, subject: str, out: Path, model: str = "") -
         return Read([f"逐份阅读：{done.note()}"], done.halted)
     if not items:
         return Read([])
-    rows = list(done.results.values())
+    rows = [x for x in done.results.values() if not x.get("whole")]
     title = {x.key: x.title for x in items}
     notes = [f"逐份阅读：读了 {len(rows)} 份全文，留下 {sum(len(x['quotes']) for x in rows)} 条原句"
              + (f"，删掉 {n} 条在原文里找不到的" if (n := sum(x["dropped"] for x in rows)) else "")]
@@ -178,7 +183,7 @@ def run(client, *, corpus, sections, subject: str, out: Path, model: str = "") -
         notes.append("逐份阅读：这几份没读成，仍只看开头一段：" + "、".join(title[k] for k in done.failed))
     if empty := [title[k] for k, v in done.results.items() if not v["quotes"]]:
         notes.append("逐份阅读：这几份没有挑出可用的原句，仍只看开头一段：" + "、".join(empty))
-    return Read(notes)
+    return Read(notes if rows or done.failed else [])
 
 
 def _saved(out: Path | None) -> dict[str, dict]:
@@ -201,6 +206,30 @@ def apply(corpus, out: Path | None) -> None:
     if corpus is None or not (saved := _saved(out)):
         return
     corpus.docs[:] = [replace(d, digest=x) if not d.digest and (x := _digest(saved, d.doc_id, d.text)) else d for d in corpus.docs]
+
+
+def annual_used(secs, out: Path | None) -> dict[str, dict[str, str]]:
+    """本公司年报里，哪几节现在用的是读出来的原句（逐节核对过原文没变）。存进 `state.json`，后面不重读年报的阶段据此取用。"""
+    if secs is None or not (saved := _saved(out)):
+        return {}
+    from ir_agent.sources.annual_sections import MDA_LABEL
+
+    texts = {k: (secs.sections[k].label, secs.full.get(k, "")) for k in secs.sections if k != "mda"} | {"mda": (MDA_LABEL, secs.mda)}
+    return {k: {"label": label, "stamp": saved[f"annual:{k}"]["stamp"]} for k, (label, text) in texts.items()
+            if text and _digest(saved, f"annual:{k}", text)}
+
+
+def annual(out: Path | None) -> list[tuple[str, str, list[str]]]:
+    """写研报时用：[(章节, 名称, 原句)]。只取 `annual_used` 记下的、存着的原句还是那一份的几节；没有就是空的。"""
+    if not (saved := _saved(out)):
+        return []
+    try:
+        used = json.loads((Path(out) / "state.json").read_text(encoding="utf-8")).get(USED)
+    except (OSError, ValueError, AttributeError):
+        return []
+    rows = ((k, v, saved.get(f"annual:{k}")) for k, v in used.items() if isinstance(v, dict)) if isinstance(used, dict) else ()
+    return [(k, v.get("label") or k, qs) for k, v, got in rows
+            if got and got.get("stamp") == v.get("stamp") and (qs := [q for q in got["quotes"] if isinstance(q, str)])]
 
 
 def with_sections(secs, out: Path | None):

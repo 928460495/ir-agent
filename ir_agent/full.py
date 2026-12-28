@@ -1544,7 +1544,9 @@ def _build_evidence(r, code: str):
     if (frozen := getattr(r, "frozen_evidence", None)) is not None:      # 只重写研报：用存下来的那一份
         return frozen
     secs = getattr(r, "sections", None)
-    return Evidence(annual=annual_text(secs), corpus=r.corpus, peers=_peer_names(code),
+    # 写研报时不重读年报：读过全文的，用存下的原句认引文
+    annual = annual_text(secs) or "\n".join(q for _, _, qs in reading.annual(getattr(r, "reading_dir", None)) for q in qs)
+    return Evidence(annual=annual, corpus=r.corpus, peers=_peer_names(code),
                     annual_full="\n".join(x for _, x in secs.full_texts()) if hasattr(secs, "full_texts") else "")
 
 
@@ -2231,6 +2233,9 @@ def _save_state(out: Path, code: str, r, as_of: date, md: dict, pr: dict,
         # 章节页码表：后续阶段渲染 `〔年报·章节〕` 要「原文第 N 页」，又不重读年报（`_restore_section_pages`）
         from ir_agent import provenance
         old["section_pages"] = provenance.section_pages(r.sections)
+        old.pop(reading.USED, None)
+        if used := reading.annual_used(r.sections, getattr(r, "reading_dir", None)):
+            old[reading.USED] = used
     if getattr(r, "comps_pick", None):                  # 网站可比表的「业务关系」「为什么选」；只按市值选的没有
         old["comps_pick"] = r.comps_pick
     elif hasattr(r, "comps_pick"):
@@ -5005,7 +5010,7 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
 
     `head`、`appendix`（研报首尾由代码写的部分）只随写作输入一起存下，这里不拼。
     `freeze_only`：存下写作输入就返回，不调模型。"""
-    from ir_agent import citable, compose, driver_effects, final_review, materials, outside, parallel, plan_table, review_prompts, revision
+    from ir_agent import citable, compose, driver_effects, excerpts, final_review, materials, outside, parallel, plan_table, review_prompts, revision
     from ir_agent import shared, write_inputs
     from ir_agent.analyst import FactCatalog, write_body
 
@@ -5064,12 +5069,13 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     dmat = pack or review_prompts.DISPUTE_NOTE
     valuation = (dcf_res.summary() + ("\n\n" + relval_summary if relval_summary else "")
                  + ("\n\n" + caveat if caveat else ""))
-    drivers = ""
+    drivers, read = "", []
     if flow == compose.CHAPTERS:      # 写作时看到的估值说明和附录，辩论、改稿、终审也要看到，否则会把有依据的话当成编的
         drivers, dfail = driver_effects.load(out, r.ledger, r.as_of, anchor=getattr(r, "anchor_y1", None), appendix=appendix)
         if dfail and ck_notes is not None:
             ck_notes.append(dfail)
-        dmat += compose.after_notes(valuation, drivers, appendix)
+        read = excerpts.pool(evidence.corpus, out, r.as_of)
+        dmat += compose.after_notes(valuation, drivers, appendix, excerpts.md(read))
     context = pack or _with_dispute_note(f"**已完成的分析简报**\n\n{brief}")
     facts = getattr(cat, "render_for_prompt", lambda: "")()
     # 撰写者、辩论三方、改稿各轮都带同一份材料包与事实目录：放进一个材料会话（默认关闭，2026-12-21）
@@ -5090,7 +5096,7 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         if "draft" in steps:
             full = steps["draft"]
         elif flow == compose.CHAPTERS:
-            full = compose.write_report(cat, talk, code=code, period=r.period, as_of=r.as_of, context=context, drivers=drivers, plan=plan,
+            full = compose.write_report(cat, talk, code=code, period=r.period, as_of=r.as_of, context=context, drivers=drivers, plan=plan, read=read,
                                         valuation=valuation, out=out, model=models.resolve(model, "default"),
                                         notes=ck_notes)
             if save_step is not None:
