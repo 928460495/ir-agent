@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ir_agent import analyst, compose as C, full, materials, sentences as S
+from ir_agent import analyst, citable, compose as C, full, materials
 from ir_agent.analyst import AnalystRefused, FactCatalog
 from ir_agent.attribution import Evidence
 from ir_agent.clients.claude_cli import ClaudeCliError
@@ -345,3 +345,33 @@ def test_写到一半额度用完_说明没写成(monkeypatch, tmp_path):
     monkeypatch.setenv(C.ENV, C.CHAPTERS)
     (body, _c, err, *_), _n = _full(tmp_path)
     assert body is None and "额度用完" in err and (tmp_path / C.STORE).exists()
+
+
+# ── 按章挑事实 ──
+def _big_cat():
+    led = _cat().ledger
+    for k, v, u, p in (("inventory", "5", "CNY", "2025FY"), ("seg_rev.product.酒", "6", "CNY", "2025FY"),
+                       ("macro.cpi_yoy", "0.01", "ratio", "2025FY"), ("某个新加的.指标", "7", "x", "2025FY")):
+        led.put(Fact(key=k, value=Decimal(v), unit=u, period=p, as_of=date(2026, 3, 1), source_id="s1", method=Method.REPORTED))
+    for y in ("2016FY", "2017FY"):
+        citable.cites(led).add(citable.Cite(key="cite.revenue", period=y, value=Decimal("987654"), unit="CNY", label="营业收入（历年）",
+                                            kind=citable.Kind.DISCLOSED, entity="本公司", basis="合并", source="年报", source_id="s1",
+                                            disclosed=date(2018, 3, 1)))
+    return FactCatalog.from_ledger(led, period="2025FY", as_of=AS_OF)
+
+
+def test_每章只看用得到的数值_其余仍能引用():
+    cat = _big_cat()
+    for kind in C.KINDS:
+        text = C.facts_for(cat, kind)
+        assert all(e.token in text for e in cat.entries), "每条事实的写法都要看得到"
+        assert REV in text.split("**其余事实**")[0] and "某个新加的" in text.split("**其余事实**")[0]
+    ind, fin = C.facts_for(cat, "industry"), C.facts_for(cat, "financials")
+    assert "营业收入（历年）：[[cite.revenue@2016FY]]、[[cite.revenue@2017FY]]" in ind and "987654" not in ind
+    assert "987654" in fin and "inventory" in fin.split("**其余事实**")[0]
+    assert "inventory" in ind.split("**其余事实**")[1] and "macro.cpi_yoy" in ind.split("**其余事实**")[0]
+
+
+def test_统稿和首页只看引用过的事实():
+    text = C.facts_in(_big_cat(), f"收入 {REV}")
+    assert REV in text and MARGIN not in text and "inventory" not in text
