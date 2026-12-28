@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -269,6 +270,7 @@ def make_client(
     if tools:
         cmd += ["--allowedTools", names]
 
+    lock = threading.RLock()
     share = share and not tools and not _caching_off(os.environ)
     run_cached = runner or functools.partial(_subprocess_runner, web=True)
 
@@ -313,7 +315,8 @@ def make_client(
                 # （判断项）显式开启，理由见 ClaudeCliTimeout 的 docstring。
                 if not retry_timeout or attempt == retries:
                     raise
-                client.transient_retries += 1
+                with lock:
+                    client.transient_retries += 1
                 wait = backoff * (attempt + 1)
                 print(f"调用超时，{wait:.0f}s 后重试"
                       f"（第 {attempt + 1}/{retries} 次）：{str(e)[:120]}",
@@ -323,7 +326,8 @@ def make_client(
             except ClaudeCliTransient as e:
                 if attempt == retries:
                     raise
-                client.transient_retries += 1
+                with lock:
+                    client.transient_retries += 1
                 wait = backoff * (attempt + 1)
                 # 打到 stderr —— 实跑的日志里必须留下「这一轮重连过」，
                 # 否则事后分不清一份产物是一次写成的还是重试换来的。
@@ -333,8 +337,9 @@ def make_client(
                 sleeper(wait)
                 continue
             cost = _own_cost(cost, base)
-            client.total_cost_usd += cost
-            client.calls += 1
+            with lock:                         # 几章同时写时共用一个客户端：累加要排队，否则会漏记
+                client.total_cost_usd += cost
+                client.calls += 1
             return text, raw, cost
         raise AssertionError("不可达：用尽重试的那次已经 raise 了")
 
@@ -354,6 +359,7 @@ def make_client(
         def fork(prompt: str, base: Base) -> str:
             return go(prompt, ["--resume", base.sid, "--fork-session"], run_cached, "fork", base)[0]
         client.open_base, client.fork, client.bases = open_base, fork, {}
+        client.lock = lock
     client.share = share
     client.total_cost_usd = 0.0
     client.calls = 0

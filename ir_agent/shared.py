@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import nullcontext
 
 from ir_agent.clients.claude_cli import SessionGone
 
@@ -85,8 +86,11 @@ class Shared:
         if tail is None or bases.get(key) is False:
             return self.inner(prompt)
         try:
-            if key not in bases:             # 用到才开；同一客户端、同一组材料只开一次
-                bases[key] = self.inner.open_base(self._opening())
+            with getattr(self.inner, "lock", None) or nullcontext():      # 几章同时要用时，等第一个开好，不各开一份
+                if key not in bases:         # 用到才开；同一客户端、同一组材料只开一次
+                    bases[key] = self.inner.open_base(self._opening())
+                elif bases[key] is False:    # 等的时候别人已经开失败
+                    raise SessionGone("本组材料会话已判定不可用")
             return self.inner.fork(GO + tail, bases[key])
         except SessionGone as e:
             bases[key] = False

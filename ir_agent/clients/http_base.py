@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -124,6 +125,7 @@ def build(v: Vendor, model: str, *, timeout: int = DEFAULT_TIMEOUT, runner=None,
     post = runner or _post
     clock = now or (lambda: datetime.now(timezone.utc))
     web = bool(tools)
+    lock = threading.Lock()                            # 几个线程共用一个客户端时，花费与次数不漏记
 
     def record(prompt: str, reply: Reply | None, cost: float, t0: float, err: Exception | None) -> None:
         if log is None:
@@ -154,7 +156,8 @@ def build(v: Vendor, model: str, *, timeout: int = DEFAULT_TIMEOUT, runner=None,
             if priced is None:
                 print(f"{model} 没有价格记录，这次花费记 0", file=sys.stderr)
             cost = priced or 0.0
-            client.total_cost_usd += cost              # 回答不能用也照样扣过费
+            with lock:
+                client.total_cost_usd += cost          # 回答不能用也照样扣过费
             if reply.problem:
                 raise (ClaudeCliTransient if reply.transient else ClaudeCliError)(f"{v.name}：{reply.problem}")
             if not reply.text.strip():
@@ -172,13 +175,15 @@ def build(v: Vendor, model: str, *, timeout: int = DEFAULT_TIMEOUT, runner=None,
             except (ClaudeCliTimeout, ClaudeCliTransient) as e:
                 if attempt == retries or (isinstance(e, ClaudeCliTimeout) and not retry_timeout):
                     raise
-                client.transient_retries += 1
+                with lock:
+                    client.transient_retries += 1
                 wait = backoff * (attempt + 1)
                 print(f"传输故障，{wait:.0f}s 后重试（第 {attempt + 1}/{retries} 次）：{str(e)[:120]}",
                       file=sys.stderr)
                 sleeper(wait)
                 continue
-            client.calls += 1
+            with lock:
+                client.calls += 1
             return text
         raise AssertionError("不可达")
 
