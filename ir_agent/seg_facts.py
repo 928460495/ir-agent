@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from datetime import date
 from decimal import Decimal
 
@@ -134,3 +136,63 @@ def build(em: dict[str, list[SegRow]], pdf: dict[str, list[SegRow]], vols: list[
                     put(f"vol_{k}.{name}", q / (1 + y), v.unit, pdf_sid, per=prev_period, method=Method.COMPUTED,
                         derived=(f"vol_{k}.{name}@{period}", f"vol_{k}_yoy.{name}@{period}"))
     return facts, notes
+
+
+# ── 多年分业务：只供引用和画图 ────────────────────────────────────
+
+HIST_YEARS = 10
+_MIN_COVER = 4                    # 按收入加权，主要业务平均接得上四年才算有历史
+_MAX_ROWS = 6
+_SMALL = Decimal("0.01")          # 占收入不到 1% 的业务不列
+_ONLY = Decimal("0.95")
+_NOT_SEG = re.compile(r"抵[销消]|^减|^平衡|未分配|合计")
+_SRC = "东方财富主营构成（取自各年年报）"
+
+
+def history(facts: list[Fact], older: dict, *, revenue: Decimal, year: int, em_sid: str | None) -> list:
+    """本年各业务往前十年的收入与毛利率（`citable.Cite` 列表），**不进账本**。
+
+    `facts`：`build` 写进账本的分部事实（本年与前两年以它为准）；`older`：{年: (axis → 行, 当年营收, 当年披露日)}，可带本年。
+    行业与产品两种分法只留接得上年数更长的一种，另加地区。名称对不上的年份空着：业务改过名或重新划分，不替公司接。"""
+    from ir_agent.citable import Cite, Kind
+
+    book = {(f.key, f.period): f for f in facts}
+    picked = {}
+    for axis in ("product", "industry", "geo"):
+        head = f"seg_rev.{axis}."
+        now = {k[len(head):]: f.value for (k, p), f in book.items() if k.startswith(head) and p == f"{year}FY"}
+        now = {n: v for n, v in now.items() if not _NOT_SEG.search(n) and v > 0 and (not revenue or v / revenue >= _SMALL)}
+        names = sorted(now, key=lambda n: (-now[n], n))[:_MAX_ROWS]
+        if len(names) == 1 and revenue and now[names[0]] / revenue >= _ONLY:
+            continue                                          # 只有一项又占了全部：与公司总数重复
+        cells: dict[tuple[str, int], tuple] = {}
+        for y in range(year - HIST_YEARS + 1, year + 1):
+            axes, rev_y, when = older.get(y) or ({}, None, None)
+            rows = {norm_name(r.name): r for r in axes.get(axis) or []}
+            ok = rows and rev_y and sum((r.rev for r in rows.values()), Decimal(0)) <= rev_y * OVER
+            for n in names:
+                if (f := book.get((f"{head}{n}", f"{y}FY"))) is not None:
+                    c = book.get((f"seg_cost.{axis}.{n}", f"{y}FY"))
+                    cells[n, y] = (f.value, c.value if c else None, f.as_of, f.source_id)
+                elif ok and n in rows:
+                    cells[n, y] = (rows[n].rev, rows[n].cost, when, em_sid)
+        total = sum((now[n] for n in names), Decimal(0))
+        cover = sum((now[n] * sum((n, y) in cells for y in range(year - HIST_YEARS + 1, year + 1)) for n in names), Decimal(0)) / total if total else 0
+        if cover >= _MIN_COVER:
+            picked[axis] = (cover, names, cells)
+    if "product" in picked and "industry" in picked:
+        del picked["product" if picked["industry"][0] > picked["product"][0] else "industry"]
+    out = []
+    for axis, (_, names, cells) in picked.items():
+        full = {norm_name(r.name): re.sub(r"\s+", "", r.name) for r in (older.get(year) or ({},))[0].get(axis) or []}
+        say = lambda n, what: re.sub(r"收入$", "", full.get(n, n)) + what               # 「煤炭收入」不写成「煤炭收入收入」
+        for (n, y), (rev, cost, when, sid) in cells.items():
+            if not sid:
+                continue
+            common = dict(period=f"{y}FY", entity="本公司", basis=f"{AXIS_CN[axis]}分类，当年年报的口径，没有按后来的划分重述",
+                          source=_SRC, source_id=sid, disclosed=when)
+            out.append(Cite(key=f"cite.seg_rev.{axis}.{n}", value=rev, unit="元", currency="CNY", label=say(n, "收入"), kind=Kind.DISCLOSED, **common))
+            if cost is not None and rev > 0:
+                out.append(Cite(key=f"cite.seg_gm.{axis}.{n}", value=1 - cost / rev, unit="ratio", label=say(n, "毛利率"), kind=Kind.COMPUTED,
+                                formula="1 − 营业成本 ÷ 收入", derived_from=(f"cite.seg_rev.{axis}.{n}@{y}FY",), **common))
+    return out

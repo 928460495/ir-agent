@@ -72,3 +72,52 @@ def test_年报已给上年数的分部_不说历史接不上():
                                older={2024: ({"product": [SegRow("丙", D(50))]}, D(90), date(2025, 4, 1))})
     gone = [n for n in notes if "2024 年" in n and "历史接不上" in n]
     assert len(gone) == 1 and "乙" in gone[0] and "甲" not in gone[0]
+
+
+# ── 十年分业务：只供引用，放进引用区 ────────────────────────────
+
+def _long(rows_by_year, now):
+    """rows_by_year：{年: {axis: 行}}；now：本年的 axis → 行。"""
+    facts, _ = seg_facts.build(now, {}, [], revenue=D(100), year=2025, as_of=date(2026, 4, 1), as_of_prev=None,
+                               em_sid="em", pdf_sid=None)
+    older = {y: (axes, D(100), date(y + 1, 4, 1)) for y, axes in rows_by_year.items()}
+    older[2025] = (now, D(100), date(2026, 4, 1))
+    return facts, {(c.key, c.period): c for c in seg_facts.history(facts, older, revenue=D(100), year=2025, em_sid="em")}
+
+
+NOW = {"product": [SegRow("屠宰、肉食", D(70), D(35)), SegRow("乙", D(40), D(30)), SegRow("分部间抵销", D(-10))],
+       "geo": [SegRow("国内", D(100))]}
+
+
+def test_十年分业务_同名才接_抵销和唯一一项不列():
+    old = {y: {"product": [SegRow("屠宰、肉食", D(60), D(36)), SegRow("乙旧名", D(30))]} for y in range(2016, 2025)}
+    facts, got = _long(old, NOW)
+    c = got["cite.seg_rev.product.屠宰_肉食", "2016FY"]
+    assert (c.value, c.disclosed, c.label) == (D(60), date(2017, 4, 1), "屠宰、肉食收入")
+    assert got["cite.seg_gm.product.屠宰_肉食", "2016FY"].value == D("0.4")
+    assert ("cite.seg_rev.product.乙", "2025FY") in got and ("cite.seg_rev.product.乙", "2024FY") not in got
+    assert not any("抵销" in k or ".geo." in k for k, _ in got)
+    assert all(f.period in ("2025FY",) for f in facts)                     # 账本里没有多出年份
+
+
+def test_十年分业务_行业和产品只留年数更长的一种():
+    old = {y: {"industry": [SegRow("甲业", D(90))], **({"product": [SegRow("甲", D(60))]} if y >= 2021 else {})}
+           for y in range(2016, 2025)}
+    _, got = _long(old, {"product": [SegRow("甲", D(60))], "industry": [SegRow("甲业", D(90))]})
+    assert {k.split(".")[2] for k, _ in got} == {"industry"}
+
+
+def test_十年分业务_合计超过营收的年份不要():
+    old = {y: {"product": [SegRow("甲", D(60))]} for y in range(2016, 2025)}
+    old[2020] = {"product": [SegRow("甲", D(60)), SegRow("乙", D(60))]}
+    _, got = _long(old, {"product": [SegRow("甲", D(60))]})
+    assert ("cite.seg_rev.product.甲", "2019FY") in got and ("cite.seg_rev.product.甲", "2020FY") not in got
+
+
+def test_十年分业务_接不上几年的不列():
+    assert _long({2024: {"product": [SegRow("甲", D(60))]}}, {"product": [SegRow("甲", D(60))]})[1] == {}
+
+
+def test_名称本身带收入两字不重复():
+    _, got = _long({y: {"product": [SegRow("煤炭收入", D(60))]} for y in range(2016, 2025)}, {"product": [SegRow("煤炭收入", D(60))]})
+    assert got["cite.seg_rev.product.煤炭收入", "2020FY"].label == "煤炭收入"

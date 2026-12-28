@@ -851,7 +851,7 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
     或东财取数出错时不落盘（下一阶段还能再试），也不抛：只少了分部数据。说明进 `r.warnings`，前缀「分部收入：」。"""
     from datetime import datetime
 
-    from ir_agent import seg_facts
+    from ir_agent import citable, seg_facts
     from ir_agent.ledger import Fact, Method
     from ir_agent.sources import annual_pdf, annual_segments, em_mainop
 
@@ -866,6 +866,7 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
                       as_of=date.fromisoformat(x["as_of"]), method=Method(x["method"]),
                       derived_from=tuple(x.get("derived_from") or ())) for x in d["facts"]]
         notes = d.get("notes", [])
+        long = [citable.Cite.from_json(x) for x in d.get("long") or []]
     else:
         year = int(period[:4])
         try:
@@ -879,18 +880,21 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
         notes: list[str] = []
         em, em_sid, em_failed = {}, None, False
         older: dict = {}
+        far: dict = {}                               # 更早的年份：只供引用和画图，不进账本
         try:
             rows, em_sid = em_mainop.fetch(code, r.store)
             em, em_notes = em_mainop.parse(rows, year)
             notes += em_notes
-            for y in (year - 1, year - 2):           # 同一份响应里的往年，供因子历史回算；取不到营收的年份不要
+            for y in range(year - 1, year - seg_facts.HIST_YEARS, -1):   # 同一份响应里的往年；取不到营收的年份不要
                 try:
                     old = r.ledger.get("revenue", f"{y}FY", as_of)
                     got = em_mainop.parse(rows, y)[0]
                 except Exception:                           # noqa: BLE001
                     continue
                 if got:
-                    older[y] = (got, old.value, old.as_of)
+                    far[y] = (got, old.value, old.as_of)
+                    if y >= year - 2:                       # 近两年进账本，供因子历史回算
+                        older[y] = far[y]
             if not em:
                 notes.append(f"东财主营构成没有 {year} 年报期数据，全部取自年报")
         except Exception as e:                              # noqa: BLE001
@@ -914,14 +918,20 @@ def _load_segments(code: str, r, as_of: date) -> tuple[str, str, str]:
         facts, more = seg_facts.build(em, pdf, vols, revenue=rev.value, year=year, as_of=rev.as_of,
                                       as_of_prev=as_of_prev, em_sid=em_sid, pdf_sid=pdf_sid, older=older)
         notes += more
+        try:
+            long = seg_facts.history(facts, {**far, year: (em, rev.value, rev.as_of)}, revenue=rev.value, year=year, em_sid=em_sid)
+        except Exception as e:                              # noqa: BLE001
+            long = []
+            notes.append(f"多年分业务没有排出来（{e.__class__.__name__}: {str(e)[:120]}）")
         if not em_failed and not pdf_failed:                # 只有一边的结果不落盘，否则另一边恢复后也不再取
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps({"facts": [
                 {**{k: getattr(f, k) for k in _FACT_FIELDS}, "value": str(f.value), "as_of": f.as_of.isoformat(),
                  "method": f.method.value, "derived_from": list(f.derived_from)} for f in facts],
-                "notes": notes}, ensure_ascii=False, indent=1), encoding="utf-8")
+                "notes": notes, "long": [c.to_json() for c in long]}, ensure_ascii=False, indent=1), encoding="utf-8")
     for f in facts:
         r.ledger.put(f)
+    citable.cites(r.ledger).rebuild("cite.seg_", long)
     if getattr(r, "warnings", None) is not None:
         r.warnings.extend(f"分部收入：{n}" for n in notes)
     text = _segments_summary(facts)
@@ -4940,7 +4950,7 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
             (Path(out) / compose.RECORD).unlink(missing_ok=True)
 
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
-                                  extra_periods=_catalog_periods(r))
+                                  extra_periods=_catalog_periods(r), history=True)
     cat.evidence = _build_evidence(r, code)
     if out is not None and getattr(r, "frozen_evidence", None) is None:      # 重写时读的就是它，不再存一遍
         note = _save_write_inputs(out, r, cat.evidence, write_inputs.Texts(
