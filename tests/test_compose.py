@@ -447,3 +447,28 @@ def test_改稿不许动图表行():
         assert got.text == d and "图表" in got.rejected[0]
     got = S.apply(d, S.parse_patches(f"删 S{k - 1}\n增 S{k}后: 补一句\n改 S{k + 1}: 新的第二句")[0], named=n, allow_append=False)
     assert not got.rejected and PIC in got.text.splitlines() and "补一句。" in got.text
+
+
+def test_真的图表模块_从选图到成稿(tmp_path):
+    """选图、写进章节、换成一行文字、存数据，用真的 `charts` 走一遍（模型是假的）。"""
+    from ir_agent import charts
+    import test_charts as TC
+    led, per, as_of = TC._full(), TC.PER, TC.AS_OF
+    menu = charts.menu(led, per, as_of)
+    cat = FactCatalog.from_ledger(led, period=per, as_of=as_of, extra_periods=("2026-12-24",), history=True)
+    rev = f"[[revenue@{per}]]"
+    t = json.loads(json.dumps(_thesis(), ensure_ascii=False).replace(MARGIN, rev))
+    for i, c in enumerate(menu):
+        t["chapters"][i % len(KINDS)].setdefault("charts", []).append(c.id)
+
+    def chapter(p):
+        title = re.search(r"你写的这一章\*\*：第 \d 章「(.+)」", p).group(1)
+        ids = re.findall(r"^  - ([a-z_]+)：", p.split("**格式**")[1], re.M)
+        return f"## {title}\n\n收入为 {rev}。\n\n" + "".join(f"{{{{图:{i}|{i[0]}类的变化来自经营}}}}\n\n" for i in ids)
+    m = Model(thesis=json.dumps(t, ensure_ascii=False), chapter=chapter,
+              first=f"## {C.FIRST_PAGE}\n\n**公司值得关注。**\n\n收入为 {rev}。")
+    text = C.write_report(cat, m, code="600519", period=per, as_of=as_of, context=SOURCES, valuation=f"收入 {rev}", out=tmp_path)
+    assert [x.group(1) for x in charts.MARK.finditer(text)] and charts.check(text, menu) == []
+    assert {x.group(1) for x in charts.MARK.finditer(text)} == {c.id for c in menu}
+    body, notes = charts.place(tmp_path, text, led, per, as_of)
+    assert not notes and "{{" not in body and body.count("见图表数据") == len(menu)
