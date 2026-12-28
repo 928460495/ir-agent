@@ -4952,11 +4952,9 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         if flow != compose.CHAPTERS:                      # 这次不分章写，上次的写作记录就不是这份研报的
             (Path(out) / compose.RECORD).unlink(missing_ok=True)
 
-    cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
-                                  extra_periods=_catalog_periods(r), history=True)
-    cat.evidence = _build_evidence(r, code)
+    evidence = _build_evidence(r, code)
     if out is not None and getattr(r, "frozen_evidence", None) is None:      # 重写时读的就是它，不再存一遍
-        note = _save_write_inputs(out, r, cat.evidence, write_inputs.Texts(
+        note = _save_write_inputs(out, r, evidence, write_inputs.Texts(
             brief=brief, valuation=dcf_res.summary(), relval=relval_summary, caveat=caveat, head=head,
             appendix=appendix), strict=freeze_only)
         if note and ck_notes is not None:
@@ -4974,13 +4972,11 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
             ck_notes.append(got.note())
     else:
         outside.clear(r.ledger)       # 旧写法不用；上次分章写留下的也不能混进来
-    if getattr(r.ledger, "cites", None) is not None:
-        if out is not None:
-            citable.save(r.ledger, Path(out))
-        evidence = cat.evidence
-        cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of, extra_periods=_catalog_periods(r),
-                                      history=True)
-        cat.evidence = evidence
+    if getattr(r.ledger, "cites", None) is not None and out is not None:
+        citable.save(r.ledger, Path(out))
+    cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
+                                  extra_periods=_catalog_periods(r), history=True)
+    cat.evidence = evidence
     # 前序材料包（spec 5.8）：撰写者与辩论三方、回写拿**同一份**（研报阶段：门①②③ 全部文件）。
     # 材料是增益，读不出来不能毙掉研报 —— 退回只给简报的旧行为并如实说明。
     try:

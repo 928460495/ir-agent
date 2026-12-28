@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
@@ -171,11 +172,12 @@ def _group(e) -> str:
     return "line" if "." not in e.key and e.key not in _CORE else ""
 
 
-def facts_for(cat: FactCatalog, kind: str) -> str:
-    """本章的事实清单：用得到的给数值，其余只列名称和占位符。少给的是数值，不是引用的权利。"""
+def facts_for(cat: FactCatalog, kind: str, need: tuple[str, ...] = ()) -> str:
+    """本章的事实清单：用得到的给数值，其余只列名称和占位符。少给的是数值，不是引用的权利。
+    `need`：本章的图用到的数字（key@period），一定给数值。"""
     use, rest, years = [], {}, {}
     for e in cat.entries:
-        if (g := _group(e)) and g not in _USES[kind]:
+        if (g := _group(e)) and g not in _USES[kind] and f"{e.key}@{e.period}" not in need:
             if e.in_table:                                 # 一项几个年份，只写一个占位符，不逐年列
                 years.setdefault((e.key, e.label), e.token)
                 continue
@@ -245,6 +247,36 @@ def _sources(cat: FactCatalog) -> str:
         f"可引述的来源：{ev.catalogue()}。\n")
 
 
+# ══ 图表（`charts`，数据和图表组维护）：AI 只选图、写标题，图由代码画 ══
+
+def _charts():
+    """图表模块；还没合入时没有图，照常写文字。"""
+    try:
+        return importlib.import_module("ir_agent.charts")
+    except ModuleNotFoundError as e:
+        if e.name != "ir_agent.charts":
+            raise
+        return None
+
+
+def _chart_bad(text: str, charts: list, must: bool = False) -> list[str]:
+    """图表标记的问题。`charts` 是这段文字可以用的图；`must` 时每张都要用上。"""
+    mod = _charts()
+    if mod is None:
+        return ["这次没有图表可用，去掉图表标记"] if "{{图" in text else []
+    bad = list(mod.check(text, charts))
+    if must and (miss := [c.id for c in charts if not re.search(rf"\{{\{{图:{re.escape(c.id)}[|}}]", text)]):
+        bad.append(f"漏了安排给这一章的图：{'、'.join(miss)}")
+    return bad
+
+
+def _chart_menu(charts: list) -> str:
+    return "" if not charts else (
+        "\n**可以用的图表**（由代码画好，你只决定放在哪一章）\n"
+        + "\n".join(f"- {c.id}：{c.title}。能回答：{c.question}" for c in charts)
+        + "\n每章的 charts 写要用的编号；一张图只给一章，要能支持那一章的判断，用不上的不选。\n")
+
+
 # ══ 一、定论点 ══
 
 _THESIS = f"""你是首席分析师。研报动笔之前，由你先定下这份研报要说什么。各章会由不同的人按你的安排同时写。
@@ -275,7 +307,7 @@ _THESIS = f"""你是首席分析师。研报动笔之前，由你先定下这份
  "debates": [{{"question": "…", "bull": "…", "bear": "…", "our_view": "…", "wrong_if": "…"}}],
  "versus_market": {{"available": true, "text": "…"}},
  "catalysts": [{{"date": "…", "event": "…", "effect": "…"}}],
- "chapters": [{{"kind": "…", "title": "…", "question": "…", "points": ["…"]}}]}}
+ "chapters": [{{"kind": "…", "title": "…", "question": "…", "points": ["…"], "charts": []}}]}}
 """
 
 _DATE = re.compile(r"(20\d{2})(?:-(\d{2})(?:-(\d{2}))?|年(第[一二三四]季度|上半年|下半年))")
@@ -313,7 +345,7 @@ def _date_ok(text: str, as_of: date, sources: str) -> str:
     return ""
 
 
-def check_thesis(raw: str, cat: FactCatalog, as_of: date, sources: str) -> tuple[dict | None, list[str]]:
+def check_thesis(raw: str, cat: FactCatalog, as_of: date, sources: str, charts: tuple[str, ...] = ()) -> tuple[dict | None, list[str]]:
     d = _json(raw)
     if d is None:
         return None, ["读不出 JSON，只输出一个完整的 JSON"]
@@ -342,12 +374,12 @@ def check_thesis(raw: str, cat: FactCatalog, as_of: date, sources: str) -> tuple
     bad += [e for c in t["catalysts"] if c["date"] and (e := _date_ok(c["date"], as_of, sources))]
     prose = "\n".join([t["view"], t["versus_market"]["text"],
                        *(v for k in ("reasons", "debates", "catalysts") for x in t[k] for v in x.values())])
-    t["chapters"], ch_bad = _check_chapters(d.get("chapters"))
+    t["chapters"], ch_bad = _check_chapters(d.get("chapters"), charts)
     prose += "\n" + "\n".join("\n".join([c["question"], *c["points"]]) for c in t["chapters"])
     return t, bad + ch_bad + _violations(prose, cat) + _internal(prose)
 
 
-def _check_chapters(got) -> tuple[list[dict], list[str]]:
+def _check_chapters(got, charts: tuple[str, ...] = ()) -> tuple[list[dict], list[str]]:
     got = [x for x in got if isinstance(x, dict)] if isinstance(got, list) else []
     bad, chs = [], []
     if not MIN_CH <= len(got) <= MAX_CH:
@@ -364,7 +396,13 @@ def _check_chapters(got) -> tuple[list[dict], list[str]]:
             bad.append(f"第 {i} 章的标题里不要写数字")
         if not _text(x.get("question")) or not 2 <= len(points) <= 5:
             bad.append(f"第 {i} 章要有 question 和两到五个 points")
-        chs.append({"kind": kind, "title": title, "question": _text(x.get("question")), "points": points})
+        chs.append({"kind": kind, "title": title, "question": _text(x.get("question")), "points": points,
+                    "charts": [_text(c) for c in x["charts"]] if isinstance(x.get("charts"), list) else []})
+    used = [c for ch in chs for c in ch["charts"]]
+    if no := sorted(set(used) - set(charts)):
+        bad.append(f"没有这些图：{'、'.join(no)}")
+    if len(set(used)) != len(used):
+        bad.append("同一张图安排给了两章，只留最合适的一章")
     kinds = [c["kind"] for c in chs]
     bad += [f"{k}（{KINDS[k].name}）要正好一章，现在 {kinds.count(k)} 章" for k in REQUIRED if kinds.count(k) != 1]
     if not {"industry", "business"} & set(kinds):
@@ -394,10 +432,15 @@ def thesis_md(t: dict) -> str:
 
 # ══ 二、分章写 ══
 
-def _chapter_prompt(t: dict, i: int, base: str, material: str, valuation: str) -> str:
+def _chapter_prompt(t: dict, i: int, base: str, material: str, valuation: str, charts: list = ()) -> str:
     c = t["chapters"][i]
     k = KINDS[c["kind"]]
     val = f"\n**估值结果**（已由模型算出，只能解释，不能改）\n{valuation}\n" if c["kind"] in TAIL else ""
+    pics = "" if not charts else (
+        "- 这一章要放下面的图。在讲到它的那一段之后单独写一行 `{{图:编号|标题}}`，标题写这张图说明了什么，不写数字；"
+        "前后的文字要解释图里的变化，不逐点复述。\n"
+        + "\n".join(f"  - {c.id}：{c.title}，用到 {'、'.join(f'[[{r}]]' for r in c.refs[:12])}{'等' if len(c.refs) > 12 else ''}" for c in charts)
+        + "\n")
     return (f"你是分析师，负责研报中的一章。其他章节由别人同时写，你只写自己这一章。\n\n{PLACEHOLDER_RULES}\n{STYLE}\n"
             f"**整份研报的论点和分工**\n{thesis_md(t)}\n\n"
             f"**你写的这一章**：第 {i + 1} 章「{c['title']}」\n要回答的问题：{c['question']}\n"
@@ -407,20 +450,20 @@ def _chapter_prompt(t: dict, i: int, base: str, material: str, valuation: str) -
             f"- 第一行写 `## {c['title']}`，一字不改。需要分段时用 ### 小标题，小标题也写结论。不要再写别的 ## 标题。\n"
             "- 要点相同的比较（各业务、各情形、各同行）用一张表，表后说明它意味着什么。\n"
             "- 安排给别的章的要点，用到时一句带过，不展开。材料和论点有冲突时照材料写，并指出冲突。\n"
-            f"- {_DIRECT}\n{base}{val}\n{material}\n")
+            f"{pics}- {_DIRECT}\n{base}{val}\n{material}\n")
 
 
 def _h2(text: str) -> list[str]:
     return [ln[3:].strip() for ln in text.splitlines() if ln.startswith("## ")]
 
 
-def check_section(raw: str, title: str, cat: FactCatalog, old: str = "") -> tuple[str | None, list[str]]:
+def check_section(raw: str, title: str, cat: FactCatalog, old: str = "", charts: list = ()) -> tuple[str | None, list[str]]:
     """一章（或首页）：只有自己的标题、占位符与出处都过、没有内部说法。给了 `old` 时还要求不丢原稿的内容。"""
     body = strip_preamble(raw).strip()
     bad = _violations(body, cat)
     if _h2(body) != [title] or not body.startswith(f"## {title}"):
         bad.append(f"第一行必须是「## {title}」，并且全章只有这一个 ## 标题")
-    bad += _internal(body)
+    bad += _internal(body) + _chart_bad(body, list(charts), must=True)
     if old:
         a, b = ({m.group(0) for m in REF_RE.finditer(x)} for x in (old, body))
         if a and len(a & b) < KEEP_REFS * len(a):
@@ -441,7 +484,7 @@ _EDITOR = f"""你是研报总编。各章由不同的人同时写成，现在由
 
 **不要做的事**
 - 不改数字引用的含义，不加新的事实，不把明确的判断改成两边都说。
-- 不删标题。删掉的句子不能超过全文的百分之十五。
+- 不删标题，不改动 {{{{图:…}}}} 这样的图表行。删掉的句子不能超过全文的百分之十五。
 
 正文每句前有句号 [S1]、[S2]…。只输出改动，每条一行，不要输出全文：
   改 S12: <改好的整句>
@@ -451,7 +494,7 @@ _EDITOR = f"""你是研报总编。各章由不同的人同时写成，现在由
 """
 
 
-def check_edits(raw: str, draft: str, titles: list[str], cat: FactCatalog) -> tuple[str | None, list[str]]:
+def check_edits(raw: str, draft: str, titles: list[str], cat: FactCatalog, charts: list = ()) -> tuple[str | None, list[str]]:
     if re.sub(r"[\s*。.]", "", raw) == "无需改动":
         return draft, []
     patches, bad = S.parse_patches(S.strip_labels(raw))
@@ -465,7 +508,7 @@ def check_edits(raw: str, draft: str, titles: list[str], cat: FactCatalog) -> tu
     bad += got.rejected
     if _h2(got.text) != titles:
         bad.append("章节标题不能改、不能删")
-    return got.text, bad + _violations(got.text, cat) + _internal(got.text)
+    return got.text, bad + _violations(got.text, cat) + _internal(got.text) + _chart_bad(got.text, list(charts), must=True)
 
 
 # ══ 四、深度检查 ══
@@ -541,6 +584,7 @@ _FIRST = f"""你是首席分析师。研报正文已经定稿，现在写首页�
 5. 接下来有日期的事件。没有就不写这一项。
 6. 什么情况会证明我们错了：一两条。
 
+- 首页不放图表标记。
 - 首页是正文的提炼：每个判断和数字都要在正文或估值结果里找得到，不写新东西。
 - 第一行写 `## {FIRST_PAGE}`，不要再写别的 ## 标题。控制在一页以内。
 - {_DIRECT}
@@ -585,21 +629,28 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
     about, rules = f"\n**标的**：{code}　**报告期**：{period}　**分析时点**：{as_of}\n", _sources(cat)
 
     print("定论点…", file=sys.stderr)
-    prompt = f"{_THESIS}{about}{_facts(cat)}{rules}\n**估值结果**\n{valuation}\n\n{context}\n"
+    mod = _charts()
+    menu = list(mod.menu(cat.ledger, period, as_of)) if mod is not None else []
+    ids = tuple(c.id for c in menu)
+    prompt = f"{_THESIS}{_chart_menu(menu)}{about}{_facts(cat)}{rules}\n**估值结果**\n{valuation}\n\n{context}\n"
     given = f"{context}\n{valuation}"
-    t = run([job("定论点", prompt, lambda raw: check_thesis(raw, cat, as_of, given), client)])["定论点"]
+    t = run([job("定论点", prompt, lambda raw: check_thesis(raw, cat, as_of, given, ids), client)])["定论点"]
     chs = t["chapters"]
     titles = [c["title"] for c in chs]
+    pics = [[m for m in menu if m.id in c["charts"]] for c in chs]
+    used = [m for p in pics for m in p]
 
     print(f"分 {len(chs)} 章写…", file=sys.stderr)
-    prompts = [_chapter_prompt(t, i, f"{about}{facts_for(cat, c['kind'])}{rules}", pick(context, c["kind"]), valuation) for i, c in enumerate(chs)]
+    prompts = [_chapter_prompt(t, i, f"{about}{facts_for(cat, c['kind'], tuple(r for m in pics[i] for r in m.refs))}{rules}",
+                               pick(context, c["kind"]), valuation, pics[i]) for i, c in enumerate(chs)]
     names = [f"第 {i} 章 {x}" for i, x in enumerate(titles, 1)]
-    got = run([job(n, p, lambda raw, x=x: check_section(raw, x, cat)) for n, p, x in zip(names, prompts, titles)])
+    got = run([job(n, p, lambda raw, x=x, c=c: check_section(raw, x, cat, charts=c))
+               for n, p, x, c in zip(names, prompts, titles, pics)])
     body = "\n\n".join(got[n] for n in names) + "\n"
 
     print("统稿…", file=sys.stderr)
     prompt = f"{_EDITOR}\n**论点和分工**\n{thesis_md(t)}\n{facts_in(cat, body)}\n**正文（已编句号）**\n{S.numbered(body)}\n"
-    body = run([job("统稿", prompt, lambda raw: check_edits(raw, body, titles, cat))], need=False).get("统稿", body)
+    body = run([job("统稿", prompt, lambda raw: check_edits(raw, body, titles, cat, used))], need=False).get("统稿", body)
 
     print("深度检查…", file=sys.stderr)
     prompt = (f"{_DEPTH}\n**这份研报要讲清的论点和各章要点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n{context}\n"
@@ -611,7 +662,7 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
         for i in sorted({g["chapter"] - 1 for g in gaps}):
             p = _fill_prompt(prompts[i], parts[i], [g for g in gaps if g["chapter"] == i + 1])
             jobs.append((i, job(f"补写第 {i + 1} 章", p,
-                                lambda raw, i=i: check_section(raw, titles[i], cat, old=parts[i]))))
+                                lambda raw, i=i: check_section(raw, titles[i], cat, old=parts[i], charts=pics[i]))))
         print(f"补写 {len(jobs)} 章…", file=sys.stderr)
         done = run([j for _, j in jobs], need=False)
         body = "\n\n".join(done.get(f"补写第 {i + 1} 章", p).strip() for i, p in enumerate(parts)) + "\n"

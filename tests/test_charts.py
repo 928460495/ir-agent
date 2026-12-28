@@ -139,3 +139,18 @@ def test_全是负数或全相同也画得出():
         _put(led, "capex", y, 0, date(y + 1, 4, 2))
     for c in C.menu(led, PER, AS_OF):
         assert not re.search(r"nan|inf", C.figure(c))
+
+
+def test_图上的数都在写研报的清单里_分到的章看得到数值():
+    from ir_agent import compose
+    from ir_agent.analyst import FactCatalog
+    led = _full()
+    cat = FactCatalog.from_ledger(led, PER, AS_OF, extra_periods=("2026-12-24",), history=True)
+    ids = {f"{e.key}@{e.period}" for e in cat.entries}
+    for c in C.menu(led, PER, AS_OF):
+        assert set(c.refs) <= ids and not re.search(r"\d", c.title)
+    pic = _by(led)["roic_wacc"]
+    text = compose.facts_for(cat, "risks", tuple(pic.refs))
+    row = next(x for x in text.splitlines() if x.startswith("投入资本回报率｜"))
+    assert row.count("%") == 10
+    assert C.check("{{图:margins}}", []) != []
