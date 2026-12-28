@@ -120,7 +120,8 @@ def test_没有资料库也能存(tmp_path):
 
 
 @pytest.mark.parametrize("raw", [b"", b"not gzip", gzip.compress(b"{"), gzip.compress(b"[]"), gzip.compress(b'{"version": 1}'),
-                                 gzip.compress(b'{"version": 99}')])
+                                 gzip.compress(b'{"version": 99}')],
+                         ids=["空", "不是压缩文件", "半截", "列表", "缺字段", "版本太新"])
 def test_文件坏了说清楚(tmp_path, raw):
     (tmp_path / WI.FILE).write_bytes(raw)
     with pytest.raises(WI.InputsError):
