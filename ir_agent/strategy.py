@@ -304,7 +304,7 @@ def annual_text(sections) -> str:
 
 def for_prompt(ledger: FactLedger, period: str, as_of: date,
                sections, spot: str | None = None, corpus=None, annual_tag: str = "年报",
-               concentration: str = "", moat: dict | None = None) -> str:
+               concentration: str = "", moat: dict | None = None, long: str = "") -> str:
     """给模型的战略分析口径: 年报摘录 + 外部资料 + 可用的量化锚点。
 
     定性证据有两个来源，且**都必须是代码实际取回的**: 年报摘录与外部
@@ -377,8 +377,10 @@ def for_prompt(ledger: FactLedger, period: str, as_of: date,
                      "结论强度应相应说明")
     if concentration:
         lines.append("\n" + concentration)
-    if moat and (text := ME.for_strategy(moat)):
+    if moat and (text := ME.for_strategy(moat, history=bool(long))):
         lines.append("\n" + text)
+    if long:                                                # 长期数据怎么用（`long_view`）；开关关着时为空
+        lines.append("\n" + long)
     return "\n".join(lines)
 
 
@@ -600,10 +602,10 @@ def assess(client, ledger: FactLedger, period: str, as_of: date,
            sections, spot: str | None = None, *, judge, catalog: str = "",
            corpus=None, max_rounds: int = Q.MAX_ROUNDS,
            annual_tag: str = "年报", concentration: str = "",
-           moat: dict | None = None) -> tuple[StrategyView, str]:
+           moat: dict | None = None, long: str = "") -> tuple[StrategyView, str]:
     """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核者答不全抛
     `qual_review.ReviewStop`；三轮仍有致命项不抛，争议在 `view.disputes`；模型接口错误原样抛出。"""
-    evidence = for_prompt(ledger, period, as_of, sections, spot, corpus, annual_tag, concentration, moat)
+    evidence = for_prompt(ledger, period, as_of, sections, spot, corpus, annual_tag, concentration, moat, long)
     annual = annual_text(sections)
     prompt = PROMPT.format(drivers="、".join(MAPPABLE_DRIVERS),
                            forces="|".join(f.value for f in Force),

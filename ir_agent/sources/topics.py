@@ -27,9 +27,18 @@ ENV, MODULES, TOPICS = "IR_COLLECT", "modules", "topics"
 STORE = "topics.json"
 NEED, EXTRA_MAX, ASK = 2, 2, 2                 # 一般主题至少几篇；行业专属主题最多几个；同一个 agent 最多找几次
 EXTRA, HISTORY = "行业专属主题", "行业多年数据"
-HISTORY_GUIDE = ("能看出本行业长期变化的多年数据：销量或产量、价格、市场规模、产能、集中度、主要成本，至少连续五年，"
-                 "十年以上更好；优先给一次列出多年数字的官方统计表、年鉴、行业协会历史数据页或长期报告，"
-                 "不要给只有最近一期的页面；口径中途变过的写明哪一年变。下面「给最近一期」的要求对这个主题不适用")
+# 多年数据的要求。2026-12-28 逐个打开过：国家统计局近年的年鉴表是图片，部委公报的五年图也是图片；美国商务普查局、
+# 运输统计局、医疗保险中心的历史表多为 Excel。代码只读得了网页文字与 PDF 文字层，所以要写明哪些地方的数字读得到。
+_HISTORY = ("能看出本行业长期变化的多年数据：销量或产量、价格、市场规模、产能、集中度、主要成本，至少连续五年，十年以上更好。"
+            "优先给一份就列出多年数字的官方资料，一份就够；口径中途变过的写明哪一年变；没有的年份空着，不要拿别的口径去补。"
+            "年份数字必须在网页正文或 PDF 的文字里：图片、Excel 附件、要点选条件才出数的查询页，代码都读不到，不要给。"
+            "{where}不要给只有最近一期、没有往年数的解读文章。下面「给最近一期」的要求对这个主题不适用")
+HISTORY_GUIDE_CN = _HISTORY.format(where=(
+    "**先找**：统计局与行业主管部门（工信部、发改委、能源局、交通运输部、农业农村部、商务部、药监局、海关等）的长期回顾、"
+    "发展报告、行业规划和白皮书，省市统计局年鉴里「主要年份」的网页表格；国家统计局近年年鉴的表是图片，不要给。"
+    "**没有一份列出多年的**，就给同一部门同一份年度统计公报的不同年份，隔一年给一份（每份都有当年数和上年同比）。"
+    "**再补一份**口径更细的：行业协会的历年数据页，或同行近年的招股说明书（巨潮资讯网，「行业基本情况」一节常列多年数字并注明来源）；"
+    "这类不算官方资料，不能代替上面的。"))
 
 
 def flow() -> str:
@@ -59,7 +68,7 @@ def topics(code: str, extra: dict[str, str] | None = None) -> list[Topic]:
         out += [Topic(k, "value_chain", v) for k, v in list(extra.items())[:EXTRA_MAX] if k not in guide and k != HISTORY]
     else:
         out.append(Topic(EXTRA, "value_chain", "", need=1, free=True))
-    return out + [Topic(HISTORY, "value_chain", HISTORY_GUIDE, need=1, official=True, shared=True)]
+    return out + [Topic(HISTORY, "value_chain", HISTORY_GUIDE_CN, need=1, official=True, shared=True)]
 
 
 # ══ 一个主题 ══

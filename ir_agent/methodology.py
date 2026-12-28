@@ -630,7 +630,7 @@ def build_prompt(industry: str, code: str, *, facts: str = "",
                  corpus_note: str = "", qualitative: str = "",
                  stance_note: str = "",
                  available_keys: tuple[str, ...] = (), year_frame: str = "",
-                 guides: str = "") -> str:
+                 guides: str = "", long: str = "") -> str:
     """预研提示词。提出者用它；审核者看的「与提出者相同的资料」也是这一份
     （`methodology_review`，spec 2026-10-14 子项目二 二）。
 
@@ -645,6 +645,8 @@ def build_prompt(industry: str, code: str, *, facts: str = "",
         blocks.append(f"【年份口径】\n{year_frame}")
     if facts:
         blocks.append(f"【可用事实】\n{facts}")
+    if long:                          # 长期数据怎么用（`long_view`）；开关关着时为空
+        blocks.append(long)
     if corpus_note:
         blocks.append(f"【已入库资料】\n{corpus_note}")
     if qualitative:

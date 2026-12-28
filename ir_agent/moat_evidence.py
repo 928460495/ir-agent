@@ -154,11 +154,13 @@ def table(ev: dict) -> list[str]:
     return out
 
 
-def for_strategy(ev: dict) -> str:
-    """给战略稿的那一段：表，加上哪些年份能用占位符引用。"""
+def for_strategy(ev: dict, *, history: bool = False) -> str:
+    """给战略稿的那一段：表，加上哪些年份能用占位符引用。`history`：账本事实目录带十年年份表，往年也能引用。"""
     t = table(ev)
     if not t:
         return ""
+    if history:
+        return "\n".join([*t, "用法：判断宽窄要看多年，不能只引用最近一年；标了「不作依据」的年份不要用。要引用往年的数，用账本事实目录里年份表的占位符。"])
     return "\n".join([*t, "用法：判断宽窄要看多年，不能只引用最近一年；标了「不作依据」的年份不要用。最近几年能用占位符引用的见上面的账本事实，"
                          "更早的年份用文字说（例如「多数年份高于资本成本」），不写数字。"])
 

@@ -322,7 +322,7 @@ PROMPT = """基于下面的资料，梳理本公司所处的产业链。
 
 
 def for_prompt(corpus, ledger: FactLedger, period: str, as_of: date,
-               sections=None, annual_tag: str = "年报", concentration: str = "") -> str:
+               sections=None, annual_tag: str = "年报", concentration: str = "", long: str = "") -> str:
     lines = ["产业链分析的资料"]
     if sections is not None:
         for s in sections.sections.values():
@@ -374,16 +374,18 @@ def for_prompt(corpus, ledger: FactLedger, period: str, as_of: date,
         lines.append("\n  可交叉印证的账本事实（同业分位）：" + "　".join(refs))
     if concentration:
         lines.append("\n" + concentration)
+    if long:                                                # 长期数据怎么用（`long_view`）；开关关着时为空
+        lines.append("\n" + long)
     return "\n".join(lines)
 
 
 def analyse(client, corpus, ledger: FactLedger, period: str, as_of: date,
             sections=None, *, judge, catalog: str = "",
             max_rounds: int = Q.MAX_ROUNDS, annual_tag: str = "年报",
-            concentration: str = "") -> tuple[ChainView, str]:
+            concentration: str = "", long: str = "") -> tuple[ChainView, str]:
     """撰写者写、审核者审（子项目四）。返回 (结论, 证据文本)；审核者答不全抛
     `qual_review.ReviewStop`；三轮仍有致命项不抛，争议在 `view.disputes`；模型接口错误原样抛出。"""
-    evidence = for_prompt(corpus, ledger, period, as_of, sections, annual_tag, concentration)
+    evidence = for_prompt(corpus, ledger, period, as_of, sections, annual_tag, concentration, long)
     body = "\n".join(
         [s.text for s in (sections.sections.values() if sections else [])])
     prompt = PROMPT.format(evidence=evidence, basis_rules=Q.writer_rules(annual_tag),

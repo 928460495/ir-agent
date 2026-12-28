@@ -23,7 +23,7 @@ from ir_agent.dashboard import build_dashboard
 from ir_agent.debate import Challenge, DebateRefused, run_debate
 from ir_agent.drivers import DecompositionInvalid
 from ir_agent.market import market_of
-from ir_agent import dcf, escalation, reading
+from ir_agent import dcf, escalation, long_view, reading
 from ir_agent.research import (
     ASSUMPTIONS_FAILED_JSON,
     ASSUMPTIONS_MD,
@@ -1004,7 +1004,8 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
         moat = _moat_table(r, as_of, out)
         return strategy.assess(client, r.ledger, r.period, as_of, sections, spot,
                                judge=client, catalog=catalog, corpus=r.corpus, moat=moat,
-                               annual_tag=_annual_tag(r), concentration=getattr(r, "concentration", ""))[0]
+                               annual_tag=_annual_tag(r), concentration=getattr(r, "concentration", ""),
+                               long=_long_note(r, long_view.STRATEGY, as_of))[0]
     r.sections = sections           # 先挂上：争议记录渲染章节编号要页码
     if out is None:
         view = run()
@@ -1037,7 +1038,8 @@ def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
     def run():
         return VC.analyse(client, r.corpus, r.ledger, r.period, as_of, sections,
                           judge=client, catalog=catalog,
-                          annual_tag=_annual_tag(r), concentration=getattr(r, "concentration", ""))[0]
+                          annual_tag=_annual_tag(r), concentration=getattr(r, "concentration", ""),
+                          long=_long_note(r, long_view.CHAIN, as_of))[0]
     if out is None:
         view = run()
     else:
@@ -1889,6 +1891,8 @@ def _analyse_qualitative(code: str, r, as_of: date, model,
     if online and out is not None and md.get("宏观定性"):     # 审核没通过（QualStop）时为空 —— 不检索
         skipped.extend(_track_macro(code, r, as_of, out, research_client, md, pr, fallback=refill_client))
     collect("strategy", {"主要对手": _rivals(r)})
+    if long_view.on():                                          # 战略、产业链看得到十年年份表；宏观照旧
+        kw["catalog"] = _qual_catalog(r, as_of, history=True)
     take("战略", lambda: _load_strategy(r, as_of, qual_client, spot, **kw))
     collect("value_chain", {"战略结论（供应商与买方议价）": _chain_context(md.get("战略", ""))})
     take("产业链", lambda: _load_value_chain(r, as_of, qual_client, **kw))
@@ -1930,13 +1934,22 @@ class QualStop(Exception):
     消息里带各轮记录与最后一稿的路径。"""
 
 
-def _qual_catalog(r, as_of: date) -> str:
-    """审核者的账本事实目录（用户决定 6）。取不到时给空串，不拦审核。"""
+def _long_note(r, step: str, as_of: date | None = None) -> str:
+    """战略、产业链、因子分析里「长期数据怎么用」的那一段；开关关着时为空。"""
+    if not long_view.on():
+        return ""
+    return long_view.note(step, ledger=r.ledger, period=r.period, as_of=as_of or r.as_of, corpus=getattr(r, "corpus", None))
+
+
+def _qual_catalog(r, as_of: date, history: bool = False) -> str:
+    """审核者的账本事实目录（用户决定 6）。取不到时给空串，不拦审核。`history`：末尾加十年年份表；排不出表时退回不带表的。"""
     try:
         return FactCatalog.from_ledger(r.ledger, period=r.period, as_of=as_of,
-                                       extra_periods=_catalog_periods(r)
-                                       ).render_for_prompt()
+                                       extra_periods=_catalog_periods(r), history=history
+                                       ).render_for_prompt().replace(*long_view.JUDGE)
     except Exception:                                       # noqa: BLE001
+        if history:
+            return _qual_catalog(r, as_of)
         return ""
 
 
@@ -2613,12 +2626,14 @@ def _facts_digest(r) -> str:
     另造一份的后果是预研看到的事实与简报能引用的事实不是同一批 —— 预研
     据以设计分解式的某个数字，撰写时引用不了。
     """
-    try:
-        cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
-                                      extra_periods=_catalog_periods(r))
-        return cat.render_for_prompt()
-    except Exception:                                       # noqa: BLE001
-        return ""
+    for history in ((True, False) if long_view.on() else (False,)):      # 十年年份表排不出来时，退回不带表的
+        try:
+            cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
+                                          extra_periods=_catalog_periods(r), history=history)
+            return cat.render_for_prompt().replace(*long_view.JUDGE)
+        except Exception:                                   # noqa: BLE001
+            continue
+    return ""
 
 
 def _year_cal(code: str, r, as_of: date) -> dict | None:
@@ -2717,7 +2732,8 @@ def _research_methodology(code: str, r, out: Path, client, *, judge,
         stance_note=stance_note,
         available_keys=_ledger_keys(r),
         year_frame=year_frame,
-        guides=guides)
+        guides=guides,
+        long=_long_note(r, long_view.FACTORS))
     # 重新预研：上一轮的争议记录与循环记录与这次无关，先清掉；争议稿是让人原地改的
     # 文件，不删，改名为 .prev.md 备份（覆盖更早的备份）
     for stale in ("争议记录_驱动因子分解.md", "drivers_loop.json"):
@@ -3901,6 +3917,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
                                   extra_periods=_catalog_periods(r))
     cat.evidence = _build_evidence(r, code)
     ctx = _with_dispute_note("\n\n".join(f"【{k}】\n{v}" for k, v in md.items() if v))
+    cat = long_view.catalog(cat, ctx, period=r.period)      # 前面引用过的往年数补进清单（开关关着时不变）
 
     def _cost() -> Decimal:
         return Decimal(str(client.total_cost_usd + research_client.total_cost_usd
@@ -3938,6 +3955,7 @@ def run_brief(code: str, r, as_of: date, out_dir: str | Path,
         skipped.append(merr)
     if meth is not None:
         arts["驱动因子分解"] = str(out / DRIVERS_MD)
+        cat = long_view.catalog(cat, str(meth.model), period=r.period)
     _write_backtest(out, r, as_of, meth)
 
     # ── 因子定向采集 ───────────────────────────────────────────
@@ -4225,9 +4243,9 @@ def _propose_assumptions(code, r, body, md, as_of, out, client, arts,
     # 审核者的账本事实目录：原判断项假设辩论靠它发现过「应付账款天数在同业 17
     # 分位，证伪了『对供应商占款强』」—— 辩论并进审核者，这份资料一起交过去。
     try:
-        catalog = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=as_of,
-                                          extra_periods=_catalog_periods(r)
-                                          ).render_for_prompt()
+        catalog = long_view.catalog(FactCatalog.from_ledger(r.ledger, period=r.period, as_of=as_of,
+                                                            extra_periods=_catalog_periods(r)),
+                                    f"{ctx}\n{body}\n{decomps}", period=r.period).render_for_prompt()
     except Exception:                                       # noqa: BLE001
         catalog = ""
     # 重新填判断项：上一轮的争议记录与循环记录与这次无关，先清掉
