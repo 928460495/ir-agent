@@ -7,7 +7,7 @@ from decimal import Decimal as D
 
 import pytest
 
-from ir_agent import assume, citable, driver_effects as E, full, plan_table as P
+from ir_agent import assume, citable, driver_effects as E, full, plan_table as P, spread
 from ir_agent.ledger import Fact, FactLedger, Method
 
 AS_OF = date(2026, 12, 23)
@@ -49,6 +49,15 @@ def _out(tmp_path, **kw):
     return tmp_path
 
 
+def _spread(tmp_path, bear="0.5", bull="0.5", **over):
+    """估值那一步存下的收窄比例。"""
+    a, _ = assume.from_json(json.loads((tmp_path / full.ASSUMPTIONS_JSON).read_text(encoding="utf-8")))
+    (tmp_path / P.SPREAD_JSON).write_text(json.dumps({
+        "status": "ok", "error": "", "shrink": {"bear": float(bear), "bull": float(bull)},
+        "items": [{"key": x.key} for x in spread.items_of(a)], **over}, ensure_ascii=False), encoding="utf-8")
+    return tmp_path
+
+
 def test_公式里写了但乘以零的因子_说明不影响毛利率(tmp_path):
     text, why = E.load(_out(tmp_path), _led(), AS_OF)
     assert not why
@@ -72,13 +81,14 @@ def test_没有判断项就没有_坏了说明原因(tmp_path, mod):
     assert not got and why.startswith("分章写作：")
 
 
-def test_取值表_三种情形的数都取自判断项(tmp_path):
+def test_取值表_悲观乐观用收窄后的数(tmp_path):
     led = _led()
-    plan, why = P.attach(_out(tmp_path), led, AS_OF, anchor=(D("0.0814"), D("0.6267")))
+    plan, why = P.attach(_spread(_out(tmp_path), bear=".4"), led, AS_OF, anchor=(D("0.0814"), D("0.6267")))
     assert not why and plan.anchored
     look = lambda k, p="2027FY": citable.lookup(led, "cite.asm." + k, p, AS_OF).value
-    assert (look("bear.单位箱量增速"), look("base.单位箱量增速"), look("bull.单位箱量增速")) == (D(".005"), D(".02"), D(".03"))
-    assert look("base.稳态毛利率", "steady") == D(".6") and look("bear.销售及管理费用率", "2026FY") == D(".312")
+    assert (look("bear.单位箱量增速"), look("base.单位箱量增速"), look("bull.单位箱量增速")) == (D(".014"), D(".02"), D(".025"))
+    assert look("base.稳态毛利率", "steady") == D(".6") and look("bear.销售及管理费用率", "2026FY") == D(".3072")
+    assert (look("bear.稳态毛利率", "steady"), look("bull.稳态毛利率", "steady")) == (D(".59"), D(".6125"))
     assert look("base.营收增速", "2026FY") == D("0.0814") and look("bull.毛利率", "2026FY") == D("0.6267")
     # 第二年由公式接着锚定值往下算
     x, p, t = D("0.3837"), D(".01"), D(".4")
@@ -86,6 +96,7 @@ def test_取值表_三种情形的数都取自判断项(tmp_path):
     assert abs(look("base.毛利率") - want) < D("1e-9")
     md = P.markdown(plan)
     assert "研发费用率" not in md and "| 单位箱量增速（口径说明） | — |" in md and "首年" in md
+    assert "比单看一项时的极端情形窄" in md and "bear、base、bull" in P.prompt(plan)
     assert "cite.asm.base.单位箱量增速" not in [k for k, _ in led._facts]          # 不进账本，估值看不见
 
 
@@ -107,3 +118,49 @@ def test_重跑整批换掉_不留旧数(tmp_path):
     assert citable.find(led, "cite.asm.base.价格组合", "2027FY")
     P.attach(None, led, AS_OF)
     assert citable.find(led, "cite.asm.base.价格组合", "2027FY") is None
+
+
+# ── 与估值工作簿对照 ──
+# 可口可乐 2026-12-28 对比试跑的判断项（第 2–5 年，悲观、中性、乐观；第 1 年锚定，三档相同）
+KO = {
+    "单位箱量增速": [(".048",) * 3, (".005", ".02", ".03"), ("0", ".015", ".025"), (".005", ".015", ".025"), (".005", ".015", ".025")],
+    "价格组合": [(".015",) * 3, ("0", ".01", ".02"), ("0", ".01", ".015"), (".005", ".01", ".015"), (".005", ".01", ".015")],
+    "投入涨幅": [(".005",) * 3, (".06", ".03", ".01"), (".05", ".03", ".015"), (".04", ".03", ".02"), (".04", ".03", ".02")],
+    "传导率": [(".4",) * 3, (".2", ".4", ".6"), (".25", ".4", ".55"), (".3", ".4", ".55"), (".3", ".4", ".55")],
+    "浓缩液占比变动": [("1.1",) * 3, ("0", ".3", ".6"), ("-.3", "0", ".3"), ("-.3", "0", ".3"), ("-.3", "0", ".3")],
+}
+# 同一份工作簿（1_Assumptions）里三档实际用的毛利率，2027 到 2030 年，%
+KO_MARGIN = {"bear": ("61.29", "60.12", "59.27", "58.42"), "base": ("62.11", "61.55", "61.01", "60.46"),
+             "bull": ("62.70", "62.53", "62.29", "62.04")}
+
+
+def test_可口可乐_合成毛利率与估值工作簿一致(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "VALUES", KO)
+    d = {**_json(), "labels": [f"FY{y}E" for y in range(2026, 2031)]}
+    (tmp_path / full.ASSUMPTIONS_JSON).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    led = _led()
+    plan, why = P.attach(_spread(tmp_path, bear="0.5446", bull="0.5427"), led, AS_OF, anchor=(D("0.0814"), D("0.6267")))
+    assert plan and not why
+    for case, want in KO_MARGIN.items():
+        got = [citable.lookup(led, f"cite.asm.{case}.毛利率", f"{y}FY", AS_OF).value * 100 for y in range(2027, 2031)]
+        assert all(abs(g - D(w)) <= D("0.011") for g, w in zip(got, want)), (case, got)      # 锚定值和比例都是四舍五入后的
+
+
+def test_没有收窄比例_只列中性并说明(tmp_path):
+    led = _led()
+    plan, why = P.attach(_out(tmp_path), led, AS_OF, anchor=(D("0.0814"), D("0.6267")))
+    assert plan and "没有悲观、乐观" in why and P.SPREAD_JSON in why
+    assert {k.split(".")[2] for k in (c.key for c in plan.cites)} == {"base"}
+    md, ask = P.markdown(plan), P.prompt(plan)
+    assert "只列中性" in md and " / " not in md and "| 项目 | 中性 |" in md and "bear" not in ask
+
+
+@pytest.mark.parametrize("over,said", [
+    ({"status": "failed", "error": "公式引擎验算未通过"}, "公式引擎验算未通过"),
+    ({"items": [{"key": "f:别的因子"}]}, "判断项和现在的不一样"),
+    ({"shrink": {"bear": 1.4, "bull": 0.5}}, "零到一"),
+    ({"shrink": {}}, "读不出"),
+])
+def test_收窄比例不能用_当没有(tmp_path, over, said):
+    plan, why = P.attach(_spread(_out(tmp_path), **over), _led(), AS_OF)
+    assert not plan.narrowed and said in why

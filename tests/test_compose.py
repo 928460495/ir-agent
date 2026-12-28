@@ -629,7 +629,7 @@ def _plan(led):
         rows.append(P.Row(name, label, {"2027FY": {c: citable.Cite(
             key=f"cite.asm.{c}.{name}", period="2027FY", value=Decimal(v), unit="ratio", label=label, kind=citable.Kind.FORECAST, entity="本公司",
             basis="假设", source="估值模型的假设", source_id="assumptions", disclosed=AS_OF) for c, v in zip(("bear", "base", "bull"), vals)}}))
-    plan = P.Plan(rows=rows, periods=["2027FY"])
+    plan = P.Plan(rows=rows, periods=["2027FY"], narrowed=True)
     citable.cites(led).rebuild(P.PREFIX, plan.cites)
     return plan
 

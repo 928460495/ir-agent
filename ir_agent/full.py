@@ -4992,6 +4992,8 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         pack, dnotes = materials.build_pack(out, r.ledger, r.as_of, stage="report", **_id_kw(r))
     except Exception as e:                                  # noqa: BLE001
         pack, dnotes = "", [f"前序材料包未生成（{e.__class__.__name__}: {str(e)[:160]}）"]
+    if pack and flow == compose.CHAPTERS:                   # 材料里的悲观、乐观是收窄前的，先说清口径
+        pack = plan_table.RAW_NOTE + pack
     # 退路上辩论三方同样拿到争议说明（与撰写者一致）
     dmat = pack or review_prompts.DISPUTE_NOTE
     valuation = (dcf_res.summary() + ("\n\n" + relval_summary if relval_summary else "")

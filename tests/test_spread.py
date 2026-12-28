@@ -339,3 +339,28 @@ def test_提示词写明悲观是五年合起来看():
 def test_重算脚本没有本机路径():
     t = (ROOT / "scripts" / "estimate_scenario_corr.py").read_text(encoding="utf-8")
     assert "/Users/" not in t and "/private/" not in t and "Desktop" not in t
+
+
+@pytest.mark.parametrize("model", [True, False], ids=["因子分解", "两标量"])
+def test_研报取值表与工作簿三档逐格一致(tmp_path, model):
+    from ir_agent import plan_table
+    p, sp = _build(tmp_path, model=model)
+    cal = _cal(); a = _assumptions(cal, model)
+    a.base_revenue = assume._base_revenue_of(cal)
+    ref = load_workbook(p); s = ref[A_SHEET]
+    pick = next(s.cell(r, 2) for r in range(1, s.max_row + 1) if str(s.cell(r, 1).value).startswith("选择情景"))
+    mid = V_.read_inputs(str(p))["judged"]
+    k = {c: D(str(round(v, 4))) for c, v in sp["shrink"].items()}          # 存进 scenario_spread.json 的就是四位小数
+    plan = plan_table.build(a, as_of=AS_OF, base_margin=assume._base_margin_of(cal), shrink=k,
+                            at=assume.anchor_y1_of(assume.anchor_from_cal(cal)))
+    rows = {r.name: r.cells for r in plan.rows}
+    want = {"营收增速": "growth", "毛利率": "gm", **{n: spread._ITEM_GROUP[n] for n in OPEX}}
+    for scen, c in ((1, "bull"), (2, "base"), (3, "bear")):
+        pick.value = scen
+        q = tmp_path / f"s{scen}.xlsx"; ref.save(q)
+        inp = V_.read_inputs(str(q)); live = V_.live_paths(inp)
+        got = {**inp["judged"], "growth": live["growth"], "gm": live["gm"]}            # 首年按季度估算替换之后的，才是每股价值用的
+        assert scen == 2 or inp["judged"]["growth"] != mid["growth"]
+        for name, key in want.items():
+            mine = [float(x[c].value) for _, x in sorted(rows[name].items())]
+            assert mine == pytest.approx([float(v) for v in got[key]][:len(mine)], abs=2e-5), (name, c)
