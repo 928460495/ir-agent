@@ -458,7 +458,7 @@ def test_辩论失败不丢弃正文():
     """
     body, _, _, _, note = _run_debate_stage(boom=DebateRefused("挑战者写了派生数字"))
     assert body == "撰写好的正文", "辩论失败仍会连正文一起丢掉"
-    assert "未经证伪环节" in note
+    assert "没有经过质疑" in note
 
 
 def test_辩论阶段断流同样不丢弃正文():
@@ -478,7 +478,7 @@ def test_辩论阶段断流同样不丢弃正文():
         boom=ClaudeCliTransient("claude 返回错误：API Error: Response "
                                 "stalled mid-stream."))
     assert body == "撰写好的正文", "断流把已经写好的正文一起丢掉了"
-    assert "未经证伪环节" in note
+    assert "没有经过质疑" in note
 
 
 def _run_debate_stage(boom: Exception | None = None,
@@ -2975,14 +2975,14 @@ class TestFullReportIsDebated:
         不该因为后面一步失败而归零。"""
         got = _run_full_report_stage(boom=DebateRefused("挑战者写了派生数字"))
         assert got["body"] == "撰写好的完整研报"
-        assert "未经证伪环节" in got["note"]
+        assert "没有经过质疑" in got["note"]
 
     def test_辩论断流时同样保留完整研报(self):
         from ir_agent.clients.claude_cli import ClaudeCliTransient
         got = _run_full_report_stage(
             boom=ClaudeCliTransient("API Error: Response stalled mid-stream."))
         assert got["body"] == "撰写好的完整研报"
-        assert "未经证伪环节" in got["note"]
+        assert "没有经过质疑" in got["note"]
 
     def test_两个阶段的辩论记录不互相覆盖(self):
         """两阶段产物同在一个目录里。同名就会把简报那轮的记录冲掉 ——

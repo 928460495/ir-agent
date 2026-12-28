@@ -321,7 +321,7 @@ def _wire(monkeypatch, m):
 
 
 def _full(tmp_path):
-    r = SimpleNamespace(ledger=FactLedger(), period="2025FY", as_of=AS_OF)
+    r = SimpleNamespace(ledger=FactLedger(), period="2025FY", as_of=AS_OF, corpus=None)
     notes: list[str] = []
     return full._write_full_report("600519", r, "简报", None, SimpleNamespace(summary=lambda: f"每股价值 {VALUE}"),
                                    out=tmp_path, ck_notes=notes), notes
