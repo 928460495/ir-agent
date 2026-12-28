@@ -83,3 +83,7 @@ def test_命令(tmp_path, monkeypatch, capsys):
     assert "结论一致" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         RR.main([*args, "--paid"])
+
+
+def test_图表只留标题():
+    assert SC.body_of("## 甲\n\n{{图:margins|毛利率回升}}\n\n{{图:cash}}\n") == "## 甲\n\n（图：毛利率回升）\n\n（图：见图表）"

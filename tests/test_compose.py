@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ir_agent import analyst, citable, compose as C, full, materials
+from ir_agent import analyst, citable, compose as C, full, materials, sentences as S
 from ir_agent.analyst import AnalystRefused, FactCatalog
 from ir_agent.attribution import Evidence
 from ir_agent.clients.claude_cli import ClaudeCliError
@@ -375,3 +375,75 @@ def test_每章只看用得到的数值_其余仍能引用():
 def test_统稿和首页只看引用过的事实():
     text = C.facts_in(_big_cat(), f"收入 {REV}")
     assert REV in text and MARGIN not in text and "inventory" not in text
+
+
+# ── 图表（真的 charts 模块由数据和图表组写，这里按约好的接口给一个假的）──
+class _Charts:
+    MARK = re.compile(r"\{\{图:([a-z_]+)(?:\|([^{}\n]*))?\}\}")
+    ALL = [SimpleNamespace(id=i, title=t, question="问题", refs=r) for i, t, r in
+           (("margins", "利润率", ("gross_margin@2025FY", "inventory@2025FY")), ("cash", "现金流", ("revenue@2025FY",)))]
+
+    @classmethod
+    def menu(cls, ledger, period, as_of):
+        return cls.ALL
+
+    @classmethod
+    def check(cls, text, charts):
+        got = [m.group(1) for m in cls.MARK.finditer(text)]
+        return [f"没有图 {i}" for i in got if i not in {c.id for c in charts}] + ["重复"] * (len(got) != len(set(got)))
+
+
+PIC = "{{图:margins|毛利率靠产品结构回升。原因在后面}}"
+
+
+def _with_chart(**kw):
+    t = _thesis()
+    t["chapters"][2]["charts"] = ["margins"]
+
+    def chapter(p):
+        title = re.search(r"你写的这一章\*\*：第 \d 章「(.+)」", p).group(1)
+        return f"## {title}\n\n收入为 {REV}。\n\n" + (f"{PIC}\n\n图说明了原因。\n" if "- margins：" in p.split("**格式**")[1] else "")
+    return Model(thesis=json.dumps(t, ensure_ascii=False), chapter=chapter, **kw)
+
+
+def test_选图_写进安排的那一章(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "_charts", lambda: _Charts)
+    m = _with_chart()
+    text = _write(m, tmp_path)
+    assert text.count(PIC) == 1 and PIC in C.split_chapters(text)[3]
+    assert "可以用的图表" in m.of("thesis")[0] and any("- margins：" in p and "[[inventory@2025FY]]" in p for p in m.of("chapter"))
+
+
+def test_漏图或自己加图都退回(monkeypatch):
+    monkeypatch.setattr(C, "_charts", lambda: _Charts)
+    sec = f"## 判断\n\n收入 {REV}。"
+    assert any("漏了" in b for b in C.check_section(sec, "判断", _cat(), charts=_Charts.ALL[:1])[1])
+    assert C.check_section(f"{sec}\n\n{PIC}\n", "判断", _cat(), charts=_Charts.ALL[:1])[1] == []
+    assert C.check_section(f"{sec}\n\n{PIC}\n", "判断", _cat())[1]
+    page = f"## {C.FIRST_PAGE}\n\n收入 {REV}。\n\n{PIC}"
+    assert C.check_first(page, _cat(), REV)[1]
+
+
+@pytest.mark.parametrize("got, word", [(["roic"], "没有这些图"), (["margins", "margins"], "两章")])
+def test_选图要在清单里_一张只给一章(got, word):
+    t = _thesis()
+    t["chapters"][0]["charts"], t["chapters"][1]["charts"] = got[:1], got[1:]
+    bad = C.check_thesis(json.dumps(t, ensure_ascii=False), _cat(), AS_OF, SOURCES, ("margins",))[1]
+    assert any(word in b for b in bad)
+
+
+def test_没有图表模块时照常写_不许写标记(monkeypatch):
+    monkeypatch.setattr(C, "_charts", lambda: None)
+    assert C._chart_bad("正文", []) == [] and C._chart_bad(PIC, [])
+
+
+def test_改稿不许动图表行():
+    d = f"## 甲\n\n第一句。\n\n{PIC}\n\n第二句。\n"
+    sents = S.split(d)
+    k = next(i for i, s in enumerate(sents, 1) if s.text == PIC)
+    n = set(range(1, len(sents) + 1))
+    for raw in (f"改 S{k}: 换成文字", f"删 S{k}"):
+        got = S.apply(d, S.parse_patches(raw)[0], named=n, allow_append=False)
+        assert got.text == d and "图表" in got.rejected[0]
+    got = S.apply(d, S.parse_patches(f"删 S{k - 1}\n增 S{k}后: 补一句\n改 S{k + 1}: 新的第二句")[0], named=n, allow_append=False)
+    assert not got.rejected and PIC in got.text.splitlines() and "补一句。" in got.text

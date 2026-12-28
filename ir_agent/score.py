@@ -11,6 +11,7 @@ from ir_agent.compose import DIMS, _ask, _json, _text
 
 NAMES = ("甲", "乙")
 _TAILS = re.compile(r"^(?:---\n+)?## (?:数据来源|与上一版比较|⚠.*)$", re.M)
+_CHART = re.compile(r"^[ \t]*\{\{图:[a-z_]+(?:\|([^}\n]*))?\}\}[ \t]*$", re.M)      # 只留图的标题，不露出标记
 _MARK = re.compile(r"【待人工裁决：[^】]*】")
 
 PROMPT = f"""你是研究总监。下面是两份关于同一家公司的研究报告，用的是同一批数据。请分别评价写得够不够深。
@@ -38,6 +39,7 @@ def body_of(text: str) -> str:
     lines = text.splitlines()
     while lines and (not lines[0].strip() or lines[0].startswith(">")):
         lines.pop(0)
+    lines = _CHART.sub(lambda m: f"（图：{m.group(1) or '见图表'}）", "\n".join(lines)).split("\n")
     return re.sub(r"\n+---\s*$", "", _MARK.sub("", "\n".join(lines))).strip()
 
 
