@@ -12,7 +12,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable
@@ -106,6 +106,8 @@ STYLE = f"""**写法**
 - 引号只用于逐字引述，并在紧邻处写明出处；强调时直接写，不加引号。
 {QUOTE_OUTLOOK_RULE}
 {INDUSTRY_CYCLE_RULE}
+- 可用事实里标明「外部引用」「预测」或写有出处的数字，可以用来说明市场规模、出货量、价格和公司指引。写清是谁统计的、
+  什么口径、哪一期；不同口径的数不放在一起算。注明是转述的只作旁证，不能单独支撑假设；预测写明是谁的预测。
 - 不做投资评级，不给目标价。
 - 读者是投资人，看不到我们的工作过程。正文不要出现账本、占位符、材料包、判断项、门①、门②、门③、前序阶段这类内部说法。
 """
@@ -144,6 +146,49 @@ def pick(pack: str, kind: str) -> str:
     if left:
         text += "\n\n**本章没有附上的材料**（内容在别的章处理；不要据此说资料缺失）：" + "、".join(left) + "\n"
     return text
+
+
+# ══ 事实：每章只看用得到的 ══
+
+# 报表里每章都可能用到的几个数；其余报表科目只给财务、预测、估值三章看数值
+_CORE = {"revenue", "revenue_total", "revenue_ttm", "cost_of_revenue", "gross_margin", "net_margin", "roe", "net_profit",
+         "net_profit_attr_parent", "net_profit_ttm", "net_profit_attr_parent_ttm", "operating_profit", "rd_expense", "capex",
+         "cf_operating", "asset_turnover", "equity_multiplier", "market_cap", "last_price", "pe_ttm", "pb", "ps_ttm"}
+_GROUPS = (("segment", ("seg_", "vol_")), ("macro", ("macro.", "rate.")), ("price", ("valuation.", "hist.", "beta")),
+           ("external", ("cite.ext.",)), ("history", ("cite.",)))
+_USES = {"industry": {"macro", "external"}, "business": {"segment", "external", "history"},
+         "financials": {"segment", "line", "history"}, "forecast": {"segment", "line", "external", "history", "macro"},
+         "valuation": {"line", "price"}, "risks": {"external", "price", "segment"}}
+
+
+def _group(e) -> str:
+    """这条事实属于哪一类；空串 = 每章都给（核心指标、行业、同行，以及认不出的）。"""
+    for name, heads in _GROUPS:
+        if e.key.startswith(heads):
+            return name
+    return "line" if "." not in e.key and e.key not in _CORE else ""
+
+
+def facts_for(cat: FactCatalog, kind: str) -> str:
+    """本章的事实清单：用得到的给数值，其余只列名称和占位符。少给的是数值，不是引用的权利。"""
+    use, rest = [], {}
+    for e in cat.entries:
+        if (g := _group(e)) and g not in _USES[kind]:
+            rest.setdefault((e.key, e.label), []).append(e.token)
+        else:
+            use.append(e)
+    text = _facts(replace(cat, entries=use))
+    if rest:
+        text += ("\n**其余事实**（这一章多半用不到，只列名称；要用照样写占位符，但看不到数值就不要对大小下判断）\n"
+                 + "\n".join(f"  {label}：{'、'.join(ts)}" for (_, label), ts in rest.items()) + "\n")
+    return text
+
+
+def facts_in(cat: FactCatalog, text: str) -> str:
+    """只列 `text` 里引用过的事实：统稿和首页不许加新数字，不必看整份清单。"""
+    have = {(m.group(2), m.group(3)) for m in REF_RE.finditer(text)}
+    return _facts(replace(cat, entries=[e for e in cat.entries
+                                        if {(e.key, e.period), tuple(e.token[2:-2].split("@"))} & have]))
 
 
 # ══ 调用与核对 ══
@@ -213,6 +258,7 @@ _THESIS = f"""你是首席分析师。研报动笔之前，由你先定下这份
 **规则**
 - 观点必须有材料支持。材料之间有矛盾时说明取舍，不能挑对自己有利的说。
 - 不做评级，不给目标价。不要出现账本、占位符、材料包、判断项、门③这类内部说法。
+- 有出处的外部数字可以作证据，优先用统计机构和公司自己公布的；注明是转述的只作旁证。
 - 日期写成 2026-10-28、2026-10 或 2026年第三季度的形式。
 
 只输出一个 JSON：
@@ -528,23 +574,23 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
             notes.append(f"分章写作：{n}没有做成，保留上一稿（{str(e)[:160]}）")
         return got.results
 
-    base = f"\n**标的**：{code}　**报告期**：{period}　**分析时点**：{as_of}\n{_facts(cat)}{_sources(cat)}"
+    about, rules = f"\n**标的**：{code}　**报告期**：{period}　**分析时点**：{as_of}\n", _sources(cat)
 
     print("定论点…", file=sys.stderr)
-    prompt = f"{_THESIS}{base}\n**估值结果**\n{valuation}\n\n{context}\n"
+    prompt = f"{_THESIS}{about}{_facts(cat)}{rules}\n**估值结果**\n{valuation}\n\n{context}\n"
     given = f"{context}\n{valuation}"
     t = run([job("定论点", prompt, lambda raw: check_thesis(raw, cat, as_of, given), client)])["定论点"]
     chs = t["chapters"]
     titles = [c["title"] for c in chs]
 
     print(f"分 {len(chs)} 章写…", file=sys.stderr)
-    prompts = [_chapter_prompt(t, i, base, pick(context, c["kind"]), valuation) for i, c in enumerate(chs)]
+    prompts = [_chapter_prompt(t, i, f"{about}{facts_for(cat, c['kind'])}{rules}", pick(context, c["kind"]), valuation) for i, c in enumerate(chs)]
     names = [f"第 {i} 章 {x}" for i, x in enumerate(titles, 1)]
     got = run([job(n, p, lambda raw, x=x: check_section(raw, x, cat)) for n, p, x in zip(names, prompts, titles)])
     body = "\n\n".join(got[n] for n in names) + "\n"
 
     print("统稿…", file=sys.stderr)
-    prompt = f"{_EDITOR}\n**论点和分工**\n{thesis_md(t)}\n{_facts(cat)}\n**正文（已编句号）**\n{S.numbered(body)}\n"
+    prompt = f"{_EDITOR}\n**论点和分工**\n{thesis_md(t)}\n{facts_in(cat, body)}\n**正文（已编句号）**\n{S.numbered(body)}\n"
     body = run([job("统稿", prompt, lambda raw: check_edits(raw, body, titles, cat))], need=False).get("统稿", body)
 
     print("深度检查…", file=sys.stderr)
@@ -563,7 +609,7 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
         body = "\n\n".join(done.get(f"补写第 {i + 1} 章", p).strip() for i, p in enumerate(parts)) + "\n"
 
     print("写首页…", file=sys.stderr)
-    prompt = f"{_FIRST}{base}\n**论点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n**定稿的正文**\n{body}\n"
+    prompt = f"{_FIRST}{about}{facts_in(cat, body + valuation)}{rules}\n**论点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n**定稿的正文**\n{body}\n"
     known = f"{body}\n{valuation}"
     first = run([job("首页", prompt, lambda raw: check_first(raw, cat, known))])["首页"]
     full = f"{first}\n\n{body}"

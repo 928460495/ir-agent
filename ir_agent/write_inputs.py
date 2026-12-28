@@ -34,7 +34,7 @@ OUTPUTS = {"report.md", "debate_report.md", "report_failed_raw.md", "report_loop
            "report_final_loop.json", "stage4_checkpoint.json", "chapters.json", "写作记录.md",
             "争议记录_研报正文.md", "争议记录_研报终审.md", "终审记录_研报正文.md", "dashboard.html",
             "cost_log.jsonl", FILE}
-_LOGS = {"run_inputs.json"}              # 每一步跑完都会改写的运行记录
+_LOGS = {"run_inputs.json", citable.CITES_JSON}      # 每一步都会改写的运行记录；引用区已逐条存在写作输入里
 
 
 class InputsError(Exception):
@@ -58,6 +58,14 @@ class _FrozenStore:
 
     def __init__(self, ids) -> None:
         self.ids = frozenset(ids)
+
+    def save(self, source: str, payload, url: str, fetched_at, params=None) -> str:
+        """写作时才存的快照（外部数字的出处）：全文已在写作输入里，只登记编号。"""
+        body = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+        sid = f"{source}_{fetched_at:%Y%m%d%H%M%S}_" + hashlib.sha256(
+            f"{url}|{fetched_at.isoformat()}|{body}".encode("utf-8")).hexdigest()[:12]
+        self.ids |= {sid}
+        return sid
 
     def load(self, source_id: str) -> None:
         if source_id not in self.ids:
