@@ -121,7 +121,8 @@ FOLD = 10                           # 任何名单超过这么多条就折叠
 
 def _marked(audit) -> tuple[str, dict[str, str]]:
     """研究正文：占位符 → 数值 + `[^n]`。按原稿逐处替换，同值的两个指标各挂各的来源。"""
-    notes = {str(n.marker): note_text(n.key, n.period, n.source_id, n.as_of, n.method) for n in audit.footnotes}
+    notes = {str(n.marker): note_text(n.key, n.period, n.source_id, n.as_of, n.method, label=n.label, origin=n.origin)
+             for n in audit.footnotes}
     by = {(n.key, n.period): n for n in audit.footnotes}
 
     def sub(m):

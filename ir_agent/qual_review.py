@@ -208,13 +208,14 @@ def dump(res: ReviewResult, *, passed: bool, corpus_fp: str = "") -> str:
 
 def _fmt_refs(sentence: str, ledger, as_of) -> list[str]:
     """本句占位符的渲染值（`citation.format_value`），取不到的跳过。"""
+    from ir_agent import citable
     from ir_agent.citation import REF_RE, format_value
     out = []
     if ledger is None or as_of is None:
         return out
     for m in REF_RE.finditer(sentence):
         try:
-            out.append(format_value(ledger.get(m.group(2), m.group(3), as_of)))
+            out.append(format_value(citable.lookup(ledger, m.group(2), m.group(3), as_of)))
         except Exception:      # 账本里没有 / 未来函数：占位符本身的合法性不归这里管
             continue
     return out
@@ -227,13 +228,14 @@ def ledger_values(sentence: str, ledger, as_of) -> list[str]:
     账本里没有、或晚于研究时点的占位符跳过（不提供来源）。方法论常量取自账本时用它核数值
     （spec 2026-12-07-methodology-ledger-constants）。"""
     from ir_agent.analyst import _trim
+    from ir_agent import citable
     from ir_agent.citation import REF_RE, format_value
     out: list[str] = []
     if ledger is None or as_of is None:
         return out
     for m in REF_RE.finditer(sentence):
         try:
-            fact = ledger.get(m.group(2), m.group(3), as_of)
+            fact = citable.lookup(ledger, m.group(2), m.group(3), as_of)
         except Exception:      # 账本里没有 / 未来函数：占位符本身的合法性不归这里管
             continue
         raw = f"{fact.value:f}"

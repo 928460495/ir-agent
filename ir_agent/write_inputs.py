@@ -21,6 +21,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
+from ir_agent import citable
 from ir_agent.attribution import Evidence
 from ir_agent.ledger import Fact, FactLedger, Method
 from ir_agent.sources.external import Corpus, Document, Tier
@@ -102,17 +103,18 @@ def save(out: Path | str, r, texts: Texts, evidence: Evidence, section_pages: di
     """存下写作输入，再读回来核对一遍账本与资料库；对不上就删掉文件并抛 `InputsError`。"""
     out = Path(out)
     facts = _all_facts(r.ledger)
-    corpus = evidence.corpus
+    corpus, cites = evidence.corpus, list(citable.cites(r.ledger))
     data = {
         "version": VERSION, "code": getattr(r, "code", ""), "period": r.period, "as_of": r.as_of.isoformat(),
         "texts": asdict(texts), "facts": [_fact_out(f) for f in facts],
+        "cites": [c.to_json() for c in cites],
         "quotes": [_fact_out(f) for f in (r.quotes.facts if getattr(r, "quotes", None) else [])],
         "corpus": None if corpus is None else {"as_of": corpus.as_of.isoformat(),
                                                "docs": [_doc_out(x) for x in corpus.docs]},
         # 逐字段存：`Evidence` 以后加了字段，这里自动跟上
         "evidence": {f.name: getattr(evidence, f.name) for f in fields(Evidence) if f.name != "corpus"},
         "section_pages": section_pages,
-        "snapshots": sorted(_present(getattr(r, "store", None), facts)), "files": _digests(out),
+        "snapshots": sorted(_present(getattr(r, "store", None), [*facts, *cites])), "files": _digests(out),
     }
     p = out / FILE
     tmp = out / (FILE + ".tmp")
@@ -121,6 +123,8 @@ def save(out: Path | str, r, texts: Texts, evidence: Evidence, section_pages: di
         back = _read(tmp)
         if _all_facts(back.ledger) != facts:
             raise InputsError("存下来的账本与原来的不一致")
+        if list(citable.cites(back.ledger)) != cites:
+            raise InputsError("存下来的引用区与原来的不一致")
         if (back.corpus.docs if back.corpus else None) != (corpus.docs if corpus is not None else None):
             raise InputsError("存下来的资料库与原来的不一致")
         if any(getattr(back.frozen_evidence, k) != getattr(evidence, k) for k in data["evidence"]):
@@ -155,6 +159,8 @@ def _read(p: Path) -> SimpleNamespace:
         ledger = FactLedger()
         for f in d["facts"]:
             ledger.put(_fact_in(f))
+        for c in d.get("cites") or []:              # 引用区加入之前存的文件没有这一项
+            citable.cites(ledger).add(citable.Cite.from_json(c))
         c = d["corpus"]
         corpus = None if c is None else Corpus(as_of=date.fromisoformat(c["as_of"]), docs=[_doc_in(x) for x in c["docs"]])
         pages = d["section_pages"]
