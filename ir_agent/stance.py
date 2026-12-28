@@ -424,12 +424,17 @@ def annotate(evs: list[Evidence], *, ledger, as_of, body: str = "",
     annual = (getattr(evidence, "annual", "") or "") if evidence is not None else ""
     out: list[Evidence] = []
 
+    excerpts = annual
+
     def _resolve(sentence):
         return (provenance.resolve(sentence, corp, annual=annual, as_of=as_of,
                                    sections=sections, annual_tag=annual_tag)
                 if as_of is not None else provenance.Resolved())
 
     for e in evs:
+        # 引文出自年报摘录以外的正文：只把这几句补进来，不把整章拿去核数字
+        annual = "\n".join([excerpts, *(b.quote for b in e.bases or () if b.quote and b.kind is BasisKind.REPORT
+                                         and hasattr(evidence, "in_full") and evidence.in_full(b.quote))]).strip()
         if not e.bases:
             if provenance.ID_RE.search(e.basis_raw or ""):     # 解析时的标注由 _annotate_ids 并入
                 out.append(_annotate_ids(e, _resolve(e.basis_raw), ledger=ledger, as_of=as_of))

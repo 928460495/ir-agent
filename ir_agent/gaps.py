@@ -322,6 +322,13 @@ def _match_annual(sections, label: str,
             hit = _valid_hit(s.text, core)
             if hit is not None:
                 return hit, f"《{s.label}》", core
+    # 摘录里没有，再查整节与整章正文：摘录只有每节开头几千字，表格和后半节都不在里面。
+    # **不用模型给的检索词**：它本来就泛，放到整章里几乎必中，会让该联网的因子不联网。
+    for core in _core_candidates(label):
+        for name, text in sections.full_texts() if hasattr(sections, "full_texts") else ():
+            hit = _valid_hit(text, core)
+            if hit is not None:
+                return hit, f"《{name}》", core
     return None
 
 

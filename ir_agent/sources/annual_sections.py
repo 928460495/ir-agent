@@ -27,6 +27,7 @@ from pathlib import Path
 # 每节交出去的最大字符数。取 3000: 够覆盖一节的核心论述，
 # 又不至于让四五节加起来把提示词撑到上万字。
 MAX_EXCERPT = 3000
+FULL_MAX = 200_000           # 整节正文只留在内存里供查找，这个数只防标题认错时把整本年报当成一节
 
 # 章节 → 可能的措辞。**一个概念多种说法**，因为体例不统一。
 # 顺序即优先级: 越靠前越贴近该概念，命中即停。
@@ -36,10 +37,13 @@ SECTION_KEYS: dict[str, tuple[str, ...]] = {
                       "行业格局与趋势", "行业发展趋势"),
     "outlook": ("公司关于公司未来发展的讨论与分析", "未来发展的讨论与分析",
                 "公司未来发展的展望", "未来展望", "公司发展战略"),
+    # 沪市写「从事的业务情况」，深市写「从事的主要业务」，科创板把业务、模式、行业并成一节
     "business": ("报告期内公司从事的业务情况", "公司从事的业务情况",
-                 "主营业务分析", "业务概述"),
-    "risks": ("可能面对的风险", "风险因素", "重大风险提示"),
-    "governance": ("公司治理相关情况", "公司治理情况"),
+                 "从事的主要业务、经营模式、行业情况说明", "从事的主要业务",
+                 "主营业务分析", "业务概述", "经营情况讨论与分析"),
+    "risks": ("可能面对的风险", "可能面临的风险", "面临的主要风险", "面临的行业风险",
+              "风险因素", "重要风险提示", "重大风险提示"),
+    "governance": ("公司治理相关情况", "公司治理情况", "公司治理的基本状况"),
 }
 
 SECTION_LABELS = {
@@ -49,6 +53,7 @@ SECTION_LABELS = {
     "business": "业务情况",
     "risks": "可能面对的风险",
     "governance": "公司治理",
+    "market_risk": "市场风险（定量与定性披露）",       # 美股 10-K Item 7A
 }
 
 # 下一节的起点。**只认同级或更高级的标题**: 「第X节」与「X、标题」。
@@ -67,6 +72,17 @@ _TOC_LINE = re.compile(r"\.{5,}\s*\d+\s*$")
 # 「二、报告期内公司所处行业情况」整节就是一句交叉引用。这种情况不能
 # 当作「找到了」（内容不在这里），也不能当作「没有」（该节确实存在），
 # 正确做法是退到优先级列表的下一个措辞去找真正的内容。
+_NUMBERING = re.compile(r"^(?:[一二三四五六七八九十]+、|[（(][一二三四五六七八九十\d]+[）)]|\d+[.、．])\s*")
+# 标题前面的套话，不算进长度；「非主营业务分析」这类否定的标题不是要找的那一节
+_LEAD = re.compile(r"^(?:报告期内)?(?:公司|本集团)?所?")
+_SENTENCE = re.compile(r"[，。；：“”]")
+
+# 年报「管理层讨论与分析」一章的起止：查因子时在这一章的全文里找，不进提示词
+_MDA_HEAD = re.compile(r"^\s*第[二三四五]节\s*(?:管理层讨论与分析|经营情况讨论与分析|董事会报告)\s*$", re.M)
+_CHAPTER = re.compile(r"^\s*第[一二三四五六七八九十]+节\s*\S{2,30}\s*$", re.M)
+MDA_LABEL = "管理层讨论与分析"
+_ITEM_KEYS = ("business", "risks", "outlook")        # 10-K 里以引用方式并入的这几节也要说出来
+
 _CROSS_REF = re.compile(r"详见|参见|请见|见本报告第")
 CROSS_REF_MAX = 160          # 超过此长度即便含「详见」也视为有实质内容
 
@@ -82,7 +98,8 @@ class Section:
 
     def describe(self) -> str:
         n = len(self.text)
-        return (f"{self.label}（原文第 {self.page} 页，摘录 {n} 字"
+        where = f"原文第 {self.page} 页，" if self.page else ""      # HTML（10-K）无页码
+        return (f"{self.label}（{where}摘录 {n} 字"
                 + ("，已截断" if self.truncated else "") + "）")
 
 
@@ -92,15 +109,36 @@ class SectionSet:
     pages: int
     sections: dict[str, Section] = field(default_factory=dict)
     missing: list[str] = field(default_factory=list)
+    # 缺失的具体原因（如 10-K 的「以引用方式并入」）；没有就用通用说明
+    notes: dict[str, str] = field(default_factory=dict)
+    # 未截断的章节正文。sections 里的 text 截到 max_chars 进提示词；官网域名
+    # 在 Item 1 末尾的「Available Information」，截断后取不到（2026-11-15 终审 I1，PLTR 实测）
+    full: dict[str, str] = field(default_factory=dict, repr=False)
+    # A 股「管理层讨论与分析」整章（10-K 的各 Item 已在 full 里）。只供代码查找，不进提示词
+    mda: str = field(default="", repr=False)
+
+    def gap_note(self) -> str:
+        """没认出来的章节，给人看的一句；都认出来了为空串。10-K 本来就没有的一节（有专门说明）不算。"""
+        gone = [SECTION_LABELS.get(k, k) for k in self.missing if k not in self.notes or k in _ITEM_KEYS]
+        return f"年报叙述章节（没有认出：{'、'.join(gone)}；相关判断没有年报原文作依据）" if gone else ""
+
+    def full_texts(self) -> list[tuple[str, str]]:
+        """[(章节名, 未截断的正文)]，先认出的章节、后整章。"""
+        got = [(SECTION_LABELS.get(k, k), t) for k, t in self.full.items()]
+        return got + ([(MDA_LABEL, self.mda)] if self.mda else [])
 
     def get(self, key: str) -> Section | None:
         return self.sections.get(key)
 
     def summary(self) -> str:
-        lines = [f"年报叙述章节 {self.code}（全文 {self.pages} 页）"]
+        size = f"全文 {self.pages} 页" if self.pages else "10-K"
+        lines = [f"年报叙述章节 {self.code}（{size}）"]
         for s in self.sections.values():
             lines.append(f"  ✓ {s.describe()}")
         for k in self.missing:
+            if k in self.notes:
+                lines.append(f"  – 未取到「{SECTION_LABELS.get(k, k)}」—— {self.notes[k]}")
+                continue
             lines.append(f"  – 未找到「{SECTION_LABELS.get(k, k)}」—— "
                          "该公司年报可能不设此节（银行等金融企业体例不同），"
                          "相关判断需另寻依据或明说无据")
@@ -152,8 +190,10 @@ def _locate(pages: list[str], keys: tuple[str, ...],
                 stripped = line.strip()
                 if _TOC_LINE.search(line) or not stripped:
                     continue
-                core = re.sub(r"^[一二三四五六七八九十]+、\s*", "", stripped)
-                if len(core) > len(kw) + 6:
+                core = _NUMBERING.sub("", stripped).rstrip("。：:")
+                if "非" + kw in core:
+                    continue
+                if len(_LEAD.sub("", core)) > len(_LEAD.sub("", kw)) + 6 or _SENTENCE.search(core):
                     # 关键词嵌在长句里 —— 是正文里的交叉引用，不是章节标题。
                     # **不退而求其次地采用它**: 那会凭空造出一节内容不对的
                     # 「分析」，比缺失更糟。
@@ -170,7 +210,7 @@ def _extract_from(pages: list[str], page_idx: int, offset: int,
                   max_chars: int) -> tuple[str, bool]:
     """从命中处往后取，遇到下一个同级标题即停。"""
     buf = pages[page_idx][offset:]
-    for nxt in pages[page_idx + 1:page_idx + 12]:
+    for nxt in pages[page_idx + 1:page_idx + 60]:
         if len(buf) >= max_chars:
             break
         buf += "\n" + nxt
@@ -181,6 +221,17 @@ def _extract_from(pages: list[str], page_idx: int, offset: int,
     body = buf[:m.start()] if m else buf
     truncated = len(body) > max_chars
     return body[:max_chars].strip(), truncated
+
+
+def _mda(pages: list[str]) -> str:
+    """「管理层讨论与分析」整章正文；认不出这一章的标题时为空串。目录里的同名行后面没有正文，取最长的一段。"""
+    text = "\n".join(pages)
+    best = ""
+    for m in _MDA_HEAD.finditer(text):
+        nxt = _CHAPTER.search(text, m.end())
+        body = text[m.end():nxt.start() if nxt else m.end()]
+        best = max(best, body, key=len)
+    return best.strip()
 
 
 def extract(pdf: Path | str | bytes, code: str = "",
@@ -198,12 +249,13 @@ def extract(pdf: Path | str | bytes, code: str = "",
             if hit is None:
                 break
             idx, off, heading = hit
-            text, truncated = _extract_from(pages, idx, off, max_chars)
+            whole, _ = _extract_from(pages, idx, off, FULL_MAX)
+            text, truncated = whole[:max_chars].strip(), len(whole) > max_chars
             if _is_cross_ref(text):
                 # 该节只是个指针 —— 换下一个措辞去找真正的内容
                 note = "（该公司在此节仅作交叉引用，内容取自同义章节）"
                 continue
-            if len(text) < 80:
+            if len(text) < 40:
                 continue                      # 命中了但内容空洞
             found = Section(
                 key=key, label=SECTION_LABELS.get(key, key) + note,
@@ -214,4 +266,6 @@ def extract(pdf: Path | str | bytes, code: str = "",
             out.missing.append(key)
         else:
             out.sections[key] = found
+            out.full[key] = whole
+    out.mda = _mda(pages)
     return out
