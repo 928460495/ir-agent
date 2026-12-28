@@ -18,7 +18,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from ir_agent import parallel, sentences as S
+from ir_agent import parallel, plan_table, sentences as S
 from ir_agent.analyst import (INDUSTRY_CYCLE_RULE, PLACEHOLDER_RULES, QUOTE_OUTLOOK_RULE, AnalystRefused,
                               FactCatalog, _violations, is_cosmetic, strip_preamble)
 from ir_agent.citation import REF_RE, audit_bare_numbers
@@ -184,7 +184,7 @@ def facts_for(cat: FactCatalog, kind: str, need: tuple[str, ...] = ()) -> str:
             rest.setdefault((e.key, e.label), []).append(e.token)
         else:
             use.append(e)
-    text = _facts(replace(cat, entries=use))
+    text = _facts(replace(cat, entries=use, assumed=cat.assumed if kind in TAIL else ""))
     if rest:
         text += ("\n**其余事实**（这一章多半用不到，只列名称；要用照样写占位符，但看不到数值就不要对大小下判断）\n"
                  + "\n".join(f"  {label}：{'、'.join(ts)}" for (_, label), ts in rest.items()) + "\n")
@@ -198,7 +198,8 @@ def facts_in(cat: FactCatalog, text: str) -> str:
     """只列 `text` 里引用过的事实：统稿和首页不许加新数字，不必看整份清单。"""
     have = {(m.group(2), m.group(3)) for m in REF_RE.finditer(text)}
     return _facts(replace(cat, entries=[e for e in cat.entries
-                                        if {(e.key, e.period), tuple(e.token[2:-2].split("@"))} & have]))
+                                        if {(e.key, e.period), tuple(e.token[2:-2].split("@"))} & have],
+                          assumed=cat.assumed if plan_table.PREFIX in text else ""))
 
 
 # ══ 调用与核对 ══
@@ -441,7 +442,7 @@ def thesis_md(t: dict) -> str:
 
 # ══ 二、分章写 ══
 
-def _chapter_prompt(t: dict, i: int, base: str, material: str, valuation: str, charts: list = ()) -> str:
+def _chapter_prompt(t: dict, i: int, base: str, material: str, valuation: str, charts: list = (), table: bool = False) -> str:
     c = t["chapters"][i]
     k = KINDS[c["kind"]]
     val = f"\n**估值结果**（已由模型算出，只能解释，不能改）\n{valuation}\n" if c["kind"] in TAIL else ""
@@ -450,6 +451,10 @@ def _chapter_prompt(t: dict, i: int, base: str, material: str, valuation: str, c
         "前后的文字要解释图里的变化，不逐点复述。\n"
         + "\n".join(f"  - {c.id}：{c.title}，用到 {_refs(c.refs)}" for c in charts)
         + "\n")
+    if table:
+        pics += (f"- 单独写一行 `{plan_table.MARK}`，放在开始讲各项假设的地方，只写一次。代码会在那里放上表，列出每个因素、费用率和长期水平在"
+                 "三种情形下的数值（就是「估值假设的取值」那张）。不要自己再列一张同样的表，也不要写「取值不在这里列出」。"
+                 "正文讲每一项为什么取这个水平、三种情形差在哪里，讲到时直接引用它的数值。\n")
     return (f"你是分析师，负责研报中的一章。其他章节由别人同时写，你只写自己这一章。\n\n{PLACEHOLDER_RULES}\n{STYLE}\n"
             f"**整份研报的论点和分工**\n{thesis_md(t)}\n\n"
             f"**你写的这一章**：第 {i + 1} 章「{c['title']}」\n要回答的问题：{c['question']}\n"
@@ -466,13 +471,15 @@ def _h2(text: str) -> list[str]:
     return [ln[3:].strip() for ln in text.splitlines() if ln.startswith("## ")]
 
 
-def check_section(raw: str, title: str, cat: FactCatalog, old: str = "", charts: list = ()) -> tuple[str | None, list[str]]:
+def check_section(raw: str, title: str, cat: FactCatalog, old: str = "", charts: list = (), table: bool = False) -> tuple[str | None, list[str]]:
     """一章（或首页）：只有自己的标题、占位符与出处都过、没有内部说法。给了 `old` 时还要求不丢原稿的内容。"""
     body = strip_preamble(raw).strip()
     bad = _violations(body, cat)
     if _h2(body) != [title] or not body.startswith(f"## {title}"):
         bad.append(f"第一行必须是「## {title}」，并且全章只有这一个 ## 标题")
     bad += _internal(body) + _chart_bad(body, list(charts), must=True)
+    if (n := body.splitlines().count(plan_table.MARK)) != int(table) or body.count("{{表") != n:
+        bad.append(f"要有单独一行 {plan_table.MARK}，只写一次" if table else "这里不放取值表，去掉 {{表…}} 标记")
     if old:
         a, b = ({m.group(0) for m in REF_RE.finditer(x)} for x in (old, body))
         if a and len(a & b) < KEEP_REFS * len(a):
@@ -482,11 +489,60 @@ def check_section(raw: str, title: str, cat: FactCatalog, old: str = "", charts:
 
 # ══ 三、统稿 ══
 
+SAME = 0.55                   # 两句的相邻两字有这么多相同，就当成可能在重复
+PHRASE = 6                    # 连着这么多字在三章以上出现，也提出来
+MAX_REPEATS = 20
+
+
+def _plain(s: str) -> str:
+    return "".join(re.findall(r"[\u4e00-\u9fffA-Za-z]", REF_RE.sub("", s)))
+
+
+def repeats(body: str) -> tuple[list[tuple[int, int]], list[tuple[str, list[int]]]]:
+    """不同章里可能重复的话 → ([(句号, 句号)] 像的排前面, [(同一串字, 句号们)] 三章以上都有的)。只是线索，由总编判断。"""
+    rows, k = [], 0
+    for c, part in enumerate(split_chapters(body)):
+        for s in S.split(part):
+            k += 1
+            t = _plain(s.text)
+            if len(t) >= 10 and not s.text.lstrip().startswith(("#", "|", "{{")):
+                rows.append((k, c, t, {t[i:i + 2] for i in range(len(t) - 1)}))
+    pairs = []
+    for i, a in enumerate(rows):
+        for b in rows[i + 1:]:
+            if a[1] != b[1] and (r := len(a[3] & b[3]) / min(len(a[3]), len(b[3]))) >= SAME:
+                pairs.append((-r, a[0], b[0]))
+    at: dict[str, list[tuple[int, int]]] = {}
+    for k, c, t, _ in rows:
+        for x in dict.fromkeys(t[i:i + PHRASE] for i in range(len(t) - PHRASE + 1)):
+            at.setdefault(x, []).append((k, c))
+    phrases: list[tuple[str, list[int]]] = []
+    for x, ks in at.items():
+        if len({c for _, c in ks}) < 3:
+            continue
+        sents = [k for k, _ in ks]
+        if phrases and phrases[-1][1] == sents and phrases[-1][0].endswith(x[:-1]):      # 同一串话的下一个窗口
+            phrases[-1] = (phrases[-1][0] + x[-1], sents)
+        else:
+            phrases.append((x, sents))
+    return [(a, b) for _, a, b in sorted(pairs)[:MAX_REPEATS]], phrases[:MAX_REPEATS]
+
+
+def _repeats_md(body: str) -> str:
+    pairs, phrases = repeats(body)
+    if not pairs and not phrases:
+        return ""
+    return ("\n**可能重复的地方**（代码按字面找的，逐条看；意思确实相同的只留一处，意思不同的不用动）\n"
+            + "".join(f"- S{a} 和 S{b} 说法很像\n" for a, b in pairs)
+            + "".join(f"- 「{x}」出现在 {'、'.join(f'S{k}' for k in ks)}\n" for x, ks in phrases))
+
+
 _EDITOR = f"""你是研报总编。各章由不同的人同时写成，现在由你统稿。你只改衔接和重复，不重写观点。
 
 {PLACEHOLDER_RULES}
 **要做的事**
 - 同一个事实、同一段道理在几章里重复讲的，留在最该讲的那一章，别处删掉或改成一句话带过。
+- 同一个判断（例如某项一次性收益下个季度会回吐）全文只完整讲一次，换了说法也算重复。别的章要用到时，直接说它对本章意味着什么，不再解释一遍。
 - 同一件事在各章说法不一致、称呼不统一的，改成一致，以材料依据更充分的为准。
 - 章与章接不上的，改开头或结尾的一句，说明它承接前面的哪个判断。
 - 读起来拗口、绕弯、说了等于没说的句子，改得直接一些。
@@ -579,6 +635,99 @@ def split_chapters(text: str) -> list[str]:
     return [p for p in re.split(r"(?m)^(?=## )", text) if p.strip()]
 
 
+# ══ 六、前后矛盾检查 ══
+
+CLASH, OFF_MODEL = "前后矛盾", "与模型不符"
+MAX_CLASH = 12
+
+_CLASH = f"""你是研报的最后一位校对。各章由不同的人同时写成，你把全文从头读到尾，只找下面两类问题。
+
+{PLACEHOLDER_RULES}
+**1. {CLASH}**：两处对同一件事的说法不能同时成立。
+- 判断相反：前面说甲地区利润率更高，后面说甲地区利润率不如乙地区；一处说增长靠提价，另一处说靠销量。
+- 同一个事实写法不一：同一组数的起点或年份，两处说得不同（看占位符 @ 后面的期间：一处从 2026FY 说起，另一处把 2027FY 说成「下一年」）；一处说没有计入，另一处说已经计入；一处说没有取得，另一处却写出来了。
+- 结论的把握不一：正文写明只是有条件的推断，小结或首页写成确定的事。
+- 首页和正文、同一章的开头和结尾、正文和表格、标题和正文之间都要对。
+- 口径、期间、对象不同的两句话不算矛盾。乐观和谨慎两种情形的不同说法、并列写出的正反理由也不算。
+**2. {OFF_MODEL}**：把模型里不起作用的因素说成预测或估值假设的理由。只在下面给出了「模型里什么在影响毛利率和营收」时才查。
+- 讲历史、行业或风险时提到这个因素不算问题，已经写明预测没有把它算进去的也不算。
+
+**怎么改**
+- 按材料和估值结果判断哪一处错了，只改错的，写成改好的整句。同一个错在几处出现，每一处都引出来、都改。拿不准哪一处错时，改结论下得更重的那一处，写清适用的口径或期间。
+- 不删句子，不加新的事实和数字。表格行要整行重写，分栏不变。标题保持原来的 # 级别，不改 ## 章节标题。图表行和假设取值表的数字行不能改。
+- 不提重复、措辞、排版，不提数字对不对。没有问题就给空列表，不要凑数。最多 {MAX_CLASH} 条，重要的在前。
+
+正文每句前有句号 [S1]、[S2]…。quote 逐字抄原句里的一段，要抄到能看出它在说什么；{CLASH}至少引两处，{OFF_MODEL}引那一处。
+只输出一个 JSON：
+{{"issues": [{{"type": "{CLASH}", "quotes": [{{"s": 12, "quote": "…"}}, {{"s": 80, "quote": "…"}}], "why": "为什么不能同时成立，以哪一处为准，依据是什么", "fix": [{{"s": 80, "new": "改好的整句"}}]}}]}}
+"""
+
+
+def _clash_hints(body: str) -> str:
+    """说法很像、引用的指标相同但期间不同的句子：常是同一组数写了两个起点。"""
+    sents, out = S.split(body), []
+    for a, b in repeats(body)[0]:
+        x, y = ({(m.group(2), m.group(3)) for m in REF_RE.finditer(sents[k - 1].text)} for k in (a, b))
+        if x != y and (same := sorted({k for k, _ in x ^ y} & {k for k, _ in x} & {k for k, _ in y})):
+            out.append(f"- S{a} 和 S{b} 说法很像，但 {'、'.join(same)} 引用的期间不同\n")
+    return "\n**代码找到的线索**（逐条看，确实是同一件事写法不一才提）\n" + "".join(out) if out else ""
+
+
+def _flat(s: str) -> str:
+    return re.sub(r"[\s*]", "", s)
+
+
+def check_clash(raw: str, body: str, titles: list[str], cat: FactCatalog, charts: list = (),
+                lenient: bool = False) -> tuple[tuple[str, list[dict]] | None, list[str]]:
+    """核对每一处问题：引的原句确实在稿子里，改的是引到的句子，改完全文仍合格 → ((改好的正文, 收下的问题), 问题)。
+    `lenient`（最后一次）：核对不过的那几处不要，其余照收。"""
+    d = _json(raw)
+    if d is None or not isinstance(d.get("issues"), list):
+        return None, ["读不出 JSON，只输出一个有 issues 的 JSON；没有问题就写空列表"]
+    sents = S.split(body)
+    patches: list[S.Patch] = []
+    kept, bad, used = [], [], set()
+
+    def rows(x: dict, key: str, field: str) -> list[tuple[int, str]]:
+        got = x.get(key)
+        return [(q["s"], _text(q[field])) for q in got if isinstance(q, dict) and type(q.get("s")) is int
+                and 1 <= q["s"] <= len(sents) and _text(q.get(field))] if isinstance(got, list) else []
+
+    for i, x in enumerate(d["issues"][:MAX_CLASH], 1):
+        x = x if isinstance(x, dict) else {}
+        kind, quotes, fix, why = x.get("type"), rows(x, "quotes", "quote"), rows(x, "fix", "new"), []
+        wrong = [f"S{s}" for s, q in quotes if len(_flat(q)) < 6 or _flat(q) not in _flat(sents[s - 1].text)]
+        at = {s for s, _ in quotes}
+        if kind not in (CLASH, OFF_MODEL):
+            why.append(f"type 只能写「{CLASH}」或「{OFF_MODEL}」")
+        if wrong:
+            why.append(f"{'、'.join(wrong)} 里没有所引的原话，要逐字抄原句，至少六个字")
+        if len(at) < (2 if kind == CLASH else 1):
+            why.append("要引出互相矛盾的两句" if kind == CLASH else "要引出原句")
+        if not _text(x.get("why")):
+            why.append("缺 why")
+        if not fix or not {s for s, _ in fix} <= at:
+            why.append("fix 要给出改好的整句，并且只能改引到的句子")
+        elif used & {s for s, _ in fix}:
+            why.append("和前面一条改了同一句，合并成一条")
+        if not why:
+            mine = [S.Patch("改", s, " ".join(new.split())) for s, new in fix]
+            got = S.apply(body, mine, named=at, allow_append=False)
+            why += got.rejected
+            if len(S.split(got.text)) < len(sents) or _h2(got.text) != titles:
+                why.append("改完少了句子或动了章节标题")
+            why += _violations(got.text, cat) + _internal(got.text) + _chart_bad(got.text, list(charts), must=True)
+        if why:
+            bad.append(f"第 {i} 条：" + "；".join(why))
+            continue
+        used |= {s for s, _ in fix}
+        patches += mine
+        kept.append({"type": kind, "why": _text(x["why"]), "quotes": [{"s": s, "quote": q} for s, q in quotes],
+                     "fix": [{"s": s, "old": sents[s - 1].text, "new": new} for s, new in fix]})
+    text = S.apply(body, patches, named=used, allow_append=False).text if patches else body
+    return (text, kept), [] if lenient else bad
+
+
 # ══ 五、首页 ══
 
 _FIRST = f"""你是首席分析师。研报正文已经定稿，现在写首页。很多读者只看这一页。
@@ -612,9 +761,14 @@ def check_first(raw: str, cat: FactCatalog, known: str) -> tuple[str | None, lis
 # ══ 整个流程 ══
 
 def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as_of: date, context: str,
-                 valuation: str, out: Path | None, model: str = "", notes: list[str] | None = None) -> str:
+                 valuation: str, out: Path | None, model: str = "", notes: list[str] | None = None, drivers: str = "",
+                 plan: plan_table.Plan | None = None) -> str:
     """写出整份正文（首页在最前）。论点、分章、首页写不成抛 `AnalystRefused`；登录、额度问题原样抛出，
-    已做完的都已存下。`notes` 收说明：哪一步没做成、沿用了上次的哪几步。"""
+    已做完的都已存下。`notes` 收说明：哪一步没做成、沿用了上次的哪几步。
+    `drivers`：模型里哪些因子影响毛利率（`driver_effects`），跟着估值结果一起给要用到估值的各步。
+    `plan`：各项假设的取值表，由代码放进预测一章。"""
+    if drivers:
+        valuation = f"{valuation}\n\n{drivers}"
     from ir_agent import shared
     notes = notes if notes is not None else []
     # 材料会话只对「整份材料」有用；各章只带一部分，直接用原客户端
@@ -649,17 +803,17 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
     pics = [[m for m in menu if m.id in c["charts"]] for c in chs]
     used = [m for p in pics for m in p]
 
+    def tabled(c: dict) -> bool:
+        return plan is not None and c["kind"] == "forecast"
+
     print(f"分 {len(chs)} 章写…", file=sys.stderr)
     prompts = [_chapter_prompt(t, i, f"{about}{facts_for(cat, c['kind'], tuple(r for m in pics[i] for r in m.refs))}{rules}",
-                               pick(context, c["kind"]), valuation, pics[i]) for i, c in enumerate(chs)]
+                               pick(context, c["kind"]), valuation, pics[i], tabled(c)) for i, c in enumerate(chs)]
+    rows = plan_table.markdown(plan) if plan is not None else ""
     names = [f"第 {i} 章 {x}" for i, x in enumerate(titles, 1)]
-    got = run([job(n, p, lambda raw, x=x, c=c: check_section(raw, x, cat, charts=c))
-               for n, p, x, c in zip(names, prompts, titles, pics)])
-    body = "\n\n".join(got[n] for n in names) + "\n"
-
-    print("统稿…", file=sys.stderr)
-    prompt = f"{_EDITOR}\n**论点和分工**\n{thesis_md(t)}\n{facts_in(cat, body)}\n**正文（已编句号）**\n{S.numbered(body)}\n"
-    body = run([job("统稿", prompt, lambda raw: check_edits(raw, body, titles, cat, used))], need=False).get("统稿", body)
+    got = run([job(n, p, lambda raw, x=x, c=c, tb=tb: check_section(raw, x, cat, charts=c, table=tb))
+               for n, p, x, c, tb in zip(names, prompts, titles, pics, map(tabled, chs))])
+    body = "\n\n".join(got[n] for n in names).replace(plan_table.MARK, rows) + "\n"
 
     print("深度检查…", file=sys.stderr)
     prompt = (f"{_DEPTH}\n**这份研报要讲清的论点和各章要点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n{context}\n"
@@ -669,28 +823,47 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
     if gaps:
         parts, jobs = split_chapters(body), []
         for i in sorted({g["chapter"] - 1 for g in gaps}):
+            if rows:
+                parts[i] = parts[i].replace(rows, plan_table.MARK)
             p = _fill_prompt(prompts[i], parts[i], [g for g in gaps if g["chapter"] == i + 1])
             jobs.append((i, job(f"补写第 {i + 1} 章", p,
-                                lambda raw, i=i: check_section(raw, titles[i], cat, old=parts[i], charts=pics[i]))))
+                                lambda raw, i=i: check_section(raw, titles[i], cat, old=parts[i], charts=pics[i], table=tabled(chs[i])))))
         print(f"补写 {len(jobs)} 章…", file=sys.stderr)
         done = run([j for _, j in jobs], need=False)
-        body = "\n\n".join(done.get(f"补写第 {i + 1} 章", p).strip() for i, p in enumerate(parts)) + "\n"
+        body = "\n\n".join(done.get(f"补写第 {i + 1} 章", p).strip() for i, p in enumerate(parts)).replace(plan_table.MARK, rows) + "\n"
+
+    print("统稿…", file=sys.stderr)
+    prompt = f"{_EDITOR}\n**论点和分工**\n{thesis_md(t)}\n{facts_in(cat, body)}{_repeats_md(body)}\n**正文（已编句号）**\n{S.numbered(body)}\n"
+    body = run([job("统稿", prompt, lambda raw: check_edits(raw, body, titles, cat, used))], need=False).get("统稿", body)
 
     print("写首页…", file=sys.stderr)
     prompt = f"{_FIRST}{about}{facts_in(cat, body + valuation)}{rules}\n**论点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n**定稿的正文**\n{body}\n"
     known = f"{body}\n{valuation}"
     first = run([job("首页", prompt, lambda raw: check_first(raw, cat, known))])["首页"]
     full = f"{first}\n\n{body}"
+
+    print("查前后矛盾…", file=sys.stderr)
+    prompt = (f"{_CLASH}\n**估值结果**\n{valuation}\n\n{context}\n{facts_in(cat, full)}{_clash_hints(full)}\n"
+              f"**待检查的正文（已编句号）**\n{S.numbered(full)}\n")
+    tries = []
+
+    def clash_ok(raw: str):
+        tries.append(raw)
+        return check_clash(raw, full, [FIRST_PAGE, *titles], cat, used, lenient=len(tries) >= ATTEMPTS)
+    got = run([job("前后矛盾检查", prompt, clash_ok, client)], need=False).get("前后矛盾检查")
+    clashes = None
+    if got is not None:
+        full, clashes = got
     if hard := [v for v in _violations(full, cat) if not is_cosmetic(v)]:      # 各段都过了，合起来也要过
         raise AnalystRefused(f"合成全文后核对没过：{'；'.join(hard)}", raw=full)
     if reused:
         notes.append(f"分章写作：沿用上次已完成的{'、'.join(reused)}（不再调用模型）")
     if out is not None:
-        (Path(out) / RECORD).write_text(record_md(t, depth, notes), encoding="utf-8")
+        (Path(out) / RECORD).write_text(record_md(t, depth, notes, clashes), encoding="utf-8")
     return full
 
 
-def record_md(t: dict, depth: dict | None, notes: list[str]) -> str:
+def record_md(t: dict, depth: dict | None, notes: list[str], clashes: list[dict] | None = None) -> str:
     out = ["# 写作记录", "", "## 论点和分工", "", thesis_md(t), "", "## 深度检查", ""]
     if depth is None:
         out.append("没有做成。")
@@ -698,6 +871,12 @@ def record_md(t: dict, depth: dict | None, notes: list[str]) -> str:
         out.append("打分针对补写之前的稿子，满分 5 分，篇幅不计分。")
         out += [""] + [f"- {DIMS[k].split('：')[0]}：{depth['scores'][k]} 分。{depth['reasons'][k]}" for k in DIMS]
         out += ["", "**补写要求**"] + ([f"- 第 {g['chapter']} 章：{g['missing']}" for g in depth["gaps"]] or ["- 无"])
+    out += ["", "## 前后矛盾检查", ""]
+    if not clashes:
+        out.append("没有做成。" if clashes is None else "没有发现问题。")
+    for i, c in enumerate(clashes or [], 1):
+        out += [f"{i}. **{c['type']}**：{c['why']}"] + [f"   - 原句：{q['quote']}" for q in c["quotes"]]
+        out += [f"   - 改前：{f['old']}\n   - 改后：{f['new']}" for f in c["fix"]]
     if notes:
         out += ["", "## 说明", ""] + [f"- {n}" for n in notes]
     return "\n".join(out) + "\n"

@@ -105,7 +105,7 @@ def write(src: Path, dst: Path, model=None, *, resume: bool = False) -> dict:
     t0 = time.monotonic()
     body, cost, err, debate_md, dnote = full._write_full_report(       # noqa: SLF001
         r.code, r, t.brief, model, SimpleNamespace(summary=lambda: t.valuation), dst,
-        caveat=t.caveat, relval_summary=t.relval, ck_notes=notes)
+        caveat=t.caveat, relval_summary=t.relval, ck_notes=notes, appendix=t.appendix)
     rec = {"code": r.code, "period": r.period, "as_of": r.as_of.isoformat(), "from": str(src),
            "finished": datetime.now().isoformat(timespec="seconds"), "commit": _commit(),
            "model": {k: models.resolve(model, k) for k in models.DEFAULTS},

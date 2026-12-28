@@ -1,7 +1,7 @@
 """终审（spec 2026-12-22-model-roles-final-review）：判断项、研报各一次，用最强的模型，之后只剩人看。
 
 规则两道相同：原有审核循环通过后才跑，**只审一次**；查出致命才开一轮改稿（原撰写者改、原审核者复查，不再叫终审），
-带句号的提醒搭这一轮一起改；没有致命就不改稿、不复查，提醒只列出。终审本身失败（额度、读不出）记说明、跳过，
+带句号的提醒搭这一轮一起改；没有致命就不改稿、不复查，提醒只列出（分章写作时例外，见 `fix_reminders`）。终审本身失败（额度、读不出）记说明、跳过，
 不阻断产出。
 
 为什么是「首稿便宜、终审贵」：2026-12-21/22 对照里，首稿的关键误读（把预测修订写成同比增长）是 Opus 写的、也是
@@ -110,7 +110,9 @@ def item_lines(rec: Record) -> list[str]:
 def markdown(rec: Record) -> str:
     lines = [f"# 终审记录：{rec.stage}", "", summary_line(rec) + "。", ""]
     if rec.status == "done":
-        if rec.fixed is not None:
+        if rec.fixed is not None and not rec.fatal:
+            lines += ["没有致命项。指得出句子的提醒已由原撰写者改了一轮，再逐句核对，改得不对的退回了原句。「已改」只表示该句动过。", ""]
+        elif rec.fixed is not None:
             lines += ["有致命项，已由原撰写者改一轮、原审核者复查；提醒搭同一轮一起改。「已改」只表示该句动过。", ""]
         elif rec.fatal:
             lines += [f"有致命项，但**没有改稿**：{rec.note or '原因未记'}。请自行处理。", ""]
@@ -219,12 +221,13 @@ def _sha(raw: str) -> str:
 
 
 def report_step(cat, body: str, *, final, model: str, judge, writer, materials: str, facts: str, handled: list[str],
-                out, resume: dict, save_step) -> tuple[str, Record]:
+                out, resume: dict, save_step, fix_reminders: bool = False) -> tuple[str, Record]:
     """研报终审 + 有致命时改一轮 → (正文, 记录)。`final` 为 None = 关闭。`writer` 改稿、`judge` 复查。
 
     检查点（`resume` 是阶段④ 的步骤表，`save_step` 就地写它）：`final` 存模型名与原始回答，**一拿到就存**；
     `final_revised` 存改完的正文，凭 `of`（回答的指纹）认自己属于哪次终审。回写没存档（降级）时两步都不存 ——
-    续跑会重做回写，正文不同了。任何失败都保留原正文、说明原因。"""
+    续跑会重做回写，正文不同了。任何失败都保留原正文、说明原因。
+    `fix_reminders`（分章写作才开）：没有致命时，指得出句子的提醒也改一轮（`fix_by_reminders`）；有致命时照旧搭车。"""
     from ir_agent import revision
     from ir_agent.clients.claude_cli import ClaudeCliError
     from ir_agent.debate import Challenge, ChallengeKind
@@ -258,7 +261,7 @@ def report_step(cat, body: str, *, final, model: str, judge, writer, materials: 
     if lost:
         rec.note = "、".join(v.subject for v in lost) + " 无法定位原句，未改"
     todo = [v for v in rec.fatal if v.sentences]
-    if not rec.fatal:
+    if not rec.fatal and not (fix_reminders and rec.reminders):
         return body, rec
 
     done = resume.get("final_revised") or {}
@@ -269,7 +272,15 @@ def report_step(cat, body: str, *, final, model: str, judge, writer, materials: 
         rec.fixed, rec.disputes, rec.unresolved, rec.note = (done[k] for k in ("fixed", "disputes", "unresolved", "note"))
         return done["body"], rec
     new, disputes = body, []
-    if todo:
+    if not rec.fatal:
+        try:
+            new, said = fix_by_reminders(cat, body, rec.reminders, writer=writer, judge=judge, materials=materials, facts=facts)
+        except ClaudeCliError as e:
+            rec.note = f"按提醒改稿没完成（{e.__class__.__name__}: {str(e)[:120]}）"
+            return body, rec                                          # 不存档：续跑再改
+        rec.mark_fixed(body, new)
+        rec.note = "\n".join(said)
+    elif todo:
         items = [Challenge(index=int(v.subject.split()[-1]), kind=ChallengeKind.OTHER, passage=v.passage,
                            objection=v.why, verdict="成立", rationale=v.why, sentences=v.sentences) for v in todo]
         try:
@@ -294,6 +305,64 @@ def report_step(cat, body: str, *, final, model: str, judge, writer, materials: 
         keep("final_revised", {"of": _sha(rec.raw), "body": new, "note": rec.note, "fixed": rec.fixed,
                                "disputes": rec.disputes, "unresolved": rec.unresolved, "files": files})
     return new, rec
+
+
+_FIX = """
+你是这份研报的撰写者。终审没有查出致命问题，提了下面这些提醒。请把站得住的提醒落实到被点名的句子上。
+
+- 只改被点名的句子，每句改成一句完整的话。终审说得不对的，不用改。
+- 按材料和可用事实改准：说重了的说回来，漏了的条件补上，因果不成立的换成成立的理由。不要为了稳妥把明确的判断改成两边都说。
+- 不加材料里没有的事实。数字只写占位符。
+- 每条一行，只输出改动：`改 S12: <改好的整句>`。整句都站不住、删掉后上下文仍通顺的，写 `删 S12`。都不用改就只回复「无需改动」。
+"""
+_FIX_CHECK = """
+你是**终审**。你提的提醒，撰写者已经改了一轮。逐句核对改动，每句一行：
+S12: 保留
+S15: 退回 <原因>
+
+- **保留**：比原句更准，或同样准。
+- **退回**：改错了、与材料或上下文矛盾、加了没有依据的内容，或者把成立的判断改没了。退回后恢复原句。
+只输出这些行，每个改动的句子都要有一行。
+"""
+
+
+def _fix_bad(cat, body: str, patches: list) -> list[str]:
+    """一组改动合不合格（只看新带来的问题）。"""
+    from ir_agent import revision
+    got = S.apply(body, patches, named={p.target for p in patches}, allow_append=False)
+    return got.rejected + [v.why for v in revision._issues(got.text, cat, original=body)]      # noqa: SLF001
+
+
+def fix_by_reminders(cat, body: str, todo: list, *, writer, judge, materials: str, facts: str) -> tuple[str, list[str]]:
+    """按提醒改一轮 → (正文, 说明)。撰写者改一次，代码核对，审核者逐句说保留还是退回；退回的恢复原句。
+
+    不走审核循环：那里没落实的条目会升级，最后在正文里标「待人工裁决」，提醒不值得这样。"""
+    from ir_agent import debate
+    head = (materials.rstrip() + "\n\n" if materials else "") + debate._RULES                  # noqa: SLF001
+    given = f"\n**可用事实**\n{facts}\n"
+    named = {n for v in todo for n in v.sentences}
+    asked = "\n".join(f"- {v.line()}" for v in todo)
+    raw = writer(f"{head}{_FIX}{given}\n**终审的提醒**\n{asked}\n\n**可以改的句子**：{'、'.join(f'S{n}' for n in sorted(named))}\n"
+                 f"\n**正文（已编句号）**\n{S.numbered(body)}\n")
+    got = {p.target: p for p in S.parse_patches(S.strip_labels(raw))[0] if p.op in ("改", "删") and p.target in named}
+    sents = S.split(body)
+    cut = {n: p for n, p in got.items() if (p.op == "删" or p.text.strip() != sents[n - 1].text.strip()) and not _fix_bad(cat, body, [p])}
+    notes = [f"按提醒改稿：{len(got) - len(cut)} 句的改动没有通过核对或没有变化，保留原句"] if len(cut) < len(got) else []
+    if cut and _fix_bad(cat, body, list(cut.values())):                   # 单句都过、合起来不过：整轮不要
+        return body, [*notes, "按提醒改稿：各处改动合在一起没有通过核对，全部保留原句"]
+    if not cut:
+        return body, notes or ["按提醒改稿：撰写者认为都不用改"]
+    pairs = "\n".join(f"S{n}\n  改前：{sents[n - 1].text.strip()}\n  改后：{p.text if p.op == '改' else '（删去）'}" for n, p in sorted(cut.items()))
+    said = judge(f"{head}{_FIX_CHECK}{given}\n**你的提醒**\n{asked}\n\n**改动**\n{pairs}\n\n**改之前的正文（已编句号）**\n{S.numbered(body)}\n")
+    ok = {int(n) for n, w in re.findall(r"^[ \t>*-]*\[?S(\d+)\]?[ \t*]*[:：][ \t*]*(保留|退回)", said, re.M) if w == "保留"}
+    back = sorted(set(cut) - ok)                                           # 没有明说保留的都退回
+    if back:
+        notes.append(f"按提醒改稿：{'、'.join(f'S{n}' for n in back)} 改后没有通过复核，恢复原句")
+    keep = [p for n, p in sorted(cut.items()) if n in ok]
+    if keep and _fix_bad(cat, body, keep):
+        return body, [*notes, "按提醒改稿：留下的改动合在一起没有通过核对，全部保留原句"]
+    new = S.apply(body, keep, named=ok, allow_append=False).text if keep else body
+    return new, [*notes, f"按提醒改稿：改了 {len(keep)} 句"]
 
 
 def _flag(before: str, after: str, rec: Record, disputes: list, out) -> str:

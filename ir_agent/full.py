@@ -4613,6 +4613,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         a.normal_tax = (cal.get("gen") or {}).get("tax")
     except dcf.DcfUnavailable:
         anchor = None
+    r.anchor_y1 = assume.anchor_y1_of(anchor)              # 写研报时排假设取值表要用
     # **只计算，不再判断**（子项目三）：人在门③ 签了字，AI 审核也已在第一阶段
     # 做过；这里只看算不算得下去（缺年份、缺基期、重复行、公式算不动），或第 0 年
     # 与报表差出数量级（2026-12-14 用户定：签了名也停 —— 那是计算错误，不是内容判断）。此前
@@ -4938,7 +4939,8 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
 
     `head`、`appendix`（研报首尾由代码写的部分）只随写作输入一起存下，这里不拼。
     `freeze_only`：存下写作输入就返回，不调模型。"""
-    from ir_agent import citable, compose, final_review, materials, outside, parallel, review_prompts, revision, shared, write_inputs
+    from ir_agent import citable, compose, driver_effects, final_review, materials, outside, parallel, plan_table, review_prompts, revision
+    from ir_agent import shared, write_inputs
     from ir_agent.analyst import FactCatalog, write_body
 
     flow = compose.flow()    # 写错了在花钱之前就报
@@ -4961,7 +4963,7 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
             ck_notes.append(note)
     if freeze_only:
         return None, 0.0, "", "", ""
-    client = _client_for(out, "value", model=model)
+    client, plan = _client_for(out, "value", model=model), None
     if flow == compose.CHAPTERS:      # 外部数字先进引用区，清单、辩论、改稿、终审、脚注才看得到同一份
         try:
             got = outside.collect(r, client, code=code, model=models.resolve(model, "default"),
@@ -4970,13 +4972,20 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
             return None, client.total_cost_usd, f"完整研报（挑外部数字时中断，{e.__class__.__name__}: {str(e)[:160]}）", "", ""
         if ck_notes is not None:
             ck_notes.append(got.note())
+        plan, pfail = plan_table.attach(out, r.ledger, r.as_of, anchor=getattr(r, "anchor_y1", None), appendix=appendix)
+        if pfail and ck_notes is not None:
+            ck_notes.append(pfail)
     else:
         outside.clear(r.ledger)       # 旧写法不用；上次分章写留下的也不能混进来
+        if getattr(r.ledger, "cites", None) is not None:
+            r.ledger.cites.rebuild(plan_table.PREFIX, [])
     if getattr(r.ledger, "cites", None) is not None and out is not None:
         citable.save(r.ledger, Path(out))
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
                                   extra_periods=_catalog_periods(r), history=True)
     cat.evidence = evidence
+    if plan is not None:
+        cat.assumed = plan_table.prompt(plan)
     # 前序材料包（spec 5.8）：撰写者与辩论三方、回写拿**同一份**（研报阶段：门①②③ 全部文件）。
     # 材料是增益，读不出来不能毙掉研报 —— 退回只给简报的旧行为并如实说明。
     try:
@@ -5007,7 +5016,10 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         if "draft" in steps:
             full = steps["draft"]
         elif flow == compose.CHAPTERS:
-            full = compose.write_report(cat, talk, code=code, period=r.period, as_of=r.as_of, context=context,
+            drivers, dfail = driver_effects.load(out, r.ledger, r.as_of)
+            if dfail and ck_notes is not None:
+                ck_notes.append(dfail)
+            full = compose.write_report(cat, talk, code=code, period=r.period, as_of=r.as_of, context=context, drivers=drivers, plan=plan,
                                         valuation=valuation, out=out, model=models.resolve(model, "default"),
                                         notes=ck_notes)
             if save_step is not None:
@@ -5036,7 +5048,7 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
             # 终审查出的致命由默认模型改、默认模型复查（用户 2026-12-22）；便宜的 `patch` 只管辩论回写
             cat, full, final=final, model=final_model, judge=talk, writer=talk, materials=dmat, facts=facts,
             handled=[c.get("passage", "") for c in (steps.get("debate") or {}).get("challenges", [])],
-            out=out, resume=steps, save_step=save_step)
+            out=out, resume=steps, save_step=save_step, fix_reminders=flow == compose.CHAPTERS)
         if out is not None:
             _write_final_record(rec, Path(out), {}, ck_notes)
         return full, cost(), "", debate_md, dnote

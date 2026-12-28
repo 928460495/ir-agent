@@ -43,6 +43,7 @@ def _prev_word(buf: str) -> str:
 SPLIT_VERSION = 2
 
 CHART = re.compile(r"\s*\{\{图[:：]")            # 图表标记行（`charts.MARK`）：整行一句，改稿不许动
+CODE_ROW = re.compile(r"\s*\|.*\[\[cite\.asm\.")      # 假设取值表的数字行（`plan_table`），由代码写，改稿不许动
 _HEADING = re.compile(r"\s{0,3}(#{1,6})(?:\s|$)")
 
 
@@ -298,6 +299,8 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             adds.setdefault(p.target, []).append(p)
         elif p.op in ("改", "删") and CHART.match(sents[p.target - 1].text):
             rejected.append(f"{desc}：该句是图表，不得改动或删除")
+        elif p.op in ("改", "删") and CODE_ROW.match(sents[p.target - 1].text):
+            rejected.append(f"{desc}：该行是代码写的假设取值，不得改动或删除")
         elif p.op == "删" and _MARK.search(sents[p.target - 1].text):
             rejected.append(f"{desc}：该句带待人工裁决标记，不得删除")
         elif p.op == "改" and (why := _row_guard(p.target, sents[p.target - 1].text, p.text,

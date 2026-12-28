@@ -1,0 +1,109 @@
+"""模型里哪些因子影响毛利率（`driver_effects`）、假设取值表（`plan_table`）。公式取自可口可乐那次试跑，因子名缩短。"""
+from __future__ import annotations
+
+import json
+from datetime import date
+from decimal import Decimal as D
+
+import pytest
+
+from ir_agent import assume, citable, driver_effects as E, full, plan_table as P
+from ir_agent.ledger import Fact, FactLedger, Method
+
+AS_OF = date(2026, 12, 23)
+FACTORS = [("单位箱量增速", "变化率"), ("价格组合", "变化率"), ("投入涨幅", "变化率"), ("传导率", "比例"), ("浓缩液占比变动", "pp")]
+VALUES = {"单位箱量增速": [(".048",) * 3, (".005", ".02", ".03")], "价格组合": [(".015",) * 3, ("0", ".01", ".02")],
+          "投入涨幅": [(".005",) * 3, (".06", ".03", ".01")], "传导率": [(".4",) * 3, (".2", ".4", ".6")],
+          "浓缩液占比变动": [("1.1",) * 3, ("0", ".3", ".6")]}
+
+
+def _json(gap="0", same_first=True):
+    rows = []
+    for name, _ in FACTORS:
+        for y, (lo, mid, hi) in enumerate(VALUES[name], 1):
+            if y == 1 and not same_first:
+                lo = str(D(lo) / 2)
+            rows.append({"driver": "gross_margin" if name == "浓缩液占比变动" else "revenue", "year": y, "bear": lo, "base": mid, "bull": hi,
+                         "note": "", "factor_key": "f_" + name, "bases": []})
+    pct = lambda driver, y, *v: {"driver": driver, "year": y, "bear": v[0], "base": v[1], "bull": v[2], "note": "", "bases": []}
+    return {"code": "KO", "labels": ["FY2026E", "FY2027E"], "rows": rows, "market": "us",
+            "model": {"mode": "变化", "factors": [{"key": "f_" + n, "label": n + "（口径说明）", "unit": u, "short": n} for n, u in FACTORS],
+                      "constants": [{"name": "营业成本率", "value": "0.3837", "source": "s"}, {"name": "固定成本率", "value": "0.0219", "source": "s"},
+                                    {"name": "浓缩液毛利率差", "value": gap, "source": "没有取到，占位"}],
+                      "formulas": {"revenue": "上期(营收) × (1 + 单位箱量增速 + 价格组合 + 营业成本率 × 投入涨幅 × 传导率)",
+                                   "gross_margin": "1 - (1 - 上期(毛利率) + 营业成本率 × 投入涨幅) / (1 + 价格组合 + 营业成本率 × 投入涨幅 × 传导率)"
+                                                   " + 固定成本率 × 单位箱量增速 / (1 + 单位箱量增速) + 浓缩液占比变动 / 100 × 浓缩液毛利率差"}},
+            "opex_rows": [pct("opex:销售及管理费用率", y, ".312", ".304", ".298") for y in (1, 2)] + [pct("opex:研发费用率", y, "0", "0", "0") for y in (1, 2)],
+            "steady_rows": [pct("steady:稳态毛利率", 0, ".575", ".6", ".625")]}
+
+
+def _led():
+    led = FactLedger()
+    for k, v, u in (("revenue", "47941000000", "美元"), ("gross_margin", ".6163", "ratio")):
+        led.put(Fact(key=k, value=D(v), unit=u, period="2025FY", as_of=date(2026, 2, 20), source_id="s", method=Method.REPORTED))
+    return led
+
+
+def _out(tmp_path, **kw):
+    (tmp_path / full.ASSUMPTIONS_JSON).write_text(json.dumps(_json(**kw), ensure_ascii=False), encoding="utf-8")
+    return tmp_path
+
+
+def test_公式里写了但乘以零的因子_说明不影响毛利率(tmp_path):
+    text, why = E.load(_out(tmp_path), _led(), AS_OF)
+    assert not why
+    margin, rev = text.split("影响营收增速的：")
+    assert "**不影响毛利率**：浓缩液占比变动" in margin and "「浓缩液毛利率差」取 0" in margin
+    for name in ("价格组合", "投入涨幅"):
+        assert f"- {name}（口径说明）：升 1 个百分点" in margin
+    assert "投入涨幅（口径说明）：升 1 个百分点，当年毛利率约降" in margin and "**不影响营收增速**：浓缩液占比变动" in rev
+
+
+def test_补上毛利率差以后就有影响(tmp_path):
+    text, _ = E.load(_out(tmp_path, gap="0.3"), _led(), AS_OF)
+    assert "**不影响毛利率**" not in text and "- 浓缩液占比变动（口径说明）：升 1 个百分点，当年毛利率约升 0.30 个百分点" in text
+
+
+@pytest.mark.parametrize("mod", [lambda p: E.load(p, _led(), AS_OF), lambda p: P.attach(p, _led(), AS_OF)])
+def test_没有判断项就没有_坏了说明原因(tmp_path, mod):
+    assert mod(tmp_path)[1] == "" and not mod(tmp_path)[0]
+    (tmp_path / full.ASSUMPTIONS_JSON).write_text("{坏的", encoding="utf-8")
+    got, why = mod(tmp_path)
+    assert not got and why.startswith("分章写作：")
+
+
+def test_取值表_三种情形的数都取自判断项(tmp_path):
+    led = _led()
+    plan, why = P.attach(_out(tmp_path), led, AS_OF, anchor=(D("0.0814"), D("0.6267")))
+    assert not why and plan.anchored
+    look = lambda k, p="2027FY": citable.lookup(led, "cite.asm." + k, p, AS_OF).value
+    assert (look("bear.单位箱量增速"), look("base.单位箱量增速"), look("bull.单位箱量增速")) == (D(".005"), D(".02"), D(".03"))
+    assert look("base.稳态毛利率", "steady") == D(".6") and look("bear.销售及管理费用率", "2026FY") == D(".312")
+    assert look("base.营收增速", "2026FY") == D("0.0814") and look("bull.毛利率", "2026FY") == D("0.6267")
+    # 第二年由公式接着锚定值往下算
+    x, p, t = D("0.3837"), D(".01"), D(".4")
+    want = 1 - (1 - D("0.6267") + x * D(".03")) / (1 + p + x * D(".03") * t) + D("0.0219") * D(".02") / D("1.02")
+    assert abs(look("base.毛利率") - want) < D("1e-9")
+    md = P.markdown(plan)
+    assert "研发费用率" not in md and "| 单位箱量增速（口径说明） | — |" in md and "首年" in md
+    assert "cite.asm.base.单位箱量增速" not in [k for k, _ in led._facts]          # 不进账本，估值看不见
+
+
+def test_首年锚定了但不知道锚定值_不列合成结果(tmp_path):
+    plan, _ = P.attach(_out(tmp_path), _led(), AS_OF)
+    assert plan.anchored and not [r for r in plan.rows if r.result]
+    plan, _ = P.attach(_out(tmp_path, same_first=False), _led(), AS_OF)
+    assert not plan.anchored and [r.label for r in plan.rows if r.result] == ["营收增速", "毛利率"] and "2026FY" in plan.rows[2].cells
+
+
+def test_锚定值从附录那句话里取():
+    said = "首年已有季报，取锚定值（营收增速 8.14%、毛利率 62.67%）；读回的首年填写值（营收增速 8.38%、毛利率 62.13%）未进模型"
+    assert P.anchor_of(said) == (D("0.0814"), D("0.6267")) and P.anchor_of("没有季报") is None
+
+
+def test_重跑整批换掉_不留旧数(tmp_path):
+    led = _led()
+    P.attach(_out(tmp_path), led, AS_OF)
+    assert citable.find(led, "cite.asm.base.价格组合", "2027FY")
+    P.attach(None, led, AS_OF)
+    assert citable.find(led, "cite.asm.base.价格组合", "2027FY") is None

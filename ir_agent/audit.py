@@ -68,10 +68,13 @@ class AuditResult:
         lines = [self.rendered.rstrip(), "", "---", "", "## 数据来源",
                  "", "| 数值 | 字段@期间 | 来源 | 披露日 | 取得方式 |",
                  "| --- | --- | --- | --- | --- |"]
-        for n in self.footnotes:
+        assumed = [n for n in self.footnotes if n.key.startswith("cite.asm.")]      # 假设取值表的数不逐个列，合成一句
+        for n in (n for n in self.footnotes if n not in assumed):
             lines.append(f"| {n.display} | {n.key}@{n.period} | {n.source_id} "
                          f"| {n.as_of.isoformat()} | {n.method} |")
-        cited = [n for n in self.footnotes if n.origin]
+        cited = [n for n in self.footnotes if n.origin and n not in assumed]
+        if assumed:
+            lines += ["", "各项假设的取值来自本报告的估值模型，没有逐个列出。"]
         if cited:
             lines += ["", "引用资料的出处：", ""]
             lines += [f"- {n.label}（{n.period}）：{n.origin}" for n in cited]
@@ -141,7 +144,7 @@ def audit(
     # COMPUTED 事实由算子从其它事实推出，溯源在 derived_from 链上，本无快照。
     missing: list[str] = []
     for n in notes:
-        if n.method == Method.COMPUTED.value:
+        if n.method == Method.COMPUTED.value or n.key.startswith("cite.asm."):      # 假设取值出自判断项，不是接口取回的
             continue
         try:
             store.load(n.source_id)

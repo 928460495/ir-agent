@@ -196,6 +196,7 @@ class FactCatalog:
     # 是因为 revision.py 复用 _violations —— 撰写与修订两条路径要用同
     # 一副闸门，否则修订稿可以把撰写时被拦下的转述再写回去。
     evidence: object = None
+    assumed: str = ""                   # 估值假设的取值表（`plan_table`）；只有分章写研报时才有
     years: object = None                # 十年数据的年份表（`history.Table`）；只有写研报时才有
 
     @classmethod
@@ -229,7 +230,7 @@ class FactCatalog:
                 disclosed=f.as_of, derived_from=tuple(f.derived_from)))
         # 引用区：只供引用、不进估值的数字。没有时清单与从前逐字相同
         for c in (ledger.cites.visible(as_of) if getattr(ledger, "cites", None) else ()):
-            if c.key.startswith(HI.IN_TABLE):
+            if c.key.startswith((*HI.IN_TABLE, "cite.asm.")):      # 这几类排成表给，不逐条列
                 continue
             entries.append(CatalogEntry(
                 key=c.key, period=c.period, token=c.token, label=c.label, display=format_value(c.fact),
@@ -270,7 +271,8 @@ class FactCatalog:
             + f"   写作 {e.token}"
             + (f"（{e.note}）" if e.note else "")
             for e in rows)
-        return text + (f"\n\n{t}" if self.years is not None and (t := HI.render(HI.only(self.years, self.entries))) else "")
+        return text + (f"\n\n{t}" if self.years is not None and (t := HI.render(HI.only(self.years, self.entries))) else "") + (
+            f"\n\n{self.assumed}" if self.assumed else "")
 
 
 # 占位符契约的纪律说明 —— **全流程唯一一份**。

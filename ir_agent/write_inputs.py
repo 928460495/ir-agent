@@ -122,6 +122,7 @@ def save(out: Path | str, r, texts: Texts, evidence: Evidence, section_pages: di
         # 逐字段存：`Evidence` 以后加了字段，这里自动跟上
         "evidence": {f.name: getattr(evidence, f.name) for f in fields(Evidence) if f.name != "corpus"},
         "section_pages": section_pages,
+        "anchor_y1": [str(x) for x in anchor] if (anchor := getattr(r, "anchor_y1", None)) else None,      # 首年锚定值
         "snapshots": sorted(_present(getattr(r, "store", None), [*facts, *cites])), "files": _digests(out),
     }
     p = out / FILE
@@ -175,6 +176,7 @@ def _read(p: Path) -> SimpleNamespace:
         return SimpleNamespace(
             code=d["code"], period=d["period"], as_of=date.fromisoformat(d["as_of"]), ledger=ledger, corpus=corpus,
             quotes=SimpleNamespace(facts=[_fact_in(f) for f in d["quotes"]]), sections=None, section_pages=pages,
+            anchor_y1=tuple(Decimal(x) for x in d["anchor_y1"]) if d.get("anchor_y1") else None,      # 早先存的没有这一项
             store=_FrozenStore(d["snapshots"]), texts=Texts(**d["texts"]), files=d["files"],
             frozen_evidence=Evidence(corpus=corpus, **{k: tuple(v) if isinstance(v, list) else v
                                                       for k, v in d["evidence"].items()}))

@@ -433,3 +433,58 @@ def test_M3_没答全的条数写进摘要():
     a, *_ = _go(T._Filler(T._draft()), Judge(), fin)
     s = FR.summary_line(a.final)
     assert a.final.status == "done" and "未作答 1 条" in s and s.startswith("⚠ 终审")
+
+
+# ══ 分章写作：没有致命时，指得出句子的提醒也改一轮（2026-12-28 可口可乐对比试跑：十六条提醒一条没改）══
+MILD = "风险总体可控，但投入成本要跟踪。"
+
+
+def _mild(tmp_path, *, reply=f"改 S4: {MILD}", check="S4: 保留", final=REMIND, **kw):
+    w, j = TR.Script(reply), TR.Script(check)
+    body, rec = FR.report_step(TR.catalog(), TR.DRAFT, final=TR.Script(final), model="opus", judge=j, writer=w, materials="M-PACK", facts="F-CAT",
+                               handled=[], out=tmp_path, resume=kw.pop("resume", {}), save_step=kw.pop("save", None), fix_reminders=True)
+    return body, rec, w, j
+
+
+def test_提醒改稿_改一次核对一次(tmp_path):
+    body, rec, w, j = _mild(tmp_path)
+    assert MILD in body and body.replace(MILD, "风险可控。") == TR.DRAFT and (len(w.prompts), len(j.prompts)) == (1, 1)
+    assert "说轻了" in w.prompts[0] and "可以改的句子**：S4" in w.prompts[0] and "改后：" + MILD in j.prompts[0]
+    assert rec.fixed == [True] and rec.disputes == 0 and rec.unresolved == [] and "待人工裁决" not in body
+    md = FR.markdown(rec)
+    assert "（已改）" in md and "没有致命项" in md and "没有另开" not in md
+
+
+@pytest.mark.parametrize("reply, check", [
+    (f"改 S4: {MILD}", "S4: 退回 加了没有依据的内容"), (f"改 S4: {MILD}", "看不懂的回答"), ("改 S4: 风险可控，概率为 35%。", "S4: 保留"),
+    ("改 S2: 改了没被点名的句子。", "S2: 保留"), ("无需改动", "")])
+def test_提醒改稿_退回或不合格的恢复原句(tmp_path, reply, check):
+    body, rec, _, _ = _mild(tmp_path, reply=reply, check=check)
+    assert body == TR.DRAFT and rec.fixed == [False] and rec.note and "（未改）" in FR.markdown(rec)
+
+
+def test_提醒改稿_额度用完保留正文_续跑再改(tmp_path):
+    saved = {}
+
+    def boom(p):
+        raise ClaudeCliError("额度用完")
+    kw = dict(final=TR.Script(REMIND), model="opus", judge=boom, writer=boom, materials="", facts="", handled=[], out=tmp_path,
+              resume={"revised": {}}, save_step=lambda k, v: saved.update({k: v}), fix_reminders=True)
+    body, rec = FR.report_step(TR.catalog(), TR.DRAFT, **kw)
+    assert body == TR.DRAFT and "没完成" in rec.note and list(saved) == ["final"]
+
+
+def test_提醒改稿_做完存档_续跑不再调用(tmp_path):
+    saved = {}
+    a, *_ = _mild(tmp_path, resume={"revised": {}}, save=lambda k, v: saved.update({k: v}))
+    assert FR.valid_ck("final_revised", saved["final_revised"])
+    b, rec, w, j = _mild(tmp_path, resume={"revised": {}, **saved})
+    assert a == b and rec.fixed == [True] and not w.prompts and not j.prompts
+
+
+def test_有致命时照旧走审核循环_提醒搭车(tmp_path):
+    fin, j = TR.Script(FATAL + "\n" + REMIND), Judge()
+    w = TR.Script(f"改 S3: {TR.FIXED_S3}\n改 S4: {MILD}")
+    body, rec = FR.report_step(TR.catalog(), TR.DRAFT, final=fin, model="opus", judge=j, writer=w, materials="M", facts="F", handled=[],
+                               out=tmp_path, resume={}, save_step=None, fix_reminders=True)
+    assert TR.FIXED_S3 in body and MILD in body and rec.fixed == [True, True] and len(w.prompts) == 1

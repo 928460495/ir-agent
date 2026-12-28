@@ -58,7 +58,7 @@ class Model:
         if "**要补的**" in p:
             return "fill"
         for head, name in (("你是首席分析师。研报动笔", "thesis"), ("你是分析师，负责", "chapter"), ("你是研报总编", "edit"),
-                           ("你是研究总监，检查", "depth"), ("你是首席分析师。研报正文已经定稿", "first")):
+                           ("你是研究总监，检查", "depth"), ("你是研报的最后一位校对", "clash"), ("你是首席分析师。研报正文已经定稿", "first")):
             if p.startswith(head):
                 return name
         return "other"
@@ -79,7 +79,7 @@ class Model:
             title = re.search(r"你写的这一章\*\*：第 \d 章「(.+)」", p).group(1)
             extra = f"补充了原因，毛利率为 {MARGIN}。" if k == "fill" else ""
             return f"## {title}\n\n收入为 {REV}，说明需求稳定。{extra}\n"
-        return {"edit": "无需改动", "depth": json.dumps(NO_GAPS),
+        return {"edit": "无需改动", "depth": json.dumps(NO_GAPS), "clash": '{"issues": []}',
                 "first": f"## {C.FIRST_PAGE}\n\n收入为 {REV}，每股价值 {VALUE}。"}[k]
 
     def of(self, k):
@@ -107,7 +107,7 @@ def test_默认旧写法_写错报错(monkeypatch):
 def test_顺序与成稿(tmp_path):
     m = Model()
     text = _write(m, tmp_path)
-    assert m.calls == ["thesis"] + ["chapter"] * 6 + ["edit", "depth", "first"]
+    assert m.calls == ["thesis"] + ["chapter"] * 6 + ["depth", "edit", "first", "clash"]
     assert C._h2(text) == [C.FIRST_PAGE] + [c["title"] for c in _thesis()["chapters"]]
     assert not analyst._violations(text, _cat())
     rec = (tmp_path / C.RECORD).read_text(encoding="utf-8")
@@ -118,7 +118,7 @@ def test_有缺口的章才补写_首页在补写之后(tmp_path):
     gap = {**NO_GAPS, "gaps": [{"chapter": 2, "missing": "没讲清原因", "use": "drivers.md"}]}
     m = Model(depth=json.dumps(gap))
     text = _write(m, tmp_path)
-    assert m.calls[-3:] == ["depth", "fill", "first"]
+    assert m.calls[-5:] == ["depth", "fill", "edit", "first", "clash"]
     assert text.count("补充了原因") == 1 and "补充了原因" in m.of("first")[0]
     parts = C.split_chapters(text)
     assert "补充了原因" in parts[2]                      # parts[0] 是首页
@@ -143,7 +143,7 @@ def test_额度用完_已写的章留着_重跑只补没写的(tmp_path):
         _write(Model(chapter=quota), tmp_path)
     m = Model()
     _write(m, tmp_path)
-    assert m.calls == ["chapter", "edit", "depth", "first"]
+    assert m.calls == ["chapter", "depth", "edit", "first", "clash"]
 
 
 # ── 失败怎么退 ──
@@ -154,7 +154,7 @@ def test_一章一直不合格就不出研报(tmp_path):
     assert e.value.raw
 
 
-@pytest.mark.parametrize("step", ["edit", "depth"])
+@pytest.mark.parametrize("step", ["edit", "depth", "clash"])
 def test_统稿与深度检查做不成_保留上一稿并说明(tmp_path, step):
     notes = []
     text = _write(Model(**{step: "看不懂的回答"}), tmp_path, notes)
@@ -472,3 +472,204 @@ def test_真的图表模块_从选图到成稿(tmp_path):
     assert {x.group(1) for x in charts.MARK.finditer(text)} == {c.id for c in menu}
     body, notes = charts.place(tmp_path, text, led, per, as_of)
     assert not notes and "{{" not in body and body.count("见图表数据") == len(menu)
+
+
+# ── 前后矛盾检查（2026-12-28 可口可乐对比试跑：区域一章前面说拉美转化率更高，章末说不如北美）──
+HIGH, LOW = "拉美的利润转化率高于北美。", "新兴分部利润转化不如北美。"
+TWO = f"## 甲\n\n收入为 {REV}。{HIGH}\n\n## 乙\n\n| 地区 | 判断 |\n| --- | --- |\n| 北美 | 稳 |\n\n{LOW}\n"
+
+
+def _at(body, text):
+    return next(i for i, x in enumerate(S.split(body), 1) if text in x.text)
+
+
+def _clash(body=TWO, **kw):
+    a, b = _at(body, HIGH), _at(body, LOW)
+    return {"type": C.CLASH, "quotes": [{"s": a, "quote": HIGH}, {"s": b, "quote": LOW}], "why": "拉美属于新兴分部，分部表支持前一句",
+            "fix": [{"s": b, "new": "新兴分部里拉美的利润转化好于北美，亚太不如北美。"}], **kw}
+
+
+def _clash_check(*issues, body=TWO, **kw):
+    return C.check_clash(json.dumps({"issues": list(issues)}, ensure_ascii=False), body, ["甲", "乙"], _cat(), **kw)
+
+
+def test_矛盾_引出两边原句才改_只改有问题的那句():
+    (text, kept), bad = _clash_check(_clash())
+    assert not bad and HIGH in text and LOW not in text and "亚太不如北美" in text
+    assert kept[0]["fix"][0]["old"] == LOW and len(S.split(text)) == len(S.split(TWO))
+
+
+@pytest.mark.parametrize("change, word", [
+    ({"quotes": [{"s": 2, "quote": "拉美的利润转化率远高于北美"}, {"s": 7, "quote": LOW}]}, "没有所引的原话"),
+    ({"quotes": [{"s": 7, "quote": LOW}]}, "两句"),
+    ({"fix": [{"s": 1, "new": "## 丙"}]}, "只能改引到的句子"),
+    ({"fix": [{"s": 7, "new": "利润转化率为 35%。"}]}, "数字"),
+    ({"fix": []}, "fix"), ({"why": ""}, "why"), ({"type": "重复"}, "type")])
+def test_矛盾_核对不过就退回_最后一次只收合格的(change, word):
+    a, b = _at(TWO, HIGH), _at(TWO, LOW)
+    move = {2: a, 7: b}
+    change = {k: [{**q, "s": move.get(q["s"], q["s"])} for q in v] if isinstance(v, list) else v for k, v in change.items()}
+    got, bad = _clash_check(_clash(**change))
+    assert any(word in x for x in bad) and got[0] == TWO
+    got, bad = _clash_check(_clash(**change), lenient=True)
+    assert not bad and got == (TWO, [])
+
+
+def test_矛盾_一条不合格不连累另一条():
+    wrong = _clash(quotes=[{"s": 1, "quote": "稿子里没有的话"}, {"s": 2, "quote": "也没有这句话"}])
+    (text, kept), bad = _clash_check(wrong, _clash(), lenient=True)
+    assert len(kept) == 1 and LOW not in text and not bad
+
+
+def test_与模型不符_引一处就够():
+    x = _clash(type=C.OFF_MODEL, quotes=[{"s": _at(TWO, LOW), "quote": LOW}])
+    assert _clash_check(x)[1] == []
+
+
+def test_矛盾检查放最后_连首页一起查_写进记录(tmp_path):
+    def chapter(p):
+        title = re.search(r"你写的这一章\*\*：第 \d 章「(.+)」", p).group(1)
+        return f"## {title}\n\n收入为 {REV}。{HIGH if '第 1 章「' in p.split('你写的这一章')[1] else LOW if '第 2 章「' in p.split('你写的这一章')[1] else ''}\n"
+
+    def clash(p):
+        body = p.split("**待检查的正文（已编句号）**\n")[1]
+        n = {t: int(re.search(rf"\[S(\d+)\] {re.escape(t)}", body).group(1)) for t in (HIGH, LOW)}
+        return json.dumps({"issues": [{"type": C.CLASH, "why": "以分部表为准", "quotes": [{"s": n[t], "quote": t} for t in n],
+                                       "fix": [{"s": n[LOW], "new": "新兴分部里只有亚太不如北美。"}]}]}, ensure_ascii=False)
+    m = Model(chapter=chapter, clash=clash)
+    text = _write(m, tmp_path)
+    assert LOW not in text and "只有亚太不如北美" in text and C.FIRST_PAGE in m.of("clash")[0].split("**待检查的正文")[1]
+    rec = (tmp_path / C.RECORD).read_text(encoding="utf-8")
+    assert f"改前：{LOW}" in rec and "以分部表为准" in rec
+    again = Model(chapter=chapter, clash=clash)
+    assert _write(again, tmp_path) == text and again.calls == []
+
+
+# ── 统稿去重 ──
+def test_重复的话按字面找出来给总编():
+    x = "公司税率的一次性下降会在第四季度回吐，因此全年税率不会这么低"
+    body = "".join(f"## 第{c}章\n\n{t}。\n\n" for c, t in
+                   zip("甲乙丙丁", (x, "需求稳定，渠道库存处在正常的水平", "需要提醒，" + x, "这项一次性下降会在第四季度回吐掉")))
+    pairs, phrases = C.repeats(body)
+    assert pairs[0] == (_at(body, x), _at(body, "需要提醒")) and any("第四季度回吐" in p and len(ks) == 3 for p, ks in phrases)
+    assert "可能重复" in C._repeats_md(body) and C._repeats_md("## 甲\n\n只有一句话，没有重复。\n") == ""
+
+
+def test_重复线索进统稿提示词(tmp_path):
+    m = Model(chapter=lambda p: "## " + re.search(r"你写的这一章\*\*：第 \d 章「(.+)」", p).group(1) + f"\n\n需求稳定，渠道库存处在正常的水平，收入为 {REV}。\n")
+    _write(m, tmp_path)
+    assert "说法很像" in m.of("edit")[0]
+
+
+# ── 模型里的因子 ──
+def test_因子清单给定论点_预测和估值_不给行业(tmp_path):
+    m = Model()
+    _write(m, tmp_path, drivers="**不影响毛利率**：浓缩液占比")
+    got = {re.search(r"第 \d 章「(.+?)」", p.split("你写的这一章")[1]).group(1)[:2]: "浓缩液占比" in p for p in m.of("chapter")}
+    assert got["盈利"] and got["估值"] and not got["行业"]
+    assert all("浓缩液占比" in m.of(k)[0] for k in ("thesis", "depth", "clash", "first"))
+
+
+# ── 可口可乐那份稿子里的真句子（2026-12-28，自己的研报）──
+KO = """## 投资要点
+
+一致预期每股收益从 [[consensus.eps@2026FY]] 平滑升至 [[consensus.eps@2030FY]]，远期覆盖的券商很少。
+
+## 甲
+
+北美的利润率并非最高，拉美、亚太等增长分部的利润转化率不低，打折主要来自北美。
+
+- **利润：** 北美仍是利润主体，新兴分部拉动增速，但利润转化不如北美。
+
+市场一致预期每股收益从下一年的 [[consensus.eps@2027FY]] 逐年升至第五年的 [[consensus.eps@2030FY]]，路径平滑。
+
+## 乙
+
+- **权益法持股**：按上市部分的市值计入，上市部分的账面没有披露，非上市部分未加。非上市股权按年末账面计入。
+
+一致预期每股收益从 [[consensus.eps@2026FY]] 逐年升至 [[consensus.eps@2030FY]]，路径平滑。
+"""
+
+
+def _ko_cat():
+    led = FactLedger()
+    for y, v in (("2026FY", "3.34"), ("2027FY", "3.52"), ("2030FY", "4.25")):
+        led.put(Fact(key="consensus.eps", value=Decimal(v), unit="美元", period=y, as_of=date(2026, 3, 1), source_id="s1", method=Method.REPORTED))
+    return FactCatalog.from_ledger(led, period="2026FY", as_of=AS_OF)
+
+
+def _q(text):
+    return {"s": _at(KO, text), "quote": text}
+
+
+@pytest.mark.parametrize("a, b, new", [
+    ("一致预期每股收益从 [[consensus.eps@2026FY]] 平滑升至", "从下一年的 [[consensus.eps@2027FY]] 逐年升至",
+     "市场一致预期每股收益从今年的 [[consensus.eps@2026FY]] 逐年升至第五年的 [[consensus.eps@2030FY]]，路径平滑。"),
+    ("非上市部分未加", "非上市股权按年末账面计入", "另有一项非上市股权投资，不在权益法持股里，按年末账面计入。"),
+    ("拉美、亚太等增长分部的利润转化率不低", "新兴分部拉动增速，但利润转化不如北美",
+     "- **利润：** 北美仍是利润主体，拉美、亚太的利润转化不低于北美，装瓶投资的利润很薄。")])
+def test_可口可乐稿子里的三处矛盾都能收下并改对(a, b, new):
+    issue = {"type": C.CLASH, "quotes": [_q(a), _q(b)], "why": "两处不能同时成立", "fix": [{"s": _at(KO, b), "new": new}]}
+    (text, kept), bad = C.check_clash(json.dumps({"issues": [issue]}, ensure_ascii=False), KO, [C.FIRST_PAGE, "甲", "乙"], _ko_cat())
+    assert not bad and len(kept) == 1 and b not in text and new in text and a in text
+
+
+def test_同一组数写了两个起点_代码先提线索():
+    got = C._clash_hints(KO)
+    a, b = _at(KO, "从下一年的"), [i for i, x in enumerate(S.split(KO), 1) if "路径平滑" in x.text][-1]
+    assert f"S{a} 和 S{b}" in got and "consensus.eps" in got
+    assert "同一组数的起点" in C._CLASH and "没有计入" in C._CLASH
+
+
+# ── 假设取值表 ──
+def _plan(led):
+    from ir_agent import plan_table as P
+    rows = []
+    for name, label, vals in (("箱量", "单位箱量", ("0.005", "0.02", "0.03")), ("费用率", "费用率", ("0.31", "0.31", "0.31"))):
+        rows.append(P.Row(name, label, {"2027FY": {c: citable.Cite(
+            key=f"cite.asm.{c}.{name}", period="2027FY", value=Decimal(v), unit="ratio", label=label, kind=citable.Kind.FORECAST, entity="本公司",
+            basis="假设", source="估值模型的假设", source_id="assumptions", disclosed=AS_OF) for c, v in zip(("bear", "base", "bull"), vals)}}))
+    plan = P.Plan(rows=rows, periods=["2027FY"])
+    citable.cites(led).rebuild(P.PREFIX, plan.cites)
+    return plan
+
+
+def test_取值表由代码放进预测一章_补写不丢_各步改不动(tmp_path):
+    from ir_agent import plan_table as P
+    cat = _cat()
+    plan = _plan(cat.ledger)
+    cat.assumed = P.prompt(plan)
+
+    def chapter(p):
+        title = re.search(r"你写的这一章\*\*：第 \d 章「(.+)」", p).group(1)
+        return f"## {title}\n\n收入为 {REV}。\n" + (f"\n{P.MARK}\n\n箱量取 [[cite.asm.base.箱量@2027FY]]。\n" if P.MARK in p.split("**可用事实**")[0] else "")
+    n = 1 + [c["kind"] for c in _thesis()["chapters"]].index("forecast")
+    m = Model(chapter=chapter, fill=chapter, depth=json.dumps({**NO_GAPS, "gaps": [{"chapter": n, "missing": "理由不够", "use": ""}]}))
+    text = C.write_report(cat, m, code="600519", period="2025FY", as_of=AS_OF, context=SOURCES, valuation=f"每股价值 {VALUE}", out=tmp_path, plan=plan)
+    table = P.markdown(plan)
+    assert text.count(table) == 1 and table in C.split_chapters(text)[n] and P.MARK not in text
+    assert not analyst._violations(text, cat)
+    assert P.MARK in m.of("fill")[0] and table not in m.of("fill")[0].split("**原稿**")[1]
+    assert "0.50% / 2.00% / 3.00%" in m.of("thesis")[0]
+    seen = {re.search(r"第 \d 章「(.+?)」", p.split("你写的这一章")[1]).group(1)[:2]: "0.50% / 2.00%" in p for p in m.of("chapter")}
+    assert seen["盈利"] and seen["估值"] and not seen["行业"]
+    k = _at(text, "[[cite.asm.bear.箱量@2027FY]]")
+    every = set(range(1, len(S.split(text)) + 1))
+    for raw in (f"改 S{k}: | 单位箱量 | 高 |", f"删 S{k}"):
+        assert "假设取值" in S.apply(text, S.parse_patches(raw)[0], named=every, allow_append=False).rejected[0]
+
+
+def test_预测一章漏了取值表就退回_别的章不许放():
+    from ir_agent import plan_table as P
+    sec = f"## 判断\n\n收入 {REV}。"
+    assert any("取值" in b for b in C.check_section(sec, "判断", _cat(), table=True)[1])
+    assert C.check_section(f"{sec}\n\n{P.MARK}\n", "判断", _cat(), table=True)[1] == []
+    assert C.check_section(f"{sec}\n\n{P.MARK}\n", "判断", _cat())[1]
+
+
+def test_来源附录不逐个列假设取值():
+    from ir_agent.audit import audit
+    cat = _cat()
+    _plan(cat.ledger)
+    got = audit(f"收入 {REV}，箱量 [[cite.asm.base.箱量@2027FY]]。", cat.ledger, SimpleNamespace(load=lambda sid: None if sid == "s1" else 1 / 0), as_of=AS_OF).with_sources()
+    assert "箱量 2.00%" in got and "cite.asm" not in got and "估值模型" in got and "revenue@2025FY" in got
