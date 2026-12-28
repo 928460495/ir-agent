@@ -154,3 +154,13 @@ def test_图上的数都在写研报的清单里_分到的章看得到数值():
     row = next(x for x in text.splitlines() if x.startswith("投入资本回报率｜"))
     assert row.count("%") == 10
     assert C.check("{{图:margins}}", []) != []
+
+
+def test_提醒只写在有关的图上():
+    led = _full()
+    _put(led, "revenue", 2017, 130 * 10 ** 8, date(2019, 4, 1))
+    got = _by(led)
+    text = {k: "；".join(c.notes) for k, c in got.items()}
+    assert "营业收入后来重述" in text["revenue_growth"] and "按重述前" in text["revenue_growth"]
+    assert "营业收入后来重述" in text["margins"] and "按重述前" not in text["margins"]
+    assert "重述" not in text["cash"] + text["roic_wacc"]

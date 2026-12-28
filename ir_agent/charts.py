@@ -96,6 +96,10 @@ _YEARLY = {
     "cash": ("经营现金流、归母净利润与资本开支", "利润有没有变成现金，现金够不够支付资本开支",
              [("金额", "money", "bar", ["cf_operating", "net_profit_attr_parent", "capex"])]),
 }
+# 哪些提醒与这张图有关：营收重述不影响现金流图，商誉大增影响收入和投入资本
+_REV, _NP, _YOY, _DEAL = "营业收入后来重述", "归母净利润后来重述", "营业收入同比按重述前", "商誉"
+_MARKS = {"revenue_growth": (_REV, _YOY, _DEAL), "margins": (_REV, _NP), "roic_wacc": (_DEAL,), "dupont": (_REV, _NP), "cash": (_NP,),
+          "summary_table": (_REV, _NP, _YOY, _DEAL)}
 _TABLE = ["revenue", _H + "revenue_yoy", _H + "gross_margin", _H + "operating_margin", "net_profit_attr_parent", _H + "net_margin",
           _H + "roe", _H + "roic", _H + "debt_to_assets", "cf_operating", "capex", _H + "fcf"]
 _SPANS = (("DCF 三档（悲观、中性、乐观）", "valuation.dcf_bear", "valuation.dcf_base", "valuation.dcf_bull"),
@@ -126,8 +130,8 @@ def _build(ledger, period: str, as_of: date) -> tuple[list[Chart], dict[str, str
         have = [i for i, y in enumerate(years) if any(y in rows[k].cells for k in keys)]
         return years[have[0]:have[-1] + 1] if have else []
 
-    def notes(keys: list[str], years: list[str], deals: bool) -> list[str]:
-        """空着的年份为什么空；重述过的年份；`deals`：并购也会影响这张图时写上。"""
+    def notes(keys: list[str], years: list[str], marks: tuple[str, ...]) -> list[str]:
+        """空着的年份为什么空，以及与这张图有关的提醒（`marks` 是提醒里的关键词）。"""
         out = []
         for k in keys:
             by: dict[str, list[str]] = {}
@@ -135,7 +139,7 @@ def _build(ledger, period: str, as_of: date) -> tuple[list[Chart], dict[str, str
                 if y in rows[k].gaps:
                     by.setdefault(rows[k].gaps[y], []).append(y)
             out += [f"{rows[k].label} {HI._years(ys)} 年没有数：{reason}" for reason, ys in by.items()]
-        return out + [f"{y[:4]} 年{x}" for y in years for x in t.marks.get(y, []) if "重述" in x or (deals and "商誉" in x)]
+        return out + [f"{y[:4]} 年{x}" for y in years for x in t.marks.get(y, []) if any(w in x for w in marks)]
 
     for cid, (title, question, spec) in _YEARLY.items():
         keys = [k for _, _, _, ks in spec for k in ks]
@@ -153,7 +157,7 @@ def _build(ledger, period: str, as_of: date) -> tuple[list[Chart], dict[str, str
         c.years = trim(keys, t.periods)
         c.panels = [Panel(n, money if u == "money" else u, form, [series(k, c.years) for k in ks]) for n, u, form, ks in spec]
         c.unit_note = _unit(*(p.unit for p in c.panels))
-        c.notes += notes(keys, c.years, cid in ("revenue_growth", "roic_wacc"))
+        c.notes += notes(keys, c.years, _MARKS[cid])
         out.append(c)
 
     spans = []
@@ -175,7 +179,7 @@ def _build(ledger, period: str, as_of: date) -> tuple[list[Chart], dict[str, str
     years = trim(keys, t.periods)[-TABLE_YEARS:]
     if "revenue" in rows and len(years) >= MIN_YEARS:
         c = Chart("summary_table", "主要财务数据", "近几年的收入、利润、回报和现金流一览", "table", _unit(money), years=years,
-                  notes=notes(keys, years, True))
+                  notes=notes(keys, years, _MARKS["summary_table"]))
         c.panels = [Panel(rows[k].label, k_unit(rows[k]), "row", [series(k, years)]) for k in keys]
         out.append(c)
     else:
