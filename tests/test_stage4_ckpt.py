@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from ir_agent import analyst, full, materials, research, stage4_ckpt as CK
+from ir_agent.attribution import Evidence
 from ir_agent.debate import Challenge, ChallengeKind, DebateRefused, DebateResult
 from ir_agent.ledger import FactLedger
 from ir_agent.revision import RevisionFailed
@@ -71,7 +72,7 @@ def _wire(monkeypatch, calls: _Calls):
     monkeypatch.setattr(analyst, "write_body", write_body)
     monkeypatch.setattr(analyst.FactCatalog, "from_ledger", lambda *a, **k: SimpleNamespace(evidence=None))
     monkeypatch.setattr(full, "_catalog_periods", lambda r: ())
-    monkeypatch.setattr(full, "_build_evidence", lambda r, code: None)
+    monkeypatch.setattr(full, "_build_evidence", lambda r, code: Evidence())
     monkeypatch.setattr(full, "make_client", lambda model=None, **_: SimpleNamespace(total_cost_usd=0.0))
     monkeypatch.setattr(materials, "build_pack", lambda *a, **k: ("PACK", []))
     monkeypatch.setattr(full, "run_debate", run_debate)
