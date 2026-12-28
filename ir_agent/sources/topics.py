@@ -28,10 +28,11 @@ STORE = "topics.json"
 NEED, EXTRA_MAX, ASK = 2, 2, 2                 # 一般主题至少几篇；行业专属主题最多几个；同一个 agent 最多找几次
 EXTRA, HISTORY = "行业专属主题", "行业多年数据"
 # 多年数据的要求。2026-12-28 逐个打开过：国家统计局近年的年鉴表是图片，部委公报的五年图也是图片；美国商务普查局、
-# 运输统计局、医疗保险中心的历史表多为 Excel。代码只读得了网页文字与 PDF 文字层，所以要写明哪些地方的数字读得到。
+# 运输统计局、医疗保险中心的历史表多为 Excel。代码读得了网页文字、PDF 文字层和 .xlsx（`workbook`，只有这个主题收），所以要写明哪些地方的数字读得到。
 _HISTORY = ("能看出本行业长期变化的多年数据：销量或产量、价格、市场规模、产能、集中度、主要成本，至少连续五年，十年以上更好。"
             "优先给一份就列出多年数字的官方资料，一份就够；口径中途变过的写明哪一年变；没有的年份空着，不要拿别的口径去补。"
-            "年份数字必须在网页正文或 PDF 的文字里：图片、Excel 附件、要点选条件才出数的查询页，代码都读不到，不要给。"
+            "年份数字必须在网页正文、PDF 的文字或 .xlsx 表格里（这个主题可以直接给 .xlsx 文件的网址）："
+            "图片、旧格式 .xls、压缩包、要点选条件才出数的查询页，代码都读不到，不要给。"
             "{where}不要给只有最近一期、没有往年数的解读文章。下面「给最近一期」的要求对这个主题不适用")
 HISTORY_GUIDE_CN = _HISTORY.format(where=(
     "**先找**：统计局与行业主管部门（工信部、发改委、能源局、交通运输部、农业农村部、商务部、药监局、海关等）的长期回顾、"
@@ -97,7 +98,7 @@ def _collect(t: Topic, client, *, fallback, as_of: date, kw: dict) -> dict:
     failed: list[str] = []
 
     def ask(who, prompt: str) -> None:
-        openweb._ingest(who(prompt), slots, res, mine, as_of, per, cap, most, "" if t.shared else t.module, failed=failed)
+        openweb._ingest(who(prompt), slots, res, mine, as_of, per, cap, most, "" if t.shared else t.module, failed=failed, sheets=t.name == HISTORY)
         if t.free and len(res.extra_slots) > EXTRA_MAX:             # 只收前两个主题
             keep = set(res.extra_slots[:EXTRA_MAX])
             res.docs = [d for d in res.docs if d.slot in keep]

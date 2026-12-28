@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 import requests
 
 from ir_agent.lineparse import keyed
+from ir_agent.sources import workbook
 from ir_agent.sources.external import Document, Tier, norm
 from ir_agent.sources.retry import with_retry
 from ir_agent.sources.web import parse_date
@@ -267,6 +268,10 @@ _ALLOWED_CONTENT_TYPES = ("text/html", "application/xhtml+xml")
 _PDF_CONTENT_TYPES = ("application/pdf", "application/x-pdf")
 PDF_MAX_BYTES = 20 * 1024 * 1024
 PDF_MAX_PAGES = 80
+# Excel 只给「行业多年数据」用（`fetch(sheets=True)`，2026-12-28）：官方历史表常常只有这一种格式。
+_XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_VAGUE_CONTENT_TYPES = ("application/octet-stream", "application/zip", "application/x-zip-compressed", "application/vnd.ms-excel",
+                        "application/vnd.openxmlformats", "binary/octet-stream", "application/download")
 
 # 单次抓取允许读取的最大字节数。**卡在读的过程中，不是读完再判断**——
 # 卡读完再判断仍然要求先把对方发来的任意大小的响应体整个吃进内存，等于
@@ -848,14 +853,22 @@ def _pdf_text(url: str, raw: bytes) -> str:
         raise FetchFailed(f"{url}：PDF 解析失败（{e.__class__.__name__}）") from e
 
 
-def fetch(url: str, *, timeout: int = TIMEOUT) -> Fetched:
+def _sheet_text(url: str, raw: bytes) -> str:
+    """Excel 字节 → 文字。解析失败转成 `FetchFailed`。"""
+    try:
+        return workbook.text(raw)
+    except Exception as e:                                  # noqa: BLE001
+        raise FetchFailed(f"{url}：Excel 解析失败（{e.__class__.__name__}）") from e
+
+
+def fetch(url: str, *, timeout: int = TIMEOUT, sheets: bool = False) -> Fetched:
     """代码自己把页面抓回来。**模型不经手正文一个字。**
 
     这也是本文件里第一处、也是唯一一处进程自己拿模型编出来的字符串去
     发网络请求的地方（其余数据源打的都是代码写死的已知接口）。三道闸门
     缺一不可：主机不能是内网/环回/链路本地/保留地址（见
     `_reject_unsafe_host`，请求前后各查一次）；内容类型必须是网页或 PDF
-    （PDF 由 PyMuPDF 抽文字），不是图片等其他二进制；读取的字节数有硬顶。三者都只是让抓取本身失败
+    （PDF 由 PyMuPDF 抽文字；`sheets` 打开时也收 .xlsx），不是图片等其他二进制；读取的字节数有硬顶。三者都只是让抓取本身失败
     （抛 `FetchFailed`），`gather()` 已经把它计进 `fetch_failed`、不会
     连累其余候选——这条契约不变。
 
@@ -900,23 +913,26 @@ def fetch(url: str, *, timeout: int = TIMEOUT) -> Fetched:
             is_pdf = (content_type in _PDF_CONTENT_TYPES
                       or (content_type == "application/octet-stream"
                           and urlparse(final_url).path.lower().endswith(".pdf")))
-            if content_type not in _ALLOWED_CONTENT_TYPES and not is_pdf:
+            is_xlsx = sheets and (content_type == _XLSX_CONTENT_TYPE
+                                  or (content_type in _VAGUE_CONTENT_TYPES
+                                      and urlparse(final_url).path.lower().endswith(".xlsx")))
+            if content_type not in _ALLOWED_CONTENT_TYPES and not is_pdf and not is_xlsx:
                 raise FetchFailed(
-                    f"{url}：内容类型不是网页或 PDF（{content_type or '未声明'}）")
+                    f"{url}：内容类型不是网页{'、PDF 或 .xlsx' if sheets else '或 PDF'}（{content_type or '未声明'}）")
 
-            cap = PDF_MAX_BYTES if is_pdf else FETCH_MAX_BYTES
+            cap = PDF_MAX_BYTES if is_pdf else workbook.MAX_BYTES if is_xlsx else FETCH_MAX_BYTES
             raw = bytearray()
             for chunk in r.iter_content(chunk_size=65536):
                 raw.extend(chunk)
                 if len(raw) > cap:
                     raise FetchFailed(
                         f"{url}：正文超过 {cap} 字节上限")
-            return final_url, bytes(raw), r.encoding, is_pdf
+            return final_url, bytes(raw), r.encoding, is_pdf, is_xlsx
         finally:
             r.close()
 
     try:
-        final_url, raw, header_encoding, is_pdf = with_retry(_get)
+        final_url, raw, header_encoding, is_pdf, is_xlsx = with_retry(_get)
     except FetchFailed:
         # 闸门类失败（内容类型、字节上限、重定向后主机不安全）已经是
         # 成品 FetchFailed，直接透传——不能被下面那个 `except Exception`
@@ -933,6 +949,13 @@ def fetch(url: str, *, timeout: int = TIMEOUT) -> Fetched:
         if not text.strip():
             raise FetchFailed(f"{url}：正文提取为空（PDF 可能是扫描件）")
         # PDF 不读元数据里的日期：创建日期常是排版时间而非发布日期，用模型报的（标「未经代码核验」）
+        return Fetched(final_url=final_url, text=text,
+                       host_check_degraded=degraded[0], meta_published=None)
+
+    if is_xlsx:
+        text = _sheet_text(url, raw)
+        if not text.strip():
+            raise FetchFailed(f"{url}：Excel 里没有读到内容")
         return Fetched(final_url=final_url, text=text,
                        host_check_degraded=degraded[0], meta_published=None)
 
@@ -1016,7 +1039,8 @@ def _doc_id(final_url: str) -> str:
 
 
 def _ingest(raw: str, slots: tuple[str, ...], res: OpenWebResult, corpus, as_of: date,
-            per_slot: dict[str, int], per_slot_cap: int, max_docs: int, module: str = "", failed: list[str] | None = None) -> None:
+            per_slot: dict[str, int], per_slot_cap: int, max_docs: int, module: str = "", failed: list[str] | None = None,
+            sheets: bool = False) -> None:
     """模型给的候选行 → 逐个抓正文 → 入语料库，记进 `res`。`per_slot` 由调用方持有（补搜时累计）。
     `failed`：给了就逐条记下打不开的「网址：原因」（不去重），分主题收集据此请同一个 agent 换网址。"""
     seen = {d.url for d in corpus.docs}
@@ -1037,7 +1061,7 @@ def _ingest(raw: str, slots: tuple[str, ...], res: OpenWebResult, corpus, as_of:
         if cand.url in seen:
             continue
         try:
-            got = fetch(cand.url)
+            got = fetch(cand.url, sheets=True) if sheets else fetch(cand.url)
         except Exception as e:                              # noqa: BLE001
             # **必须接 Exception，不能只接 FetchFailed。** `fetch()` 现在
             # 已经把整段读取（含流式正文）都收进了 with_retry +
