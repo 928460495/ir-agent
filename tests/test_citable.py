@@ -169,3 +169,13 @@ def test_账本事实的类别(key, sid, method, kind):
     f = Fact(key=key, value=Decimal(1), unit="x", period="2025FY", as_of=AS_OF, source_id=sid, method=method,
              confidence=0.5 if method is Method.ESTIMATED else 1.0)
     assert citable.ledger_kind(f) is kind
+
+
+def test_写作输入文件带上引用区(tmp_path):
+    from ir_agent import write_inputs as W
+    from ir_agent.attribution import Evidence
+    r = SimpleNamespace(code="600183", period="2025FY", as_of=AS_OF, ledger=_ledger(ROW), quotes=None, store=None)
+    W.save(tmp_path, r, W.Texts(brief="简报", valuation="估值"), Evidence(corpus=None), None)
+    back = W.load(tmp_path)
+    assert list(citable.cites(back.ledger)) == [ROW]
+    assert _cat(back.ledger).render_for_prompt() == _cat(r.ledger).render_for_prompt()
