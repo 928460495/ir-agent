@@ -152,24 +152,40 @@ def _table(head: list[str], body: list[list[str]]) -> str:
     return "\n".join(["| " + " | ".join(x) + " |" for x in (head, ["---"] * len(head), *body)])
 
 
-def _cell(x: dict[str, citable.Cite] | None, show) -> str:
-    if not x:
-        return "—"
-    vals = [x[c] for c, _ in CASES.values() if c in x]
-    return show(vals[0]) if len({c.value for c in vals}) == 1 else " / ".join(map(show, vals))
+def _same(r: Row) -> bool:
+    return all(len({c.value for c in x.values()}) == 1 for x in r.cells.values())
 
 
 def markdown(plan: Plan, show=lambda c: c.token) -> str:
-    """正文里的两张表。`show` 默认写占位符，渲染时才成数字。"""
-    out = [TITLE + ("（每格依次为悲观、中性、乐观；三种情形相同的只写一个）" if plan.narrowed else "（中性情形）")]
-    year = [r for r in plan.rows if STEADY not in r.cells]
-    out.append(_table(["项目", *(f"{p[:4]} 年" for p in plan.periods)],
-                      [[r.label + ("（合成结果）" if r.result else ""), *(_cell(r.cells.get(p), show) for p in plan.periods)] for r in year]))
-    steady = [r for r in plan.rows if STEADY in r.cells]
+    """正文里的几张表：合成结果、各项假设、三种情形相同的项目、长期水平。一格只放一个数，情形各占一行。
+    `show` 默认写占位符，渲染时才成数字。"""
+    cases = [x for x in CASES.values() if plan.narrowed or x[0] == "base"]
+    head = [f"{p[:4]} 年" for p in plan.periods]
+
+    def cell(x: dict[str, citable.Cite] | None, c: str) -> str:
+        return show(x[c]) if x else "—"
+
+    def by_case(rows: list[Row]) -> str:
+        if not plan.narrowed:
+            return _table(["项目", *head], [[r.label, *(cell(r.cells.get(p), "base") for p in plan.periods)] for r in rows])
+        return _table(["项目", "情形", *head], [[r.label if i == 0 else "", cn, *(cell(r.cells.get(p), c) for p in plan.periods)]
+                                             for r in rows for i, (c, cn) in enumerate(cases)])
+    year, steady = ([r for r in plan.rows if (STEADY in r.cells) is x] for x in (False, True))
+    result, asked = [r for r in year if r.result], [r for r in year if not r.result]
+    same = [r for r in asked if _same(r)] if plan.narrowed else []
+    vary = [r for r in asked if r not in same]
+    flat = [r for r in steady if _same(r)] if plan.narrowed else []
+    steady = [r for r in steady if r not in flat]
+    out = [TITLE + ("" if plan.narrowed else "（中性情形）")]
+    for title, rows in (("由各项假设合成的营收增速和毛利率：", result), ("各项假设：", vary)):
+        if rows:
+            out += [title, by_case(rows)]
+    if same or flat:
+        long = [STEADY] if flat else []
+        out += ["三种情形取值相同的项目：", _table(["项目", *(head if same else []), *("长期" for _ in long)], [
+            [r.label, *(cell(r.cells.get(p), "base") for p in [*(plan.periods if same else []), *long])] for r in [*same, *flat]])]
     if steady:
-        out.append("长期稳定后的水平：")
-        cases = [x for x in CASES.values() if plan.narrowed or x[0] == "base"]
-        out.append(_table(["项目", *(cn for _, cn in cases)], [[r.label, *(show(r.cells[STEADY][c]) for c, _ in cases)] for r in steady]))
+        out += ["长期稳定后的水平：", _table(["项目", *(cn for _, cn in cases)], [[r.label, *(show(r.cells[STEADY][c]) for c, _ in cases)] for r in steady])]
     tell = ["悲观、乐观是合成每股价值时实际用的数，比单看一项时的极端情形窄。" if plan.narrowed else
             "这次没有算出悲观、乐观情形实际用的取值，所以只列中性。"]
     if plan.anchored:

@@ -61,16 +61,16 @@ def _spread(tmp_path, bear="0.5", bull="0.5", **over):
 def test_公式里写了但乘以零的因子_说明不影响毛利率(tmp_path):
     text, why = E.load(_out(tmp_path), _led(), AS_OF)
     assert not why
-    margin, rev = text.split("影响营收增速的：")
+    margin, rev = text.split("影响营收增速的（")
     assert "**不影响毛利率**：浓缩液占比变动" in margin and "「浓缩液毛利率差」取 0" in margin
     for name in ("价格组合", "投入涨幅"):
-        assert f"- {name}（口径说明）：升 1 个百分点" in margin
-    assert "投入涨幅（口径说明）：升 1 个百分点，当年毛利率约降" in margin and "**不影响营收增速**：浓缩液占比变动" in rev
+        assert f"- {name}（口径说明）：换成" in margin
+    assert "**不影响营收增速**：浓缩液占比变动" in rev
 
 
 def test_补上毛利率差以后就有影响(tmp_path):
     text, _ = E.load(_out(tmp_path, gap="0.3"), _led(), AS_OF)
-    assert "**不影响毛利率**" not in text and "- 浓缩液占比变动（口径说明）：升 1 个百分点，当年毛利率约升 0.30 个百分点" in text
+    assert "**不影响毛利率**" not in text and "- 浓缩液占比变动（口径说明）：换成" in text
 
 
 @pytest.mark.parametrize("mod", [lambda p: E.load(p, _led(), AS_OF), lambda p: P.attach(p, _led(), AS_OF)])
@@ -95,7 +95,7 @@ def test_取值表_悲观乐观用收窄后的数(tmp_path):
     want = 1 - (1 - D("0.6267") + x * D(".03")) / (1 + p + x * D(".03") * t) + D("0.0219") * D(".02") / D("1.02")
     assert abs(look("base.毛利率") - want) < D("1e-9")
     md = P.markdown(plan)
-    assert "研发费用率" not in md and "| 单位箱量增速（口径说明） | — |" in md and "首年" in md
+    assert "研发费用率" not in md and "| 单位箱量增速（口径说明） | 悲观 | — |" in md and "首年" in md
     assert "比单看一项时的极端情形窄" in md and "bear、base、bull" in P.prompt(plan)
     assert "cite.asm.base.单位箱量增速" not in [k for k, _ in led._facts]          # 不进账本，估值看不见
 
@@ -141,6 +141,12 @@ def test_可口可乐_合成毛利率与估值工作簿一致(tmp_path, monkeypa
     led = _led()
     plan, why = P.attach(_spread(tmp_path, bear="0.5446", bull="0.5427"), led, AS_OF, anchor=(D("0.0814"), D("0.6267")))
     assert plan and not why
+    text, _ = E.load(tmp_path, led, AS_OF, anchor=(D("0.0814"), D("0.6267")))
+    # 成本转嫁：情形之间差得少，但完全没有转嫁时，2027 年营收增速少 0.46 个百分点，2030 年毛利率 60.47% 降到 59.77%
+    margin, rev = text.split("影响营收增速的")
+    line = lambda t: next(x for x in t.splitlines() if x.startswith("- 传导率"))
+    assert "2030 年 60.47%" in margin and "2030 年降 0.70 个百分点" in line(margin) and "2027 年降 0.46 个百分点" in line(rev)
+    assert "影响小" not in line(margin) + line(rev)
     for case, want in KO_MARGIN.items():
         got = [citable.lookup(led, f"cite.asm.{case}.毛利率", f"{y}FY", AS_OF).value * 100 for y in range(2027, 2031)]
         assert all(abs(g - D(w)) <= D("0.011") for g, w in zip(got, want)), (case, got)      # 锚定值和比例都是四舍五入后的
@@ -152,7 +158,7 @@ def test_没有收窄比例_只列中性并说明(tmp_path):
     assert plan and "没有悲观、乐观" in why and P.SPREAD_JSON in why
     assert {k.split(".")[2] for k in (c.key for c in plan.cites)} == {"base"}
     md, ask = P.markdown(plan), P.prompt(plan)
-    assert "只列中性" in md and " / " not in md and "| 项目 | 中性 |" in md and "bear" not in ask
+    assert "只列中性" in md and "情形 |" not in md and "| 项目 | 中性 |" in md and "bear" not in ask
 
 
 @pytest.mark.parametrize("over,said", [
@@ -164,3 +170,16 @@ def test_没有收窄比例_只列中性并说明(tmp_path):
 def test_收窄比例不能用_当没有(tmp_path, over, said):
     plan, why = P.attach(_spread(_out(tmp_path), **over), _led(), AS_OF)
     assert not plan.narrowed and said in why
+
+
+def test_取值表_一格一个数_三种情形相同的另列(tmp_path):
+    d = _json()
+    d["opex_rows"] += [{"driver": "opex:有效税率", "year": y, "bear": ".2", "base": ".2", "bull": ".2", "note": "", "bases": []} for y in (1, 2)]
+    d["steady_rows"] += [{"driver": "steady:终值ROIC溢价", "year": 0, "bear": ".03", "base": ".03", "bull": ".03", "note": "", "bases": []}]
+    (tmp_path / full.ASSUMPTIONS_JSON).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    plan, _ = P.attach(_spread(tmp_path), _led(), AS_OF, anchor=(D("0.0814"), D("0.6267")))
+    md = P.markdown(plan, lambda c: str(c.value))
+    result, vary, same, steady = (md.split(x)[1] for x in ("合成的营收增速和毛利率：", "各项假设：", "取值相同的项目：", "长期稳定后的水平："))
+    assert "| 毛利率 | 悲观 |" in result.split("各项假设：")[0] and "有效税率" not in vary.split("取值相同")[0]
+    assert "| 有效税率 | 0.2 | 0.2 | — |" in same and "| 终值ROIC溢价 | — | — | 0.03 |" in same and "终值ROIC溢价" not in steady
+    assert " / " not in md

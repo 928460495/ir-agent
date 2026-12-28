@@ -78,6 +78,7 @@ class Challenge:
     # 原文片段在正文里的句号（`sentences.locate`）；对不上时由裁决者补写（spec 5.6a）。
     # 回写按它把成立的挑战变成致命项（`revision.revise_in_loop`）。
     sentences: tuple[int, ...] = ()
+    found: tuple[str, ...] = ()      # 判「无据」时，代码在写作材料里找到的对应原话（`grounds`）
 
     @property
     def upheld(self) -> bool:
@@ -87,14 +88,15 @@ class Challenge:
         """阶段④ 检查点用（`stage4_ckpt`）：Enum 存值、tuple 存列表。"""
         return {"index": self.index, "kind": self.kind.value, "passage": self.passage,
                 "objection": self.objection, "response": self.response, "verdict": self.verdict,
-                "rationale": self.rationale, "sentences": list(self.sentences)}
+                "rationale": self.rationale, "sentences": list(self.sentences),
+                **({"found": list(self.found)} if self.found else {})}
 
     @classmethod
     def from_json(cls, d: dict) -> "Challenge":
         return cls(index=d["index"], kind=ChallengeKind(d["kind"]), passage=d["passage"],
                    objection=d["objection"], response=d.get("response", ""),
                    verdict=d.get("verdict", ""), rationale=d.get("rationale", ""),
-                   sentences=tuple(d.get("sentences") or ()))
+                   sentences=tuple(d.get("sentences") or ()), found=tuple(d.get("found") or ()))
 
 
 @dataclass
@@ -206,6 +208,19 @@ _JUDGE = _RULES + _JUDGE_ROLE + """
 """
 
 
+# 分章写作才附（`run_debate` 的 `sources`）
+_FOUND = """
+**代码在全部写作材料（含估值说明和附录）里找到的对应原话**
+{listed}
+这几条「无据断言」要先看上面的原话再裁决：
+- 原话能支撑这句话，判「不成立」。
+- 原话有、但正文转述走了样，判「成立」，理由以「走样：」开头，写明哪里走样。
+- 原话只是字面相近、说的不是一回事，判「成立」，理由以「没有对应：」开头，写明差在哪里。
+不写明这两种之一的，按「不成立」处理。
+"""
+_ANSWERED = re.compile(r"(走样|没有对应)\s*[：:]")
+
+
 def _ask(client: Client, prompt: str, catalog: FactCatalog,
          max_attempts: int, allowed: list[str] | None = None) -> str:
     """调用并强制占位符契约 —— 违规驳回重写，用尽则中止辩论。
@@ -303,7 +318,9 @@ def run_debate(
     max_attempts: int = 3,
     scale: str = "",
     materials: str = "",
+    sources: str = "",
 ) -> DebateResult:
+    """`sources`：写作时用过的全部材料；给了就由代码先替「无据断言」找依据，找得到的不能直接判成立。"""
     facts = catalog.render_for_prompt()
     ctx = f"\n**可用事实**\n{facts}\n\n**待评审正文**\n{draft}\n"
     challenger = _CHALLENGER
@@ -346,8 +363,16 @@ def run_debate(
         numbered = ("\n**待评审正文（已编句号）**\n" + S.numbered(draft)
                     + "\n**原文对不上句子的挑战**：" + "、".join(f"[挑战 {c.index}]" for c in lost)
                     + "（这几条判「成立」时请在理由里补写句号）\n")
+    if sources:
+        from ir_agent.grounds import Sources
+        book = Sources(f"{sources}\n{facts}")
+        for c in result.challenges:
+            if c.kind is ChallengeKind.UNSOURCED:
+                c.found = tuple(book.find(c.passage))
+    has = [c for c in result.challenges if c.found]
+    shown = _FOUND.format(listed="\n".join(f"[挑战 {c.index}] " + "　／　".join(x[:200] for x in c.found) for c in has)) if has else ""
     verdicts = _ask(client, head + _JUDGE + ctx + f"\n**挑战**\n{listed}\n"
-                    f"\n**分析师回应**\n{resp}\n{numbered}", catalog, max_attempts,
+                    f"\n**分析师回应**\n{resp}\n{numbered}{shown}", catalog, max_attempts,
                     allowed)
     result.transcript.append(("研究总监", verdicts))
 
@@ -365,4 +390,10 @@ def run_debate(
                     nums = tuple(dict.fromkeys(int(x) for x in re.findall(r"\d+", sm.group(1))))
                     c.sentences = nums
             c.rationale = why.strip()
+            said = _ANSWERED.search(c.rationale) if c.upheld and c.found else None
+            if said and said[1] == "没有对应":       # 找来的原话不是一回事，改稿时可以删
+                c.found = ()
+            elif c.upheld and c.found and not said:
+                c.verdict = "不成立"
+                c.rationale = f"代码在写作材料里找到了对应原话，裁决没有说明它为什么不算依据，按有据处理。原裁决：{c.rationale}"
     return result

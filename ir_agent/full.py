@@ -1554,7 +1554,7 @@ def _debate_banner(debate_md: str, dnote: str) -> str:
 
 def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
                        material_notes: list[str] | None = None, out=None,
-                       resume: dict | None = None, save_step=None, patch=None):
+                       resume: dict | None = None, save_step=None, patch=None, sources: str = ""):
     """辩论 → 回写。返回 (正文, 成立挑战数, 辩论记录, 说明)。
 
     回写走统一审核循环（`revision.revise_in_loop`，spec 5.6a）：成立的挑战按句补丁、裁决者兼审核者。
@@ -1567,6 +1567,7 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
     写两遍，迟早只有一处被修。本会话已经三次撞上这种缝（规范化的三份副本、
     两处 except 的元组、辩论三方的指令），不再添第四处。
 
+    `sources`：写作时用过的全部材料（分章写作才给），代码据它替「无据断言」找依据（`debate.run_debate`）。
     `patch`：只负责出改稿补丁的客户端（角色 `patch`，2026-12-22）；不给时用 `client`。审核始终是 `client`。
     """
     # 阶段④ 检查点（2026-12-18）：`resume` 里有辩论结果就直接用；只存**真正成功**的步骤 ——
@@ -1578,7 +1579,8 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
         return _revise_step(cat, body, client, d, materials, out, resume, save_step, patch)
     print("多空辩论…", file=sys.stderr)
     try:
-        d = run_debate(cat, draft=body, client=client, period=period, materials=materials)
+        d = run_debate(cat, draft=body, client=client, period=period, materials=materials,
+                       **({"sources": sources} if sources else {}))
     except (DebateRefused, ClaudeCliError) as e:
         # **辩论失败不该毙掉整篇报告。** 挑战者要算账才能质疑（投资现金流
         # 与资本开支的差额、占比），而账本里没有「差额」这条事实 —— 禁止
@@ -4998,6 +5000,12 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     dmat = pack or review_prompts.DISPUTE_NOTE
     valuation = (dcf_res.summary() + ("\n\n" + relval_summary if relval_summary else "")
                  + ("\n\n" + caveat if caveat else ""))
+    drivers = ""
+    if flow == compose.CHAPTERS:      # 写作时看到的估值说明和附录，辩论、改稿、终审也要看到，否则会把有依据的话当成编的
+        drivers, dfail = driver_effects.load(out, r.ledger, r.as_of, anchor=getattr(r, "anchor_y1", None), appendix=appendix)
+        if dfail and ck_notes is not None:
+            ck_notes.append(dfail)
+        dmat += compose.after_notes(valuation, drivers, appendix)
     context = pack or _with_dispute_note(f"**已完成的分析简报**\n\n{brief}")
     facts = getattr(cat, "render_for_prompt", lambda: "")()
     # 撰写者、辩论三方、改稿各轮都带同一份材料包与事实目录：放进一个材料会话（默认关闭，2026-12-21）
@@ -5018,9 +5026,6 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         if "draft" in steps:
             full = steps["draft"]
         elif flow == compose.CHAPTERS:
-            drivers, dfail = driver_effects.load(out, r.ledger, r.as_of)
-            if dfail and ck_notes is not None:
-                ck_notes.append(dfail)
             full = compose.write_report(cat, talk, code=code, period=r.period, as_of=r.as_of, context=context, drivers=drivers, plan=plan,
                                         valuation=valuation, out=out, model=models.resolve(model, "default"),
                                         notes=ck_notes)
@@ -5044,13 +5049,16 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         full, _upheld, debate_md, dnote = _debate_and_revise(
             cat, full, talk, r.period, materials=dmat,
             material_notes=None if "debate" in steps else dnotes, out=out,
-            resume=steps, save_step=save_step, patch=patch)
+            resume=steps, save_step=save_step, patch=patch, **({"sources": dmat} if flow == compose.CHAPTERS else {}))
         # 终审（2026-12-22）：之后只剩人看。它自己的失败都在里面兜住，不影响已写好的正文
         full, rec = final_review.report_step(
             # 终审查出的致命由默认模型改、默认模型复查（用户 2026-12-22）；便宜的 `patch` 只管辩论回写
             cat, full, final=final, model=final_model, judge=talk, writer=talk, materials=dmat, facts=facts,
             handled=[c.get("passage", "") for c in (steps.get("debate") or {}).get("challenges", [])],
             out=out, resume=steps, save_step=save_step, fix_reminders=flow == compose.CHAPTERS)
+        if flow == compose.CHAPTERS:
+            full = compose.finish(cat, talk, full, draft=steps.get("draft", full), context=dmat, period=r.period, as_of=r.as_of, out=out,
+                                  plan=plan, model=models.resolve(model, "default"), notes=ck_notes)
         if out is not None:
             _write_final_record(rec, Path(out), {}, ck_notes)
         return full, cost(), "", debate_md, dnote

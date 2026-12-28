@@ -1,7 +1,7 @@
-"""分章写研报（2026-12-28）：定论点 → 分章写 → 统稿 → 深度检查与补写 → 首页。
+"""分章写研报（2026-12-28）：定论点 → 分章写 → 深度检查与补写 → 统稿 → 首页 →（辩论、改稿、终审）→ 定稿检查。
 
 原来一次调用写完九节：标题对谁都一样，没有哪一步先定观点，也没人检查写得够不够深。设计与取舍见
-`docs/design/2026-12-28-分章写作.md`。产出的正文与 `analyst.write_body` 同一形状，后面的辩论、改稿、终审照旧。
+`docs/design/2026-12-28-分章写作.md`。产出的正文与 `analyst.write_body` 同一形状。辩论、改稿、终审在别的模块里，全部改完后由 `finish` 再从头到尾查一遍。
 
 **占位符契约不放宽**：每一步的输出都过 `analyst._violations`，拼起来的全文再过一次。
 **做完一步存一步**（`chapters.json`）：指纹是整段提示词加模型名，前一步变了，后面的自然重做。
@@ -110,10 +110,15 @@ STYLE = f"""**写法**
 - 可用事实里标明「外部引用」「预测」或写有出处的数字，可以用来说明市场规模、出货量、价格和公司指引。写清是谁统计的、
   什么口径、哪一期；不同口径的数不放在一起算。注明是转述的只作旁证，不能单独支撑假设；预测写明是谁的预测。
 - 不做投资评级，不给目标价。
-- 读者是投资人，看不到我们的工作过程。正文不要出现账本、占位符、材料包、判断项、门①、门②、门③、前序阶段这类内部说法。
+- 读者是投资人，看不到我们的工作过程。正文不要出现账本、占位符、材料包、判断项、门①、门②、门③、前序阶段这类内部说法，
+  也不要写我们怎么审稿、改稿、采集资料，例如「终审指出」「本版未调整」「辩论平衡点」「采集阶段没有拿到」。直接写事实、判断和还缺什么数据。
+- 同一个指标既有同业中位数、又有行业中位数时，全文比较用同一种；两种都要用时，写明各自是哪些公司，不能只写「中位数」。
 """
 _DIRECT = "直接输出正文，不要写入文件，不要前言，不要说明你的写作过程。"
 _INTERNAL = re.compile(r"(?<!分布式)账本|占位符|材料包|判断项|门[①②③④]|前序阶段")
+# 说漏了工作过程。写各章时提醒改掉，最后一次还有也先收下，定稿时（`finish`）再改
+_PROCESS = re.compile(r"终审(?!判|法院|裁|程序)|本版(?:没有|未|暂|不(?!同))|(?:多空)?辩论(?:得出的)?(?:的)?(?:平衡|取值|认定|认为|指出|裁|环节|记录|阶段|中)"
+                       r"|多空辩论|因子采集|采集阶段|(?:没有|未|没)采集?到|质疑者|裁决者")
 
 # ══ 材料：按章挑文件 ══
 
@@ -206,12 +211,12 @@ def facts_in(cat: FactCatalog, text: str) -> str:
 
 def _ask(client: Client, prompt: str, check: Callable[[str], tuple[Any, list[str]]], what: str) -> Any:
     """调用、核对，不合格就把上一稿和问题一起退回去改；用尽抛 `AnalystRefused`。
-    最后一次只剩排版问题时照收（与 `write_body` 一致）。"""
+    最后一次只剩排版问题、或说漏了工作过程（定稿时会改）时照收。"""
     p, raw, bad = prompt, "", []
     for i in range(1, ATTEMPTS + 1):
         raw = client(p)
         value, bad = check(raw)
-        if not bad or (i == ATTEMPTS and value is not None and all(is_cosmetic(b) for b in bad)):
+        if not bad or (i == ATTEMPTS and value is not None and all(is_cosmetic(b) or b.startswith(_PROCESS_MSG) for b in bad)):
             return value
         print(f"{what}被退回（第 {i}/{ATTEMPTS} 次）：" + "；".join(b[:160] for b in bad[:3]), file=sys.stderr)
         p = (f"{prompt}\n\n---\n**你的上一稿：**\n{raw}\n\n**上一稿有这些问题，必须改掉：**\n"
@@ -228,9 +233,16 @@ def _json(raw: str) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
+_PROCESS_MSG = "写了我们自己的工作过程"
+
+
 def _internal(text: str) -> list[str]:
-    got = sorted(set(_INTERNAL.findall(text)))
-    return [f"出现了读者看不懂的内部说法：{'、'.join(got)}。换成平常的说法"] if got else []
+    out = []
+    if got := sorted(set(_INTERNAL.findall(text))):
+        out.append(f"出现了读者看不懂的内部说法：{'、'.join(got)}。换成平常的说法")
+    if got := sorted(set(_PROCESS.findall(text))):
+        out.append(f"{_PROCESS_MSG}：{'、'.join(got)}。读者不知道这些步骤，直接写事实、判断和还缺什么数据")
+    return out
 
 
 def _text(x) -> str:
@@ -492,6 +504,7 @@ def check_section(raw: str, title: str, cat: FactCatalog, old: str = "", charts:
 SAME = 0.55                   # 两句的相邻两字有这么多相同，就当成可能在重复
 PHRASE = 6                    # 连着这么多字在三章以上出现，也提出来
 MAX_REPEATS = 20
+MAX_SAME = 3                  # 同一个判断在正文里最多几句提到
 
 
 def _plain(s: str) -> str:
@@ -532,7 +545,7 @@ def _repeats_md(body: str) -> str:
     pairs, phrases = repeats(body)
     if not pairs and not phrases:
         return ""
-    return ("\n**可能重复的地方**（代码按字面找的，逐条看；意思确实相同的只留一处，意思不同的不用动）\n"
+    return ("\n**可能重复的地方**（代码按字面找的，换了说法的找不全；逐条看，意思确实相同的只留一处，意思不同的不用动）\n"
             + "".join(f"- S{a} 和 S{b} 说法很像\n" for a, b in pairs)
             + "".join(f"- 「{x}」出现在 {'、'.join(f'S{k}' for k in ks)}\n" for x, ks in phrases))
 
@@ -551,15 +564,50 @@ _EDITOR = f"""你是研报总编。各章由不同的人同时写成，现在由
 - 不改数字引用的含义，不加新的事实，不把明确的判断改成两边都说。
 - 不删标题，不改动 {{{{图:…}}}} 这样的图表行。删掉的句子不能超过全文的百分之十五。
 
-正文每句前有句号 [S1]、[S2]…。只输出改动，每条一行，不要输出全文：
+正文每句前有句号 [S1]、[S2]…。
+**先列重复，再写改动。** 把全文讲了三次以上的同一个判断找出来（多数会换说法，要按意思找），每个一行：
+  重复「回吐」：留 S12；改 S40、S88、S120；另有所指 S95
+- 「」里写这个判断一定会用到的一个词，要短，二到六个字，换了说法也还在。代码会查这个词出现在哪些句子，没有列到的会退回。
+- 「改」里的每一句都要在下面真的改掉或删掉。改完后这个词在正文里最多留 {MAX_SAME} 句（另有所指的不算）。没有就写「重复：无」。
+然后只输出改动，每条一行，不要输出全文：
   改 S12: <改好的整句>
   删 S12
   增 S12后: <新增的整句>
-没有要改的，就只回复「无需改动」。
+没有重复也没有要改的，就只回复「无需改动」。
 """
 
 
-def check_edits(raw: str, draft: str, titles: list[str], cat: FactCatalog, charts: list = ()) -> tuple[str | None, list[str]]:
+_SAME = re.compile(r"^[ \t>*-]*重复[ \t]*(?:「([^」]+)」)?[ \t*]*[:：](.*)$", re.M)
+
+
+def _same_bad(groups: list[tuple[str, str]], draft: str, new: str, touched: set[int]) -> list[str]:
+    """总编列的重复判断有没有改到底：同一个词出现的句子都列到了，说要改的都改了，改完剩下不超过上限。"""
+    sents, bad = S.split(draft), []
+    for word, rest in groups:
+        at = {n: x.text for n, x in enumerate(sents, 1) if word in x.text}
+        if len(word) < 2 or not at:
+            bad.append(f"重复「{word}」：这个词在正文里找不到，换一个正文里真有的词")
+            continue
+        part = {k: {int(n) for n in re.findall(r"S(\d+)", v)} for k, v in re.findall(r"(留|改|另有所指)([^留改另；;]*)", rest)}
+        part = {k: part.get(k, set()) for k in ("留", "改", "另有所指")}
+        if miss := sorted(set(at) - set().union(*part.values())):
+            bad.append(f"重复「{word}」：{'、'.join(f'S{n}' for n in miss)} 也有这个词，要列进留、改或另有所指")
+        if idle := sorted(part["改"] - touched):
+            bad.append(f"重复「{word}」：说要改 {'、'.join(f'S{n}' for n in idle)}，下面却没有改动")
+        left = sum(word in x.text for x in S.split(new)) - len(part["另有所指"] & set(at))
+        if left > MAX_SAME:
+            bad.append(f"重复「{word}」：改完后还有 {left} 句，最多留 {MAX_SAME} 句")
+    return bad
+
+
+def check_edits(raw: str, draft: str, titles: list[str], cat: FactCatalog, charts: list = (),
+                lenient: bool = False) -> tuple[str | None, list[str]]:
+    """`lenient`（最后一次）：重复没有改到底也收下已改的，不因此丢掉整次统稿。"""
+    said = _SAME.findall(S.strip_labels(raw))
+    raw = _SAME.sub("", S.strip_labels(raw)).strip()
+    groups = [(w.strip(), rest) for w, rest in said if w.strip()]
+    if not raw and said and not groups:                       # 只写了「重复：无」
+        return draft, []
     if re.sub(r"[\s*。.]", "", raw) == "无需改动":
         return draft, []
     patches, bad = S.parse_patches(S.strip_labels(raw))
@@ -573,6 +621,8 @@ def check_edits(raw: str, draft: str, titles: list[str], cat: FactCatalog, chart
     bad += got.rejected
     if _h2(got.text) != titles:
         bad.append("章节标题不能改、不能删")
+    if not lenient:
+        bad += _same_bad(groups, draft, got.text, {p.target for p in patches if p.op in ("改", "删")})
     return got.text, bad + _violations(got.text, cat) + _internal(got.text) + _chart_bad(got.text, list(charts), must=True)
 
 
@@ -635,37 +685,72 @@ def split_chapters(text: str) -> list[str]:
     return [p for p in re.split(r"(?m)^(?=## )", text) if p.strip()]
 
 
-# ══ 六、前后矛盾检查 ══
+# ══ 六、定稿检查：辩论、终审都改完之后 ══
 
-CLASH, OFF_MODEL = "前后矛盾", "与模型不符"
+CLASH, OFF_MODEL, INNER = "前后矛盾", "与模型不符", "工作过程"
+MIN_TOPICS = 6                # 长稿至少把这么多个反复讲到的对象逐个对过
 MAX_CLASH = 12
 
-_CLASH = f"""你是研报的最后一位校对。各章由不同的人同时写成，你把全文从头读到尾，只找下面两类问题。
+_CLASH = f"""你是研报的最后一位校对。各章由不同的人同时写成，后来又有人只改了其中几句。你把全文从头读到尾，只找下面三类问题。
+你改完就交给读者，后面没有别人再看。
 
 {PLACEHOLDER_RULES}
 **1. {CLASH}**：两处对同一件事的说法不能同时成立。
 - 判断相反：前面说甲地区利润率更高，后面说甲地区利润率不如乙地区；一处说增长靠提价，另一处说靠销量。
 - 同一个事实写法不一：同一组数的起点或年份，两处说得不同（看占位符 @ 后面的期间：一处从 2026FY 说起，另一处把 2027FY 说成「下一年」）；一处说没有计入，另一处说已经计入；一处说没有取得，另一处却写出来了。
+- 原因不一：同一项假设或变动，一处说主要因为并购剥离，另一处说因为汇率持平。
+- 标题和下文不一：标题说区间上沿取自某种方法，下文写的却是另一种方法的端点。
+- 比较的参照不一：同一个指标，一处和同业中位数比，另一处和行业中位数比，没有写明是两组不同的公司。写明各是哪一组即可，不必改成同一个。
 - 结论的把握不一：正文写明只是有条件的推断，小结或首页写成确定的事。
 - 首页和正文、同一章的开头和结尾、正文和表格、标题和正文之间都要对。
 - 口径、期间、对象不同的两句话不算矛盾。乐观和谨慎两种情形的不同说法、并列写出的正反理由也不算。
 **2. {OFF_MODEL}**：把模型里不起作用的因素说成预测或估值假设的理由。只在下面给出了「模型里什么在影响毛利率和营收」时才查。
 - 讲历史、行业或风险时提到这个因素不算问题，已经写明预测没有把它算进去的也不算。
+- 反过来，去掉后预测变动不小的因素，被说成「几乎不起作用」「量级很小」，也算。
+**3. {INNER}**：写了我们怎么审稿、改稿、采集资料，读者看不懂。代码找到的句子列在下面，每一句都要改：去掉过程，留下事实、判断和还缺什么数据。没有列出就不用找。
+
+**先逐个对象对一遍**：找出全文在两处以上讲到的产品、地区、业务、假设和估值结论（例如某个产品的增速和性质、某项假设的成因、综合区间的取法），把讲它的句子都放在一起读，再写问题。topics 里列出你对过的对象和句号，至少 {MIN_TOPICS} 个。
 
 **怎么改**
 - 按材料和估值结果判断哪一处错了，只改错的，写成改好的整句。同一个错在几处出现，每一处都引出来、都改。拿不准哪一处错时，改结论下得更重的那一处，写清适用的口径或期间。
 - 不删句子，不加新的事实和数字。表格行要整行重写，分栏不变。标题保持原来的 # 级别，不改 ## 章节标题。图表行和假设取值表的数字行不能改。
-- 不提重复、措辞、排版，不提数字对不对。没有问题就给空列表，不要凑数。最多 {MAX_CLASH} 条，重要的在前。
+- 不提重复、措辞、排版，不提数字对不对。没有问题就给空列表，不要凑数。{CLASH}和{OFF_MODEL}合计最多 {MAX_CLASH} 条，重要的在前；{INNER}每句一条，同一句已经在前面改了的不用再列。
 
-正文每句前有句号 [S1]、[S2]…。quote 逐字抄原句里的一段，要抄到能看出它在说什么；{CLASH}至少引两处，{OFF_MODEL}引那一处。
+正文每句前有句号 [S1]、[S2]…。quote 逐字抄原句里的一段，要抄到能看出它在说什么；{CLASH}至少引两处，{OFF_MODEL}和{INNER}引那一处。
 只输出一个 JSON：
-{{"issues": [{{"type": "{CLASH}", "quotes": [{{"s": 12, "quote": "…"}}, {{"s": 80, "quote": "…"}}], "why": "为什么不能同时成立，以哪一处为准，依据是什么", "fix": [{{"s": 80, "new": "改好的整句"}}]}}]}}
+{{"topics": [{{"name": "…", "s": [12, 80, 233]}}],
+ "issues": [{{"type": "{CLASH}", "quotes": [{{"s": 12, "quote": "…"}}, {{"s": 80, "quote": "…"}}], "why": "为什么不能同时成立，以哪一处为准，依据是什么", "fix": [{{"s": 80, "new": "改好的整句"}}]}}]}}
 """
 
 
-def _clash_hints(body: str) -> str:
-    """说法很像、引用的指标相同但期间不同的句子：常是同一组数写了两个起点。"""
+def _process_at(body: str) -> list[int]:
+    return [k for k, s in enumerate(S.split(body), 1) if _PROCESS.search(s.text)]
+
+
+def _clash_hints(body: str, draft: str = "", topics: tuple = ()) -> str:
+    """代码能找到的线索：改稿时动过的句子、说漏的工作过程、讲同一个对象的句子、混用的中位数、同一组数的两个起点。"""
     sents, out = S.split(body), []
+
+    def at(ks) -> str:
+        return "、".join(f"S{k}" for k in ks)
+    if draft:
+        old = {s.text for s in S.split(draft)}
+        if ks := [k for k, s in enumerate(sents, 1) if s.text not in old and s.text.strip()]:
+            out.append(f"- 全文写完之后又单独改过的句子，和别处最容易对不上，逐句和全文对：{at(ks)}\n")
+    if ks := _process_at(body):
+        out.append(f"- 写了工作过程的句子（{INNER}，每句都要改）：{at(ks)}\n")
+    for t in topics:
+        if len(ks := [k for k, s in enumerate(sents, 1) if t in s.text and not s.text.lstrip().startswith("|")]) > 1:
+            out.append(f"- 都讲到「{t}」：{at(ks)}\n")
+    peer: dict[str, dict[str, list[int]]] = {}
+    for k, s in enumerate(sents, 1):
+        for m in REF_RE.finditer(s.text):
+            if x := re.fullmatch(r"industry\.(\w+)_median|(\w+)\.peer_median", m.group(2)):
+                ks = peer.setdefault(x[1] or x[2], {}).setdefault("行业中位数" if x[1] else "同业中位数", [])
+                ks += [k] if k not in ks else []
+    for key, by in peer.items():
+        if len(by) == 2:
+            out.append(f"- {key} 和两组不同的公司比：" + "；".join(f"{n} {at(ks)}" for n, ks in by.items()) + "\n")
     for a, b in repeats(body)[0]:
         x, y = ({(m.group(2), m.group(3)) for m in REF_RE.finditer(sents[k - 1].text)} for k in (a, b))
         if x != y and (same := sorted({k for k, _ in x ^ y} & {k for k, _ in x} & {k for k, _ in y})):
@@ -684,22 +769,31 @@ def check_clash(raw: str, body: str, titles: list[str], cat: FactCatalog, charts
     d = _json(raw)
     if d is None or not isinstance(d.get("issues"), list):
         return None, ["读不出 JSON，只输出一个有 issues 的 JSON；没有问题就写空列表"]
-    sents = S.split(body)
+    from ir_agent import revision
+    from ir_agent.escalation import MARKER_RE
+    sents, inner = S.split(body), _process_at(body)
     patches: list[S.Patch] = []
     kept, bad, used = [], [], set()
+    if len(sents) >= 60:
+        ok = [t for t in d.get("topics") or [] if isinstance(t, dict) and isinstance(t.get("s"), list)
+              and len({k for k in t["s"] if type(k) is int and 1 <= k <= len(sents)}) > 1]
+        if len(ok) < MIN_TOPICS:
+            bad.append(f"topics 至少列 {MIN_TOPICS} 个在两处以上讲到的对象，每个写出全部句号")
 
     def rows(x: dict, key: str, field: str) -> list[tuple[int, str]]:
         got = x.get(key)
         return [(q["s"], _text(q[field])) for q in got if isinstance(q, dict) and type(q.get("s")) is int
                 and 1 <= q["s"] <= len(sents) and _text(q.get(field))] if isinstance(got, list) else []
 
-    for i, x in enumerate(d["issues"][:MAX_CLASH], 1):
+    for i, x in enumerate(d["issues"][:MAX_CLASH + len(inner)], 1):
         x = x if isinstance(x, dict) else {}
         kind, quotes, fix, why = x.get("type"), rows(x, "quotes", "quote"), rows(x, "fix", "new"), []
         wrong = [f"S{s}" for s, q in quotes if len(_flat(q)) < 6 or _flat(q) not in _flat(sents[s - 1].text)]
         at = {s for s, _ in quotes}
-        if kind not in (CLASH, OFF_MODEL):
-            why.append(f"type 只能写「{CLASH}」或「{OFF_MODEL}」")
+        if kind not in (CLASH, OFF_MODEL, INNER):
+            why.append(f"type 只能写「{CLASH}」「{OFF_MODEL}」或「{INNER}」")
+        if kind == INNER and not at <= set(inner):
+            why.append(f"{INNER}只改列出来的句子")
         if wrong:
             why.append(f"{'、'.join(wrong)} 里没有所引的原话，要逐字抄原句，至少六个字")
         if len(at) < (2 if kind == CLASH else 1):
@@ -710,13 +804,16 @@ def check_clash(raw: str, body: str, titles: list[str], cat: FactCatalog, charts
             why.append("fix 要给出改好的整句，并且只能改引到的句子")
         elif used & {s for s, _ in fix}:
             why.append("和前面一条改了同一句，合并成一条")
+        elif any(MARKER_RE.search(sents[n - 1].text) for n, _ in fix):
+            why.append("带「待人工裁决」标记的句子不能改")
         if not why:
             mine = [S.Patch("改", s, " ".join(new.split())) for s, new in fix]
             got = S.apply(body, mine, named=at, allow_append=False)
             why += got.rejected
             if len(S.split(got.text)) < len(sents) or _h2(got.text) != titles:
                 why.append("改完少了句子或动了章节标题")
-            why += _violations(got.text, cat) + _internal(got.text) + _chart_bad(got.text, list(charts), must=True)
+            why += [v.why for v in revision._issues(got.text, cat, original=body)]                 # noqa: SLF001 —— 原来就有的问题不算
+            why += _internal(" ".join(new for _, new in fix)) + _chart_bad(got.text, list(charts), must=True)
         if why:
             bad.append(f"第 {i} 条：" + "；".join(why))
             continue
@@ -725,6 +822,8 @@ def check_clash(raw: str, body: str, titles: list[str], cat: FactCatalog, charts
         kept.append({"type": kind, "why": _text(x["why"]), "quotes": [{"s": s, "quote": q} for s, q in quotes],
                      "fix": [{"s": s, "old": sents[s - 1].text, "new": new} for s, new in fix]})
     text = S.apply(body, patches, named=used, allow_append=False).text if patches else body
+    if left := [n for n in inner if n not in used]:
+        bad.append(f"{'、'.join(f'S{n}' for n in left)} 写了工作过程，没有改")
     return (text, kept), [] if lenient else bad
 
 
@@ -759,6 +858,14 @@ def check_first(raw: str, cat: FactCatalog, known: str) -> tuple[str | None, lis
 
 
 # ══ 整个流程 ══
+
+def after_notes(valuation: str, drivers: str, appendix: str) -> str:
+    """正文写好之后，辩论、改稿、终审、定稿检查另外要看的：估值说明、因素试算、随正文给读者的附录。"""
+    return ("\n\n---\n**估值说明**（写正文时用的，里面的说法都算有依据）\n" + valuation + (f"\n\n{drivers}" if drivers else "")
+            + ("\n\n---\n**随正文一起给读者的附录**（由代码附在正文后面，正文可以说「见附录」）\n" + appendix.strip() if appendix.strip() else "")
+            + "\n\n---\n**改正文时**：读者看不到我们怎么审稿和采集资料，不要写「终审指出」「本版未调整」「辩论平衡点」这类话，"
+              "直接写事实、判断和还缺什么数据。\n")
+
 
 def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as_of: date, context: str,
                  valuation: str, out: Path | None, model: str = "", notes: list[str] | None = None, drivers: str = "",
@@ -834,7 +941,12 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
 
     print("统稿…", file=sys.stderr)
     prompt = f"{_EDITOR}\n**论点和分工**\n{thesis_md(t)}\n{facts_in(cat, body)}{_repeats_md(body)}\n**正文（已编句号）**\n{S.numbered(body)}\n"
-    body = run([job("统稿", prompt, lambda raw: check_edits(raw, body, titles, cat, used))], need=False).get("统稿", body)
+    tries: list[str] = []
+
+    def edited(raw: str):
+        tries.append(raw)
+        return check_edits(raw, body, titles, cat, used, lenient=len(tries) >= ATTEMPTS)
+    body = run([job("统稿", prompt, edited)], need=False).get("统稿", body)
 
     print("写首页…", file=sys.stderr)
     prompt = f"{_FIRST}{about}{facts_in(cat, body + valuation)}{rules}\n**论点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n**定稿的正文**\n{body}\n"
@@ -842,28 +954,62 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
     first = run([job("首页", prompt, lambda raw: check_first(raw, cat, known))])["首页"]
     full = f"{first}\n\n{body}"
 
-    print("查前后矛盾…", file=sys.stderr)
-    prompt = (f"{_CLASH}\n**估值结果**\n{valuation}\n\n{context}\n{facts_in(cat, full)}{_clash_hints(full)}\n"
-              f"**待检查的正文（已编句号）**\n{S.numbered(full)}\n")
-    tries = []
-
-    def clash_ok(raw: str):
-        tries.append(raw)
-        return check_clash(raw, full, [FIRST_PAGE, *titles], cat, used, lenient=len(tries) >= ATTEMPTS)
-    got = run([job("前后矛盾检查", prompt, clash_ok, client)], need=False).get("前后矛盾检查")
-    clashes = None
-    if got is not None:
-        full, clashes = got
     if hard := [v for v in _violations(full, cat) if not is_cosmetic(v)]:      # 各段都过了，合起来也要过
         raise AnalystRefused(f"合成全文后核对没过：{'；'.join(hard)}", raw=full)
     if reused:
         notes.append(f"分章写作：沿用上次已完成的{'、'.join(reused)}（不再调用模型）")
     if out is not None:
-        (Path(out) / RECORD).write_text(record_md(t, depth, notes, clashes), encoding="utf-8")
+        (Path(out) / RECORD).write_text(record_md(t, depth, notes), encoding="utf-8")
     return full
 
 
-def record_md(t: dict, depth: dict | None, notes: list[str], clashes: list[dict] | None = None) -> str:
+def finish(cat: FactCatalog, client: Client, body: str, *, draft: str, context: str, period: str, as_of: date, out: Path | None,
+           plan: plan_table.Plan | None = None, model: str = "", notes: list[str] | None = None) -> str:
+    """定稿检查：辩论、终审都改完之后，连首页一起查前后矛盾、与模型不符和说漏的工作过程，只改引到的句子。
+    `draft`：改稿之前的全文，用来找出后来动过哪些句子。没做成就保留原文并说明，不影响已写好的研报。"""
+    notes = notes if notes is not None else []
+    print("定稿检查…", file=sys.stderr)
+    mod = _charts()
+    ids = {m.group(1) for m in mod.MARK.finditer(body)} if mod is not None else set()
+    charts = [c for c in mod.menu(cat.ledger, period, as_of) if c.id in ids] if ids else []
+    names = ("综合区间", *dict.fromkeys(x for r in (plan.rows if plan is not None else []) if not r.result for x in (r.label, r.name)))
+    prompt = (f"{_CLASH}\n{context}\n{facts_in(cat, body)}{_clash_hints(body, draft, names)}\n"
+              f"**待检查的正文（已编句号）**\n{S.numbered(body)}\n")
+    tries: list[str] = []
+
+    def check(raw: str):
+        tries.append(raw)
+        return check_clash(raw, body, _h2(body), cat, charts, lenient=len(tries) >= ATTEMPTS)
+    name = "定稿检查"
+    got = parallel.run([parallel.Job(name, fingerprint(model, prompt), lambda: _ask(client, prompt, check, name))],
+                       store=parallel.Store(Path(out) / STORE) if out is not None else None, label="研报·")
+    text, found = got.results.get(name) or (body, None)
+    if found is None:
+        e = got.failed.get(name)
+        notes.append(f"分章写作：{name}没有做成，改稿之后的前后矛盾没有查（{e.__class__.__name__}: {str(e)[:120]}）")
+    if left := sorted({m.group(0) for m in _PROCESS.finditer(text)}):
+        notes.append(f"分章写作：正文里还有我们自己的工作过程，请看一眼：{'、'.join(left)}")
+    if out is not None:
+        p = Path(out) / RECORD
+        old = p.read_text(encoding="utf-8").split(_FINISH_HEAD)[0].rstrip() if p.exists() else "# 写作记录"
+        p.write_text(f"{old}\n\n{_FINISH_HEAD}\n\n{_found_md(found)}\n", encoding="utf-8")
+    return text
+
+
+_FINISH_HEAD = "## 定稿检查（辩论、终审改完之后）"
+
+
+def _found_md(found: list[dict] | None) -> str:
+    if not found:
+        return "没有做成。" if found is None else "没有发现问题。"
+    out = []
+    for i, c in enumerate(found, 1):
+        out += [f"{i}. **{c['type']}**：{c['why']}"] + [f"   - 原句：{q['quote']}" for q in c["quotes"]]
+        out += [f"   - 改前：{f['old']}\n   - 改后：{f['new']}" for f in c["fix"]]
+    return "\n".join(out)
+
+
+def record_md(t: dict, depth: dict | None, notes: list[str]) -> str:
     out = ["# 写作记录", "", "## 论点和分工", "", thesis_md(t), "", "## 深度检查", ""]
     if depth is None:
         out.append("没有做成。")
@@ -871,12 +1017,6 @@ def record_md(t: dict, depth: dict | None, notes: list[str], clashes: list[dict]
         out.append("打分针对补写之前的稿子，满分 5 分，篇幅不计分。")
         out += [""] + [f"- {DIMS[k].split('：')[0]}：{depth['scores'][k]} 分。{depth['reasons'][k]}" for k in DIMS]
         out += ["", "**补写要求**"] + ([f"- 第 {g['chapter']} 章：{g['missing']}" for g in depth["gaps"]] or ["- 无"])
-    out += ["", "## 前后矛盾检查", ""]
-    if not clashes:
-        out.append("没有做成。" if clashes is None else "没有发现问题。")
-    for i, c in enumerate(clashes or [], 1):
-        out += [f"{i}. **{c['type']}**：{c['why']}"] + [f"   - 原句：{q['quote']}" for q in c["quotes"]]
-        out += [f"   - 改前：{f['old']}\n   - 改后：{f['new']}" for f in c["fix"]]
     if notes:
         out += ["", "## 说明", ""] + [f"- {n}" for n in notes]
     return "\n".join(out) + "\n"

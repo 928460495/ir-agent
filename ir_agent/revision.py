@@ -31,6 +31,7 @@ from ir_agent.analyst import (BARE_NUMBER_MSG, FactCatalog, _violations,
                               audit_bare_numbers)
 from ir_agent.citation import UnresolvedReferenceError, audit_unit_duplication, render
 from ir_agent.debate import _JUDGE_ROLE, _RULES as _DEBATE_RULES, Challenge
+from ir_agent.grounds import kept
 from ir_agent.methodology_review import Verdict
 
 Client = Callable[[str], str]
@@ -218,6 +219,7 @@ def revise_in_loop(catalog: FactCatalog, draft: str, challenges: list[Challenge]
     notes: list[str] = []
     seed: list[Verdict] = []
     items: list[tuple[str, str]] = []
+    held: list[tuple[tuple[int, ...], list[str]]] = []          # 有依据、不能删的句子
     n_sents = len(S.split(draft))
     for c in (c for c in challenges if c.upheld):
         sents = tuple(n for n in (tuple(c.sentences) or tuple(S.locate(draft, c.passage)))
@@ -227,8 +229,12 @@ def revise_in_loop(catalog: FactCatalog, draft: str, challenges: list[Challenge]
             continue
         subject = f"第 {c.index} 项"
         items.append((KIND, subject))
+        said = ""
+        if c.found:                          # 材料里有对应原话：只许改准，不许删
+            said = "。材料里有对应的原话，照它改准，不能删：" + "　／　".join(x[:200] for x in c.found)
+            held.append((sents, [S.split(draft)[n - 1].text for n in sents]))
         seed.append(Verdict(KIND, subject, "致命", c.rationale or c.objection,
-                            suggest=f"按裁决修正{c.kind.value}问题（被质疑原文：{c.passage}）",
+                            suggest=f"按裁决修正{c.kind.value}问题（被质疑原文：{c.passage}）{said}",
                             sentences=sents, origin="judge"))
     if not seed:
         return draft, [], [], notes
@@ -242,7 +248,11 @@ def revise_in_loop(catalog: FactCatalog, draft: str, challenges: list[Challenge]
         # 对照**原稿**累计：每轮点名的句数累加成总额度，净删句数不得超过它（逐轮比较会被分轮蚕食绕过）。
         allowed["n"] += len(named)
         sents = tuple(sorted(named)) or tuple(range(1, len(S.split(new)) + 1))
-        return delete_guard(draft, new, allowed["n"], sents)
+        now = [s.text for s in S.split(new)] if held else []
+        gone = [Verdict("代码", f"有依据的句子被删（{olds[0][:20]}…）", "致命", "这句话在写作材料里有对应的原话，只能改准，不能删",
+                        suggest="恢复这句话，按材料里的原话改准", sentences=sents, origin="code")
+                for _, olds in held if not all(kept(x, now) for x in olds)]
+        return delete_guard(draft, new, allowed["n"], sents) + gone
 
     stage = RL.Stage(
         name="辩论回写",
