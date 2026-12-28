@@ -195,3 +195,12 @@ def test_几条线末端的名称不叠在一起():
         s.values[-1] = .5
     ys = [float(m) for m in re.findall(r'<text class="v" x="[\d.]+" y="([\d.]+)" text-anchor="start">', C.figure(c))]
     assert len(ys) == 3 and min(b - a for a, b in zip(ys, ys[1:])) >= 15
+
+
+def test_估值区间两端的数不被现价线穿过():
+    c = _by(_full())["valuation_range"]
+    c.line["value"] = c.spans[0].high * 1.01
+    html = C.figure(c)
+    at = float(re.search(r'class="ref" x1="([\d.]+)"', html)[1])
+    x = float(re.search(r'x="([\d.]+)" y="[\d.]+">' + re.escape(C.show(c.spans[0].high, "")) + "</text>", html)[1])
+    assert x > at
