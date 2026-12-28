@@ -1519,6 +1519,8 @@ def _build_evidence(r, code: str):
     from ir_agent.attribution import Evidence
     from ir_agent.strategy import annual_text
 
+    if (frozen := getattr(r, "frozen_evidence", None)) is not None:      # 只重写研报：用存下来的那一份
+        return frozen
     return Evidence(annual=annual_text(getattr(r, "sections", None)),
                     corpus=r.corpus, peers=_peer_names(code))
 
@@ -4489,8 +4491,10 @@ def _compare_previous(out: Path, code: str, as_of: date, skipped: list[str]) -> 
 @run_inputs.recorded("value")
 def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
                   approved_by: str, model: str | None = None,
-                  snapshot_dir: str | Path = "snapshots") -> ResearchOutcome:
-    """第二阶段：人工批准的假设 → 三表 DCF 建模 → 完整研报。"""
+                  snapshot_dir: str | Path = "snapshots", *, freeze_only: bool = False) -> ResearchOutcome:
+    """第二阶段：人工批准的假设 → 三表 DCF 建模 → 完整研报。
+
+    `freeze_only`：建完模、存下写作输入就停，不写研报、不调模型（`scripts/rewrite_report.py` 用）。"""
     from ir_agent import assume
 
     out = Path(out_dir)
@@ -4728,7 +4732,10 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
             caveat=caveat,
             relval_summary="\n\n".join(x for x in (rel_res.summary() if rel_res is not None else "",
                                                   hist.prompt() if hist is not None else "") if x),
-            ck_notes=skipped)
+            ck_notes=skipped, head=rate_head, appendix=caveats_md, freeze_only=freeze_only)
+        if freeze_only:
+            return ResearchOutcome(code=code, period=r.period, as_of=as_of, stage=stage, artifacts=arts,
+                                   skipped=skipped, upheld=0, cost_usd=Decimal("0"), route_reason="", phase="value")
         if ferr:
             skipped.append(ferr)
         if dnote:
@@ -4892,10 +4899,28 @@ def _history_valuation(code: str, r, as_of: date):
     return h, [f"自身历史估值提醒：{a}" for a in h.alerts]
 
 
+def _save_write_inputs(out: Path, r, evidence, texts, *, strict: bool = False) -> str:
+    """存下写研报这一步的全部输入，供只重写研报时使用。存不下来只返回一句说明，不影响出研报；
+    `strict`（专门为存文件而跑）时照常抛出。"""
+    from ir_agent import write_inputs
+    (Path(out) / write_inputs.FILE).unlink(missing_ok=True)      # 上一次的与这次的估值对不上，不能留下
+    try:
+        write_inputs.save(out, r, texts, evidence, _id_kw(r)["sections_pages"])
+    except Exception as e:                                  # noqa: BLE001 —— 只供重写试验用，不能拖垮研报
+        if strict:
+            raise
+        return f"写作输入未存下（{e.__class__.__name__}: {str(e)[:120]}），这份研报不能只重写、不重算"
+    return ""
+
+
 def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
-                       relval_summary="", ck_notes: list[str] | None = None):
-    """在简报之上补出完整研报 —— 第 8 节要拿估值结果与前面各节对账。"""
-    from ir_agent import final_review, materials, review_prompts, revision, shared
+                       relval_summary="", ck_notes: list[str] | None = None, *, head="", appendix="",
+                       freeze_only=False):
+    """在简报之上补出完整研报 —— 第 8 节要拿估值结果与前面各节对账。
+
+    `head`、`appendix`（研报首尾由代码写的部分）只随写作输入一起存下，这里不拼。
+    `freeze_only`：存下写作输入就返回，不调模型。"""
+    from ir_agent import final_review, materials, review_prompts, revision, shared, write_inputs
     from ir_agent.analyst import FactCatalog, write_body
 
     if out is not None:      # 上一次运行留下的回写产物与这次无关；撰写本身失败也不能留给产物清单
@@ -4908,6 +4933,14 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
                                   extra_periods=_catalog_periods(r))
     cat.evidence = _build_evidence(r, code)
+    if out is not None and getattr(r, "frozen_evidence", None) is None:      # 重写时读的就是它，不再存一遍
+        note = _save_write_inputs(out, r, cat.evidence, write_inputs.Texts(
+            brief=brief, valuation=dcf_res.summary(), relval=relval_summary, caveat=caveat, head=head,
+            appendix=appendix), strict=freeze_only)
+        if note and ck_notes is not None:
+            ck_notes.append(note)
+    if freeze_only:
+        return None, 0.0, "", "", ""
     client = _client_for(out, "value", model=model)
     # 前序材料包（spec 5.8）：撰写者与辩论三方、回写拿**同一份**（研报阶段：门①②③ 全部文件）。
     # 材料是增益，读不出来不能毙掉研报 —— 退回只给简报的旧行为并如实说明。
