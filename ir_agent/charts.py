@@ -511,8 +511,13 @@ def _range_svg(c: Chart) -> str:
         cy = top + row * (i + .5)
         out.append(f'<text class="v" x="{left - 12}" y="{cy + 4:.1f}" text-anchor="end">{escape(s.name)}</text>'
                    f'<rect fill="var(--c1)" fill-opacity=".55" x="{x(s.low):.1f}" y="{cy - 6:.1f}" width="{max(x(s.high) - x(s.low), 2):.1f}" height="12" rx="4"/>')
-        out.append(f'<text class="v" x="{x(s.low) - 7:.1f}" y="{cy + 4:.1f}" text-anchor="end">{show(s.low, "")}</text>'
-                   f'<text class="v" x="{x(s.high) + 7:.1f}" y="{cy + 4:.1f}">{show(s.high, "")}</text>')
+        lo, hi = x(s.low) - 7, x(s.high) + 7
+        if c.line:                                             # 现价那条线正好穿过数字时，数字挪到线的另一边
+            at = x(c.line["value"])
+            lo = at - 6 if lo - _wide(show(s.low, "")) - 4 < at < lo + 4 else lo
+            hi = at + 6 if hi - 4 < at < hi + _wide(show(s.high, "")) + 4 else hi
+        out.append(f'<text class="v" x="{lo:.1f}" y="{cy + 4:.1f}" text-anchor="end">{show(s.low, "")}</text>'
+                   f'<text class="v" x="{hi:.1f}" y="{cy + 4:.1f}">{show(s.high, "")}</text>')
         if s.mid is not None:
             out.append(f'<circle cx="{x(s.mid):.1f}" cy="{cy:.1f}" r="5" fill="var(--c1)" stroke="var(--cs)" stroke-width="2"/>')
         out.append(_hit(left, cy - row / 2, W - left, row, [
