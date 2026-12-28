@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 from datetime import date
 
-import pytest
-
 from ir_agent import reading
 from ir_agent.clients.claude_cli import ClaudeCliError
 from ir_agent.sources.annual_sections import Section, SectionSet
@@ -126,10 +124,24 @@ def secs(missing=()):
                       mda="整章。" + LONG)
 
 
-@pytest.mark.parametrize("missing, keys", [((), ["business"]), (("risks",), ["business", "mda"])])
-def test_annual_sections(tmp_path, missing, keys):
-    run(lambda p: say(LATE), None, tmp_path, secs(missing))
-    got = reading.with_sections(secs(missing), tmp_path)
-    assert list(got.sections) == keys and all(s.text == LATE for s in got.sections.values())
+def test_annual_sections_and_the_whole_chapter(tmp_path, monkeypatch):
+    monkeypatch.setattr(reading, "SECTION", 4000)
+    monkeypatch.setattr(reading, "MDA", 4000)
+    run(lambda p: say(LATE), None, tmp_path, secs())
+    got = reading.with_sections(secs(), tmp_path)
+    assert list(got.sections) == ["business", "mda"] and all(s.text == LATE for s in got.sections.values())
     assert got.sections["business"].page == 9 and got.full["business"] == LONG
-    assert reading.with_sections(secs(missing), None).sections["business"].text == LONG[:3000]
+    assert reading.with_sections(secs(), None).sections["business"].text == LONG[:3000]
+
+
+def test_what_fits_is_given_whole_without_asking(tmp_path):
+    def client(p):
+        raise AssertionError("放得下的不必问模型")
+    text = "第一句。" * 600
+    s = secs()
+    s.mda, s.sections["business"] = "", Section(key="business", label="业务情况", heading="业务", page=9, text=text[:1000], truncated=True)
+    s.full["business"] = text
+    c = corpus(doc(text=text))
+    assert run(client, c, tmp_path, s).notes == []
+    reading.apply(c, tmp_path)
+    assert c.docs[0].for_prompt() == text and reading.with_sections(s, tmp_path).sections["business"].text == text

@@ -151,7 +151,7 @@ def _topics_on(monkeypatch, reader):
     from ir_agent.sources import topics
     monkeypatch.setenv(topics.ENV, topics.TOPICS)
     monkeypatch.setattr(openweb, "fetch", lambda url, **k: openweb.Fetched(
-        final_url=url, text="开头。" + "闲话。" * 900 + "结尾这一句有用：销量 1,234 万台。", meta_published=date(2026, 10, 1)))
+        final_url=url, text="开头。" + "闲话。" * 1500 + "结尾这一句有用：销量 1,234 万台。", meta_published=date(2026, 10, 1)))
 
     class Client:
         total_cost_usd = 0.5

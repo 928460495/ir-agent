@@ -250,7 +250,7 @@ class Document:
         if self.prompt_limit is None or len(self.text) <= self.prompt_limit:
             return self.text
         if self.digest:
-            return self.digest + _DIGESTED
+            return self.digest if self.digest == self.text else self.digest + _DIGESTED
         return self.text[:self.prompt_limit] + _TRUNCATED
 
 
