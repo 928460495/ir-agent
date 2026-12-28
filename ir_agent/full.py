@@ -1004,7 +1004,8 @@ def _load_strategy(r, as_of: date, client, spot=None, *, out: Path | None = None
     view.unquantified = [f for f in strategy.Force
                          if f not in strategy.anchors(r.ledger, r.period, as_of, spot)]
     r.strategy_view = view          # 情景分析要用它识别出的关键不确定性
-    return _marked_summary(view), _marked_summary(view), sec_err
+    gap = sections.gap_note() if hasattr(sections, "gap_note") else ""
+    return _marked_summary(view), _marked_summary(view), sec_err or gap
 
 
 def _load_value_chain(r, as_of: date, client, *, out: Path | None = None,
@@ -1522,8 +1523,9 @@ def _build_evidence(r, code: str):
     from ir_agent.attribution import Evidence
     from ir_agent.strategy import annual_text
 
-    return Evidence(annual=annual_text(getattr(r, "sections", None)),
-                    corpus=r.corpus, peers=_peer_names(code))
+    secs = getattr(r, "sections", None)
+    return Evidence(annual=annual_text(secs), corpus=r.corpus, peers=_peer_names(code),
+                    annual_full="\n".join(x for _, x in secs.full_texts()) if hasattr(secs, "full_texts") else "")
 
 
 def _debate_banner(debate_md: str, dnote: str) -> str:

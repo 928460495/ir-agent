@@ -250,6 +250,14 @@ class OutOfWindow(LookAheadError):
     """文档发布于 as_of 之后 —— 拿未来的资料分析过去。"""
 
 
+# 公告以外的几类 COMPANY 文档进提示词的名额（公告的在 `announce.PROMPT_DOCS`）
+COMPANY_LIMITS = {"web": 8}
+
+
+def _company_group(d: Document) -> str:
+    return "web" if d.module else ""
+
+
 @dataclass
 class Corpus:
     """代码抓回来的外部文档。**模型只能引用这里面的东西。**"""
@@ -331,6 +339,10 @@ class Corpus:
         「同一批文档会同时压到战略/产业链/宏观定性三个模块的提示词上」：
         **消费方的约束被实现成了生产方的上限。**
 
+        **两类 COMPANY 文档各有各的名额**（2026-12-28）：本公司公告、联网查到的公司披露。
+        原先共用 8 个名额，公告又排在最前，联网查到的几乎进不了提示词。
+        `company_limit` 只管本公司公告这一类。
+
         只动 COMPANY 级，因为只有它放宽了（研报走 `corpus.gather` 的 24 个
         月窗口、开放网络本来就最多 10 篇，两者条数没变）。
 
@@ -347,10 +359,11 @@ class Corpus:
         # 年度业绩快报排在后面被截掉。档位来自交易所分类代码，见
         # `announce.type_tier`。
         pool = self.visible(module)
-        company = sorted((d for d in pool if d.tier is Tier.COMPANY),
-                         key=lambda d: (d.rank, -d.published.toordinal())
-                         )[:company_limit]
-        keep = {id(d) for d in company}
+        keep: set[int] = set()
+        for group, limit in {**COMPANY_LIMITS, "": company_limit}.items():
+            docs = sorted((d for d in pool if d.tier is Tier.COMPANY and _company_group(d) == group),
+                          key=lambda d: (d.rank, -d.published.toordinal()))
+            keep |= {id(d) for d in docs[:limit]}
         return [d for d in pool
                 if d.tier is not Tier.COMPANY or id(d) in keep]
 

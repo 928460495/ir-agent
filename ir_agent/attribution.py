@@ -97,19 +97,26 @@ class Evidence:
     annual: str = ""
     corpus: object = None
     peers: tuple[str, ...] = field(default=())
+    # 年报章节未截断的正文，只用来认引文（查因子时会摘到提示词以外的句子）。
+    # 核数字仍只看 `annual`：全文里数字太多，拿它核等于不核
+    annual_full: str = ""
 
     def find(self, quote: str) -> str | None:
         """引文出自哪里；找不到返回 None。"""
         q = norm(quote)
         if not q:
             return None
-        if self.annual and q in norm(self.annual):
+        if (self.annual and q in norm(self.annual)) or self.in_full(quote):
             return "年报原文"
         if self.corpus is not None:
             d = self.corpus.find(quote)
             if d is not None:
                 return d.cite()
         return None
+
+    def in_full(self, quote: str) -> bool:
+        q = norm(quote)
+        return bool(q and self.annual_full) and q in norm(self.annual_full)
 
     def publishers(self) -> list[str]:
         if self.corpus is None:

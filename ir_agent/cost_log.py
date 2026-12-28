@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from collections import defaultdict
 from pathlib import Path
 
 FILE = "cost_log.jsonl"
+_LOCK = threading.Lock()               # 几个 agent 同时跑时，一行一行写，不交错
 _TOK = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 
 
 def append(path: Path, rec: dict) -> None:
     """追加一行。写不进去只打一行 stderr —— 记账失败不能拖垮一次已付费的调用。"""
     try:
-        with open(path, "a", encoding="utf-8") as fh:
+        with _LOCK, open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError as e:
         print(f"用量记录写不进去（{e.__class__.__name__}: {str(e)[:80]}）", file=sys.stderr)
