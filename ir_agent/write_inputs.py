@@ -109,7 +109,9 @@ def save(out: Path | str, r, texts: Texts, evidence: Evidence, section_pages: di
         "quotes": [_fact_out(f) for f in (r.quotes.facts if getattr(r, "quotes", None) else [])],
         "corpus": None if corpus is None else {"as_of": corpus.as_of.isoformat(),
                                                "docs": [_doc_out(x) for x in corpus.docs]},
-        "annual": evidence.annual, "peers": list(evidence.peers), "section_pages": section_pages,
+        # 逐字段存：`Evidence` 以后加了字段，这里自动跟上
+        "evidence": {f.name: getattr(evidence, f.name) for f in fields(Evidence) if f.name != "corpus"},
+        "section_pages": section_pages,
         "snapshots": sorted(_present(getattr(r, "store", None), facts)), "files": _digests(out),
     }
     p = out / FILE
@@ -121,6 +123,8 @@ def save(out: Path | str, r, texts: Texts, evidence: Evidence, section_pages: di
             raise InputsError("存下来的账本与原来的不一致")
         if (back.corpus.docs if back.corpus else None) != (corpus.docs if corpus is not None else None):
             raise InputsError("存下来的资料库与原来的不一致")
+        if any(getattr(back.frozen_evidence, k) != getattr(evidence, k) for k in data["evidence"]):
+            raise InputsError("存下来的年报原文或同业名单与原来的不一致")
         os.replace(tmp, p)
     finally:
         tmp.unlink(missing_ok=True)
@@ -158,7 +162,8 @@ def _read(p: Path) -> SimpleNamespace:
             code=d["code"], period=d["period"], as_of=date.fromisoformat(d["as_of"]), ledger=ledger, corpus=corpus,
             quotes=SimpleNamespace(facts=[_fact_in(f) for f in d["quotes"]]), sections=None, section_pages=pages,
             store=_FrozenStore(d["snapshots"]), texts=Texts(**d["texts"]), files=d["files"],
-            frozen_evidence=Evidence(annual=d["annual"], corpus=corpus, peers=tuple(d["peers"])))
+            frozen_evidence=Evidence(corpus=corpus, **{k: tuple(v) if isinstance(v, list) else v
+                                                      for k, v in d["evidence"].items()}))
     except InputsError:
         raise
     except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError) as e:

@@ -63,7 +63,7 @@ TEXTS = WI.Texts(brief="简报", valuation="估值 [[valuation.value_per_share@2
 
 
 def _save(tmp_path, d, r):
-    r.frozen_evidence = Evidence(annual="年报「原文」", corpus=r.corpus, peers=("甲公司", "乙公司"))
+    r.frozen_evidence = Evidence(annual="年报「原文」", annual_full="年报全文", corpus=r.corpus, peers=("甲公司", "乙公司"))
     return WI.save(d, r, TEXTS, r.frozen_evidence, r.section_pages)
 
 
@@ -100,7 +100,7 @@ def test_账本与资料库往返不变(tmp_path):
     assert str(b.ledger.get("valuation.value_per_share", "2026-12-16", AS_OF).value) == "12.3400"
     assert b.corpus.docs == r.corpus.docs and b.corpus.ref_ids().keys() == r.corpus.ref_ids().keys()
     assert (b.code, b.period, b.as_of, b.section_pages, b.texts) == ("600519", "2025FY", AS_OF, {"经营情况": 12}, TEXTS)
-    assert b.frozen_evidence.find("原文") == "年报原文" and b.frozen_evidence.peers == ("甲公司", "乙公司")
+    assert b.frozen_evidence == r.frozen_evidence and b.frozen_evidence.peers == ("甲公司", "乙公司")
     assert full._catalog_periods(b) == full._catalog_periods(r)
     b.store.load("s1")
     with pytest.raises(KeyError):
