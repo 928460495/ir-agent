@@ -18,7 +18,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from ir_agent import parallel, plan_table, sentences as S
+from ir_agent import excerpts, parallel, plan_table, sentences as S
 from ir_agent.analyst import (INDUSTRY_CYCLE_RULE, PLACEHOLDER_RULES, QUOTE_OUTLOOK_RULE, AnalystRefused,
                               FactCatalog, _violations, is_cosmetic, strip_preamble)
 from ir_agent.citation import REF_RE, audit_bare_numbers
@@ -673,9 +673,10 @@ def check_depth(raw: str, n: int) -> tuple[dict | None, list[str]]:
     return {"scores": {k: sc.get(k) for k in DIMS}, "reasons": {k: _text(why.get(k)) for k in DIMS}, "gaps": out[:8]}, bad
 
 
-def _fill_prompt(chapter_prompt: str, old: str, gaps: list[dict]) -> str:
+def _fill_prompt(chapter_prompt: str, old: str, gaps: list[dict], extra: str = "") -> str:
     return (f"{chapter_prompt}\n\n---\n**这一章已经写好一稿，研究总监认为还不够深。请补上缺的内容。**\n\n**原稿**\n{old}\n\n"
             "**要补的**\n" + "\n".join(f"- {g['missing']}" + (f"（可以用：{g['use']}）" if g["use"] else "") for g in gaps)
+            + (f"\n{extra}" if extra else "")
             + "\n\n原稿里成立的内容和数字引用都保留，只补缺的，不重复已经说过的话。"
             "材料不足以补上的，写清楚缺什么，不要编。输出补好的完整一章。\n")
 
@@ -859,9 +860,9 @@ def check_first(raw: str, cat: FactCatalog, known: str) -> tuple[str | None, lis
 
 # ══ 整个流程 ══
 
-def after_notes(valuation: str, drivers: str, appendix: str) -> str:
-    """正文写好之后，辩论、改稿、终审、定稿检查另外要看的：估值说明、因素试算、随正文给读者的附录。"""
-    return ("\n\n---\n**估值说明**（写正文时用的，里面的说法都算有依据）\n" + valuation + (f"\n\n{drivers}" if drivers else "")
+def after_notes(valuation: str, drivers: str, appendix: str, read: str = "") -> str:
+    """正文写好之后，辩论、改稿、终审、定稿检查另外要看的：估值说明、因素试算、长资料的原句、随正文给读者的附录。"""
+    return ("\n\n---\n**估值说明**（写正文时用的，里面的说法都算有依据）\n" + valuation + (f"\n\n{drivers}" if drivers else "") + (f"\n\n---{read}" if read else "")
             + ("\n\n---\n**随正文一起给读者的附录**（由代码附在正文后面，正文可以说「见附录」）\n" + appendix.strip() if appendix.strip() else "")
             + "\n\n---\n**改正文时**：读者看不到我们怎么审稿和采集资料，不要写「终审指出」「本版未调整」「辩论平衡点」这类话，"
               "直接写事实、判断和还缺什么数据。\n")
@@ -869,11 +870,13 @@ def after_notes(valuation: str, drivers: str, appendix: str) -> str:
 
 def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as_of: date, context: str,
                  valuation: str, out: Path | None, model: str = "", notes: list[str] | None = None, drivers: str = "",
-                 plan: plan_table.Plan | None = None) -> str:
+                 plan: plan_table.Plan | None = None, read: list[excerpts.Source] = ()) -> str:
     """写出整份正文（首页在最前）。论点、分章、首页写不成抛 `AnalystRefused`；登录、额度问题原样抛出，
     已做完的都已存下。`notes` 收说明：哪一步没做成、沿用了上次的哪几步。
     `drivers`：模型里哪些因子影响毛利率（`driver_effects`），跟着估值结果一起给要用到估值的各步。
-    `plan`：各项假设的取值表，由代码放进预测一章。"""
+    `plan`：各项假设的取值表，由代码放进预测一章。
+    `read`：从长资料里摘出的原句（`excerpts.pool`）。定论点和深度检查看整份，各章看用得到的，补写时按缺口多给一些。"""
+    whole = context + excerpts.md(read)
     if drivers:
         valuation = f"{valuation}\n\n{drivers}"
     from ir_agent import shared
@@ -902,8 +905,8 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
     mod = _charts()
     menu = list(mod.menu(cat.ledger, period, as_of)) if mod is not None else []
     ids = tuple(c.id for c in menu)
-    prompt = f"{_THESIS}{_chart_menu(menu)}{about}{_facts(cat)}{rules}\n**估值结果**\n{valuation}\n\n{context}\n"
-    given = f"{context}\n{valuation}"
+    prompt = f"{_THESIS}{_chart_menu(menu)}{about}{_facts(cat)}{rules}\n**估值结果**\n{valuation}\n\n{whole}\n"
+    given = f"{whole}\n{valuation}"
     t = run([job("定论点", prompt, lambda raw: check_thesis(raw, cat, as_of, given, ids), client)])["定论点"]
     chs = t["chapters"]
     titles = [c["title"] for c in chs]
@@ -914,8 +917,9 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
         return plan is not None and c["kind"] == "forecast"
 
     print(f"分 {len(chs)} 章写…", file=sys.stderr)
+    shown = [excerpts.for_chapter(read, c["kind"], " ".join((c["title"], c["question"], *c["points"]))) for c in chs]
     prompts = [_chapter_prompt(t, i, f"{about}{facts_for(cat, c['kind'], tuple(r for m in pics[i] for r in m.refs))}{rules}",
-                               pick(context, c["kind"]), valuation, pics[i], tabled(c)) for i, c in enumerate(chs)]
+                               pick(context, c["kind"]) + excerpts.md(shown[i]), valuation, pics[i], tabled(c)) for i, c in enumerate(chs)]
     rows = plan_table.markdown(plan) if plan is not None else ""
     names = [f"第 {i} 章 {x}" for i, x in enumerate(titles, 1)]
     got = run([job(n, p, lambda raw, x=x, c=c, tb=tb: check_section(raw, x, cat, charts=c, table=tb))
@@ -923,7 +927,7 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
     body = "\n\n".join(got[n] for n in names).replace(plan_table.MARK, rows) + "\n"
 
     print("深度检查…", file=sys.stderr)
-    prompt = (f"{_DEPTH}\n**这份研报要讲清的论点和各章要点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n{context}\n"
+    prompt = (f"{_DEPTH}\n**这份研报要讲清的论点和各章要点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n{whole}\n"
               f"\n**待检查的正文**\n{body}\n")
     depth = run([job("深度检查", prompt, lambda raw: check_depth(raw, len(chs)), client)], need=False).get("深度检查")
     gaps = depth["gaps"] if depth else []
@@ -932,7 +936,9 @@ def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as
         for i in sorted({g["chapter"] - 1 for g in gaps}):
             if rows:
                 parts[i] = parts[i].replace(rows, plan_table.MARK)
-            p = _fill_prompt(prompts[i], parts[i], [g for g in gaps if g["chapter"] == i + 1])
+            miss = [g for g in gaps if g["chapter"] == i + 1]
+            extra = excerpts.more(read, shown[i], " ".join(f"{g['missing']} {g['use']}" for g in miss))
+            p = _fill_prompt(prompts[i], parts[i], miss, excerpts.md(extra))
             jobs.append((i, job(f"补写第 {i + 1} 章", p,
                                 lambda raw, i=i: check_section(raw, titles[i], cat, old=parts[i], charts=pics[i], table=tabled(chs[i])))))
         print(f"补写 {len(jobs)} 章…", file=sys.stderr)

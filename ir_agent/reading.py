@@ -23,6 +23,7 @@ from ir_agent.sources.external import norm
 from ir_agent.stage4_ckpt import fingerprint
 
 STORE = "reading.json"
+USED = "annual_read"                         # `state.json` 里的键
 PART = 100_000                              # 一次最多读多少字；更长的分段，每段一次，读完合在一起
 QUOTE_MIN, QUOTE_MAX = 8, 600
 ATTEMPTS = 2
@@ -201,6 +202,30 @@ def apply(corpus, out: Path | None) -> None:
     if corpus is None or not (saved := _saved(out)):
         return
     corpus.docs[:] = [replace(d, digest=x) if not d.digest and (x := _digest(saved, d.doc_id, d.text)) else d for d in corpus.docs]
+
+
+def annual_used(secs, out: Path | None) -> dict[str, dict[str, str]]:
+    """本公司年报里，哪几节现在用的是读出来的原句（逐节核对过原文没变）。存进 `state.json`，后面不重读年报的阶段据此取用。"""
+    if secs is None or not (saved := _saved(out)):
+        return {}
+    from ir_agent.sources.annual_sections import MDA_LABEL
+
+    texts = {k: (secs.sections[k].label, secs.full.get(k, "")) for k in secs.sections if k != "mda"} | {"mda": (MDA_LABEL, secs.mda)}
+    return {k: {"label": label, "stamp": saved[f"annual:{k}"]["stamp"]} for k, (label, text) in texts.items()
+            if text and _digest(saved, f"annual:{k}", text)}
+
+
+def annual(out: Path | None) -> list[tuple[str, str, list[str]]]:
+    """写研报时用：[(章节, 名称, 原句)]。只取 `annual_used` 记下的、存着的原句还是那一份的几节；没有就是空的。"""
+    if not (saved := _saved(out)):
+        return []
+    try:
+        used = json.loads((Path(out) / "state.json").read_text(encoding="utf-8")).get(USED)
+    except (OSError, ValueError, AttributeError):
+        return []
+    rows = ((k, v, saved.get(f"annual:{k}")) for k, v in used.items() if isinstance(v, dict)) if isinstance(used, dict) else ()
+    return [(k, v.get("label") or k, qs) for k, v, got in rows
+            if got and got.get("stamp") == v.get("stamp") and (qs := [q for q in got["quotes"] if isinstance(q, str)])]
 
 
 def with_sections(secs, out: Path | None):

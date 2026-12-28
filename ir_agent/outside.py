@@ -35,13 +35,14 @@ _ORDER = {"value_chain": 0, "strategy": 1, "": 2}              # 宏观数据账
 
 # ══ 给模型看什么 ══
 
-def excerpt(text: str, limit: int = PER_DOC) -> str:
-    """只留带数字的句子。每句仍是原文，去掉的地方用省略号断开。"""
+def excerpt(text: str, limit: int = PER_DOC, known: str = "") -> str:
+    """只留带数字的句子。每句仍是原文，去掉的地方用省略号断开。`known` 里已经有的句子不再给。"""
+    known = norm(known)
     flat = re.sub(r"\s*\n\s*", " ", text)
     out, gap, size = [], False, 0
     for s in re.split(r"(?<=[。；！？])|(?<=[.;!?])\s+", flat):
         s = (s or "").strip()
-        if not re.search(r"\d", s) or len(s) > 1500:          # 过长的是没有标点的表格，读不出哪个数对哪一栏
+        if not re.search(r"\d", s) or len(s) > 1500 or (known and norm(s) in known):          # 过长的是没有标点的表格，读不出哪个数对哪一栏
             gap = True
             continue
         if size + len(s) > limit:
@@ -49,6 +50,19 @@ def excerpt(text: str, limit: int = PER_DOC) -> str:
         out.append(("…… " if gap and out else "") + s)
         size, gap = size + len(s), False
     return "\n".join(out)
+
+
+def shown(d: Document, limit: int) -> str:
+    """一篇资料给模型看的句子。读过全文的（`reading`），先给挑出的原句，剩下的字数再从全文里摘；核对始终按全文。"""
+    kept, size = [], 0
+    for q in getattr(d, "digest", "").split("\n"):
+        if re.search(r"\d", q) and size + len(q) <= limit:
+            kept.append(q)
+            size += len(q)
+    if not kept:
+        return excerpt(d.text, limit)
+    rest = excerpt(d.text, limit - size, "\n".join(kept))
+    return "（读完全文后挑出的原句，一行一处）\n" + "\n".join(kept) + (f"\n（另外摘出的句子）\n{rest}" if rest else "")
 
 
 def batches(corpus, as_of: date) -> list[list[tuple[str, Document, str]]]:
@@ -59,7 +73,7 @@ def batches(corpus, as_of: date) -> list[list[tuple[str, Document, str]]]:
     docs.sort(key=lambda d: (_ORDER[d.module], d.rank, d.tier is Tier.MEDIA))       # 稳定排序
     groups, size, total = [], BATCH + 1, 0
     for d in docs:
-        t = excerpt(d.text, OWN_DOC if d.tier is Tier.COMPANY else PER_DOC)
+        t = shown(d, OWN_DOC if d.tier is Tier.COMPANY else PER_DOC)
         if not t or total + len(t) > TOTAL:
             continue
         if size + len(t) > BATCH:
