@@ -14,16 +14,16 @@ from datetime import date
 from pathlib import Path
 
 from ir_agent import reading
-from ir_agent.sources.external import Tier
+from ir_agent.sources.external import Tier, norm
 
 POOL, CHAPTER, MORE = 40_000, 12_000, 6_000      # 整份、每章、补写时另给的字数
 _WEIGHT = {"annual": 3, "transcript": 3, "company": 2, "peer_filing": 1}      # 装不下时各类资料每份分到的比例
 # 每类章节用哪几类资料，数字是分到的比例；年报按章节分
 _USES: dict[str, dict[str, int]] = {
-    "industry": {"peer_filing": 2, "annual:industry_view": 3, "annual:core_competency": 2, "annual:business": 2, "transcript": 1},
-    "business": {"annual:business": 3, "annual:core_competency": 2, "annual:mda": 2, "annual:outlook": 2, "transcript": 3, "company": 2},
+    "industry": {"peer_filing": 2, "annual:industry_view": 3, "annual:core_competency": 2, "annual:business": 2, "annual:mda": 1, "transcript": 1},
+    "business": {"annual:business": 3, "annual:core_competency": 2, "annual:mda": 3, "annual:outlook": 2, "transcript": 3, "company": 2},
     "financials": {"annual:outlook": 3, "annual:mda": 3, "annual:market_risk": 1, "transcript": 2, "company": 2},
-    "forecast": {"transcript": 3, "company": 3, "annual:outlook": 2, "annual:mda": 2, "annual:business": 1, "annual:market_risk": 1},
+    "forecast": {"transcript": 3, "company": 3, "annual:outlook": 2, "annual:mda": 3, "annual:business": 1, "annual:market_risk": 1},
     "valuation": {"transcript": 2, "annual:outlook": 1, "annual:mda": 1, "peer_filing": 1},
     "risks": {"annual:risks": 3, "annual:market_risk": 2, "annual:governance": 1, "transcript": 1, "company": 1, "peer_filing": 1},
 }
@@ -48,12 +48,28 @@ class Source:
 
 # ══ 取哪些 ══
 
+def _split(text: str) -> list[str]:
+    """整篇给的资料切成句子，跨行的句子接回来；没有标点的长表格按 `QUOTE_MAX` 字切开。"""
+    flat = re.sub(r"(?<=[\u4e00-\u9fff，、])\s*\n\s*(?=[\u4e00-\u9fff])", "", text)
+    flat = re.sub(r"\s*\n\s*", " ", flat)
+    out = []
+    for s in re.split(r"(?<=[。；！？])|(?<=[.;!?])\s+", flat):
+        s = (s or "").strip()
+        out += [s[i:i + reading.QUOTE_MAX] for i in range(0, len(s), reading.QUOTE_MAX)]
+    return out
+
+
 def sources(corpus, out: Path | None, as_of: date) -> list[Source]:
     """读过的本公司年报各节，和资料库里读过的电话会议、公告、同行年报。没有读过就是空的。"""
-    got = [Source(f"annual:{k}", f"公司年报「{label}」", tuple(qs)) for k, label, qs in reading.annual(out)]
-    seen = set()
+    got, known, seen = [], "", set()
+    for k, label, qs in sorted(reading.annual(out), key=lambda x: x[0] == "mda"):      # 整章里和各节重复的句子只留一次
+        qs = [x for q in qs for x in (_split(q) if len(q) > reading.QUOTE_MAX else [q])]
+        if kept := tuple(q for q in qs if not (k == "mda" and norm(q) in known)):
+            got.append(Source(f"annual:{k}", f"公司年报「{label}」", kept))
+        known += "\n" + "\n".join(map(norm, qs))
     for d in (corpus.docs if corpus is not None else ()):
-        qs = tuple(q for q in getattr(d, "digest", "").split("\n") if q.strip())
+        digest = getattr(d, "digest", "")
+        qs = tuple(_split(digest) if digest == d.text else (q for q in digest.split("\n") if q.strip()))
         group = ch if (ch := getattr(d, "channel", "")) in ("transcript", "peer_filing") else "company" if d.tier is Tier.COMPANY and not d.module else ""
         if qs and group and d.published <= as_of and d.doc_id not in seen:
             seen.add(d.doc_id)

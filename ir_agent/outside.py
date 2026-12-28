@@ -54,8 +54,8 @@ def excerpt(text: str, limit: int = PER_DOC, known: str = "") -> str:
 
 def shown(d: Document, limit: int) -> str:
     """一篇资料给模型看的句子。读过全文的（`reading`），先给挑出的原句，剩下的字数再从全文里摘；核对始终按全文。"""
-    kept, size = [], 0
-    for q in getattr(d, "digest", "").split("\n"):
+    kept, size, digest = [], 0, getattr(d, "digest", "")
+    for q in (digest.split("\n") if digest != d.text else ()):      # 整篇给的没有挑过，照旧从全文里摘
         if re.search(r"\d", q) and size + len(q) <= limit:
             kept.append(q)
             size += len(q)

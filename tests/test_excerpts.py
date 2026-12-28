@@ -36,7 +36,7 @@ def test_只取读过的_网页不进来_未来的不要():
     assert X.sources(None, None, AS_OF) == [] and X.md([]) == ""
 
 
-def _read_annual(tmp_path, text="业务。" * 40):
+def _read_annual(tmp_path, text="业务。" * 4 + "套话。" * 4000):
     secs = SectionSet(code="600519", pages=1, sections={"business": Section("business", "业务情况", "业务", 3, text[:20], True)}, full={"business": text})
     reading.run(lambda p: json.dumps({"quotes": [text[:12]]}, ensure_ascii=False), corpus=None, sections=secs, subject="某公司", out=tmp_path)
     r = SimpleNamespace(period="2025FY", reading_dir=tmp_path, sections=reading.with_sections(secs, tmp_path), corpus=None)
@@ -59,6 +59,16 @@ def test_年报换过以后_旧的原句不再用(tmp_path):
     r.sections = SectionSet(code="600519", pages=1, sections={"business": Section("business", "业务情况", "业务", 3, "新", True)}, full={"business": "新年报"})
     full._save_state(tmp_path, "600519", r, AS_OF, {}, {})
     assert reading.annual(tmp_path) == [] and reading.USED not in json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+
+
+def test_整篇给的资料切成句子_整章和各节重复的只留一次(tmp_path, monkeypatch):
+    whole = "公司产量为 12\n万吨，同比\n增长。\n成本里饲料占大头。Net sales rose. Costs\nfell."
+    [s] = X.sources(_corpus(Document(**{**_doc(1).__dict__, "text": whole, "digest": whole})), None, AS_OF)
+    assert s.quotes == ("公司产量为 12 万吨，同比增长。", "成本里饲料占大头。", "Net sales rose.", "Costs fell.")
+    assert len(X._split("表" * 1500)) == 3
+    monkeypatch.setattr(reading, "annual", lambda out: [("mda", "整章", ["甲事已经说过。" + "乙事只在整章里。" * 90]), ("business", "业务", ["甲事已经说过。"])])
+    got = X.sources(None, tmp_path, AS_OF)
+    assert [s.group for s in got] == ["annual:business", "annual:mda"] and "甲事已经说过。" not in got[1].quotes
 
 
 # ── 装进字数 ──
@@ -134,4 +144,5 @@ def test_挑数字先看原句_再看全文摘句_不重复():
     got = O.shown(d, 200)
     assert got.index("304.5") < got.index("开头 1 句") and got.count("304.5") == 1 and "没有数字" not in got
     assert O.shown(Document(**{**d.__dict__, "digest": ""}), 200) == O.excerpt(text, 200)
+    assert O.shown(Document(**{**d.__dict__, "digest": text}), 200) == O.excerpt(text, 200)      # 整篇给的，照旧
     assert "304.5" in O.shown(d, 25) and "304.5" not in O.excerpt(text, 25)                 # 排在后面的数，以前看不到
