@@ -270,7 +270,7 @@ class FactCatalog:
             + f"   写作 {e.token}"
             + (f"（{e.note}）" if e.note else "")
             for e in rows)
-        return text + (f"\n\n{t}" if self.years is not None and (t := HI.render(self.years)) else "")
+        return text + (f"\n\n{t}" if self.years is not None and (t := HI.render(HI.only(self.years, self.entries))) else "")
 
 
 # 占位符契约的纪律说明 —— **全流程唯一一份**。

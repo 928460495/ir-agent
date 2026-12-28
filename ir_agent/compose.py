@@ -163,6 +163,8 @@ _USES = {"industry": {"macro", "external"}, "business": {"segment", "external", 
 
 def _group(e) -> str:
     """这条事实属于哪一类；空串 = 每章都给（核心指标、行业、同行，以及认不出的）。"""
+    if getattr(e, "in_table", False):       # 十年数据的年份表（`history`）整张归一类，营收这种核心指标的往年数也在内
+        return "history"
     for name, heads in _GROUPS:
         if e.key.startswith(heads):
             return name
@@ -171,9 +173,12 @@ def _group(e) -> str:
 
 def facts_for(cat: FactCatalog, kind: str) -> str:
     """本章的事实清单：用得到的给数值，其余只列名称和占位符。少给的是数值，不是引用的权利。"""
-    use, rest = [], {}
+    use, rest, years = [], {}, {}
     for e in cat.entries:
         if (g := _group(e)) and g not in _USES[kind]:
+            if e.in_table:                                 # 一项几个年份，只写一个占位符，不逐年列
+                years.setdefault((e.key, e.label), e.token)
+                continue
             rest.setdefault((e.key, e.label), []).append(e.token)
         else:
             use.append(e)
@@ -181,6 +186,9 @@ def facts_for(cat: FactCatalog, kind: str) -> str:
     if rest:
         text += ("\n**其余事实**（这一章多半用不到，只列名称；要用照样写占位符，但看不到数值就不要对大小下判断）\n"
                  + "\n".join(f"  {label}：{'、'.join(ts)}" for (_, label), ts in rest.items()) + "\n")
+    if years:
+        text += ("\n**往年数据**（多数有近十年；这一章多半用不到，只列一个年份的写法，引别的年份只改年份）\n  "
+                 + "；".join(f"{label} {t}" for (_, label), t in years.items()) + "\n")
     return text
 
 

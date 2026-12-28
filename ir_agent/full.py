@@ -4975,7 +4975,8 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         if out is not None:
             citable.save(r.ledger, Path(out))
         evidence = cat.evidence
-        cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of, extra_periods=_catalog_periods(r))
+        cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of, extra_periods=_catalog_periods(r),
+                                      history=True)
         cat.evidence = evidence
     # 前序材料包（spec 5.8）：撰写者与辩论三方、回写拿**同一份**（研报阶段：门①②③ 全部文件）。
     # 材料是增益，读不出来不能毙掉研报 —— 退回只给简报的旧行为并如实说明。

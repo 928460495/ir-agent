@@ -242,6 +242,17 @@ def _segments(led, period: str, as_of: date) -> list[Row]:
     return sorted(got.values(), key=lambda r: (name(r).split(".")[0] == "geo", -last(name(r)), name(r), r.key.startswith(SEG_GM)))
 
 
+def only(t: Table, entries) -> Table:
+    """只留这些清单条目用得到的行和年份：按章挑事实、只给引用过的事实时，表跟着变小。"""
+    have, rows = {(e.key, e.period) for e in entries}, []
+    keys = {e.key for e in entries if e.in_table}
+    for r in t.rows:
+        if r.key in keys:
+            rows.append(Row(r.key, r.label, {p: f for p, f in r.cells.items() if (r.key, p) in have}, r.gaps))
+    pers = [p for p in t.periods if any(p in r.cells for r in rows)]
+    return Table(pers, rows, {p: m for p, m in t.marks.items() if p in pers})
+
+
 def _cell(f: Fact | None) -> str:
     if f is None:
         return "—"
@@ -266,7 +277,7 @@ def render(t: Table) -> str:
     if not t.rows:
         return ""
     unit = next((f.unit for r in t.rows for f in r.cells.values() if f.unit in ("元", "美元")), "元")
-    out = [f"**最近 {len(t.periods)} 年数据**（只供引用和画图；金额单位亿{unit}。行末是引用写法的例子，引别的年份只改年份，"
+    out = [f"**{t.periods[0][:4]}–{t.periods[-1][:4]} 年数据**（只供引用和画图；金额单位亿{unit}。行末是引用写法的例子，引别的年份只改年份，"
            "例如把 2019FY 改成 2020FY；「—」的年份没有数，不能引用）",
            "｜".join(["指标", *(p[:4] for p in t.periods), "写作"])]
     for r in t.rows:

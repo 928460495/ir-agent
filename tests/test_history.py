@@ -150,3 +150,36 @@ def test_引用区换一批不能带别的前缀():
     history.attach(led, "2025FY", AS_OF)
     with pytest.raises(ValueError):
         citable.cites(led).rebuild("cite.seg_", [citable.find(led, "cite.hist.roe", "2020FY")])
+
+
+# ── 分章写作按章挑事实时 ────────────────────────────────────────
+
+def test_用得到的章给整张表_用不到的章每项只列一个写法():
+    from ir_agent import compose
+    cat = FactCatalog.from_ledger(_led(), "2025FY", AS_OF, history=True)
+    full, short = compose.facts_for(cat, "financials"), compose.facts_for(cat, "risks")
+    assert "2016–2025 年数据" in full and "往年数据" not in full
+    assert "2016–2025 年数据" not in short and short.count("[[cite.hist.roe@") == 1
+    line = next(x for x in full.splitlines() if x.startswith("营业收入｜"))
+    assert line.count("｜") == 11 and "—" not in line                       # 报告期那一年也在表里
+
+
+def test_只列引用过的事实时表也只剩引用过的():
+    from ir_agent import compose
+    cat = FactCatalog.from_ledger(_led(), "2025FY", AS_OF, history=True)
+    text = compose.facts_in(cat, "净资产收益率 [[cite.hist.roe@2018FY]]，营收 [[revenue@2025FY]]")
+    assert "指标｜2018｜写作" in text and "净资产收益率｜" in text and "毛利率｜" not in text
+    assert "年数据" not in compose.facts_in(cat, "营收 [[revenue@2025FY]]")
+
+
+def test_写作输入存下再读回_年份表不变(tmp_path):
+    from ir_agent import write_inputs as W
+    led = _led()
+    cat = FactCatalog.from_ledger(led, "2025FY", AS_OF, history=True)
+    back = FactLedger()
+    for f in W._all_facts(led):
+        back.put(W._fact_in(W._fact_out(f)))
+    for c in citable.cites(led):
+        citable.cites(back).add(citable.Cite.from_json(c.to_json()))
+    again = FactCatalog.from_ledger(back, "2025FY", AS_OF, history=True)
+    assert again.render_for_prompt() == cat.render_for_prompt()
