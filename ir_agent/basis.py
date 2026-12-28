@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 
+from ir_agent import citable
 from ir_agent.citation import REF_RE
 from ir_agent.ledger import FactLedger, LookAheadError
 # 引文核验的规范化只有一份实现，在 sources/external.py —— 本文件的
@@ -140,7 +141,7 @@ def validate(
             m = REF_RE.fullmatch(b.ref)
             key, period = m.group(2), m.group(3)
             try:
-                ledger.get(key, period, as_of=as_of)
+                citable.lookup(ledger, key, period, as_of)
             except (KeyError, LookAheadError):
                 problems.append(
                     f"依据引用的事实 {key}@{period} 在账本中不存在或该时点不可得。")

@@ -61,6 +61,8 @@ class FactLedger:
 
     def __init__(self) -> None:
         self._facts: dict[tuple[str, str], list[Fact]] = {}
+        # 只供引用、不进估值的数字（`citable.Cites`）。`get` 不看它：算数的代码取不到这里的数
+        self.cites = None
 
     def put(self, fact: Fact) -> Fact:
         bucket = self._facts.setdefault((fact.key, fact.period), [])

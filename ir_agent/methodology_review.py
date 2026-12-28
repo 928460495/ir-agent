@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from itertools import combinations
 
+from ir_agent import citable
 from ir_agent import sentences as S
 
 LEVELS = ("通过", "提醒", "致命", "待采集")
@@ -444,7 +445,7 @@ def annotate_quotes(verdicts: list[Verdict], *, hay: str, ledger, as_of, draft: 
                 notes.append(f"引文「{q[:20]}」在语料、年报与所审稿子里找不到")
         for key, per in _REF.findall(v.why):
             try:
-                ledger.get(key, per, as_of=as_of)
+                citable.lookup(ledger, key, per, as_of)
             except Exception:                              # noqa: BLE001
                 notes.append(f"[[{key}@{per}]] 账本里没有")
         out.append(replace(v, quote_note="；".join(notes)))

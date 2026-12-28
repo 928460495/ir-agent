@@ -24,6 +24,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Callable
 
+from ir_agent import citable
 from ir_agent.citation import (
     REF_RE,
     UnresolvedReferenceError,
@@ -32,6 +33,7 @@ from ir_agent.citation import (
     format_value,
     render,
 )
+from ir_agent.labels import source_label
 from ir_agent.ledger import Fact, FactLedger, LookAheadError
 
 Client = Callable[[str], str]
@@ -161,6 +163,26 @@ class CatalogEntry:
     # `render_for_prompt`）。
     unit: str = ""
     raw: str = ""
+    # 统一字段（`citable`）。账本事实填得出的都填，原文等只有引用区的数字才有。
+    kind: str = ""                      # 公司披露 / 代码计算 / 外部引用 / 预测
+    entity: str = ""
+    basis: str = ""
+    currency: str = ""
+    source: str = ""
+    source_id: str = ""
+    locator: str = ""
+    quote: str = ""
+    data_date: date | None = None
+    disclosed: date | None = None
+    verified: bool | None = None
+    formula: str = ""
+    derived_from: tuple[str, ...] = ()
+    changes: tuple[str, ...] = ()
+    note: str = ""                      # 提示词里跟在数字后面的说明；账本事实留空
+
+    @property
+    def id(self) -> str:
+        return f"{self.key}@{self.period}"
 
 
 @dataclass
@@ -194,7 +216,20 @@ class FactCatalog:
                 # 三段式的 source_id 含时间戳，既冗长又跨运行失效。
                 key=key, period=per, token=f"[[{canonical}@{per}]]",
                 label=catalog_label(key),
-                display=format_value(f), unit=f.unit, raw=f"{f.value:f}"))
+                display=format_value(f), unit=f.unit, raw=f"{f.value:f}",
+                kind=(kind := citable.ledger_kind(f)).value,
+                entity="本公司" if kind is citable.Kind.DISCLOSED else "",
+                basis={"parent": "归母", "total": "全口径"}.get(f.basis or "", ""),
+                currency=f.currency or "", source=source_label(f.source_id), source_id=f.source_id,
+                disclosed=f.as_of, derived_from=tuple(f.derived_from)))
+        # 引用区：只供引用、不进估值的数字。没有时清单与从前逐字相同
+        for c in (ledger.cites.visible(as_of) if getattr(ledger, "cites", None) else ()):
+            entries.append(CatalogEntry(
+                key=c.key, period=c.period, token=c.token, label=c.label, display=format_value(c.fact),
+                unit=c.unit, raw=f"{c.value:f}", kind=c.kind.value, entity=c.entity, basis=c.basis,
+                currency=c.currency or "", source=c.source, source_id=c.source_id, locator=c.locator, quote=c.quote,
+                data_date=c.data_date, disclosed=c.disclosed, verified=c.verified, formula=c.formula,
+                derived_from=c.derived_from, changes=c.changes, note=c.describe()))
         return cls(entries=entries, ledger=ledger, as_of=as_of)
 
     @property
@@ -206,11 +241,12 @@ class FactCatalog:
         原值 ×100 的百分数，而方法论预研据以声明因子单位、代码取基期值时用原值；
         只看到百分数会把单位声明成 pp/% 再除一次 100（中国巨石 2026-10-18 试跑）。
         """
-        w = max((len(e.label) for e in self.entries), default=8)
+        w = max((len(e.label) for e in self.entries if not e.note), default=8)
         return "\n".join(
             f"  {e.label:<{w}}  {e.display:>14}"
             + (f"（账本原值 {_trim(e.raw)}）" if e.unit == "ratio" else "")
             + f"   写作 {e.token}"
+            + (f"（{e.note}）" if e.note else "")
             for e in self.entries)
 
 
