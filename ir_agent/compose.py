@@ -265,9 +265,18 @@ def _chart_bad(text: str, charts: list, must: bool = False) -> list[str]:
     if mod is None:
         return ["这次没有图表可用，去掉图表标记"] if "{{图" in text else []
     bad = list(mod.check(text, charts))
-    if must and (miss := [c.id for c in charts if not re.search(rf"\{{\{{图:{re.escape(c.id)}[|}}]", text)]):
+    if must and (miss := [c.id for c in charts if c.id not in {m.group(1) for m in mod.MARK.finditer(text)}]):
         bad.append(f"漏了安排给这一章的图：{'、'.join(miss)}")
     return bad
+
+
+def _refs(refs: list[str]) -> str:
+    """图里的数字按指标归拢：每个指标写最近一期的占位符，几期就注明几期。"""
+    by: dict[str, list[str]] = {}
+    for r in refs:
+        key, period = r.split("@")
+        by.setdefault(key, []).append(period)
+    return "、".join(f"[[{k}@{max(ps)}]]" + (f"（{min(ps)} 起 {len(ps)} 期）" if len(ps) > 1 else "") for k, ps in by.items())
 
 
 def _chart_menu(charts: list) -> str:
@@ -439,7 +448,7 @@ def _chapter_prompt(t: dict, i: int, base: str, material: str, valuation: str, c
     pics = "" if not charts else (
         "- 这一章要放下面的图。在讲到它的那一段之后单独写一行 `{{图:编号|标题}}`，标题写这张图说明了什么，不写数字；"
         "前后的文字要解释图里的变化，不逐点复述。\n"
-        + "\n".join(f"  - {c.id}：{c.title}，用到 {'、'.join(f'[[{r}]]' for r in c.refs[:12])}{'等' if len(c.refs) > 12 else ''}" for c in charts)
+        + "\n".join(f"  - {c.id}：{c.title}，用到 {_refs(c.refs)}" for c in charts)
         + "\n")
     return (f"你是分析师，负责研报中的一章。其他章节由别人同时写，你只写自己这一章。\n\n{PLACEHOLDER_RULES}\n{STYLE}\n"
             f"**整份研报的论点和分工**\n{thesis_md(t)}\n\n"

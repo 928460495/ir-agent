@@ -42,7 +42,7 @@ def _prev_word(buf: str) -> str:
 # 否则旧句号会指到别的句子上。2 = 2026-12-21 标题行整行一句、粗体收尾归上一句。
 SPLIT_VERSION = 2
 
-CHART = re.compile(r"\s*\{\{图:")              # 图表标记行（`charts.MARK`）：整行一句，改稿不许动
+CHART = re.compile(r"\s*\{\{图[:：]")            # 图表标记行（`charts.MARK`）：整行一句，改稿不许动
 _HEADING = re.compile(r"\s{0,3}(#{1,6})(?:\s|$)")
 
 
