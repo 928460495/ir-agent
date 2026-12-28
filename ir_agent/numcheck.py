@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 
+from ir_agent import citable
 from ir_agent.citation import REF_RE, _LABELS
 
 # 增长率、百分比换算里的常数，原文不会写；计划层面的决定
@@ -278,7 +279,7 @@ def ref_values(text: str, ledger, as_of) -> dict[str, Decimal]:
         return out
     for m in REF_RE.finditer(text or ""):
         try:
-            v = Decimal(ledger.get(m.group(2), m.group(3), as_of).value)
+            v = Decimal(citable.lookup(ledger, m.group(2), m.group(3), as_of).value)
         except Exception:      # 账本里没有 / 未来函数：占位符本身的合法性不归这里管
             continue
         if v.is_finite():      # NaN / 无穷不能参与重算，当取不到（终审 M2）

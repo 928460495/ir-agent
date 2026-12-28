@@ -71,6 +71,10 @@ class AuditResult:
         for n in self.footnotes:
             lines.append(f"| {n.display} | {n.key}@{n.period} | {n.source_id} "
                          f"| {n.as_of.isoformat()} | {n.method} |")
+        cited = [n for n in self.footnotes if n.origin]
+        if cited:
+            lines += ["", "引用资料的出处：", ""]
+            lines += [f"- {n.label}（{n.period}）：{n.origin}" for n in cited]
         if self.missing_snapshots:
             # 去重后再列。这张表按脚注逐条追加，实跑里 em_macro 重复
             # 7 次、eastmoney_report 重复 13 次，照抄只会刷屏——读者要

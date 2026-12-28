@@ -503,17 +503,20 @@ def _restore_openweb(r, out: Path) -> list[str]:
 
     按模块落盘（spec 2026-11-21-staged-collection §3）：按 宏观 → 战略 → 产业链 的顺序读回
     `openweb_<模块>.json`；一个模块文件都没有时（改动前的产物）退回读整份 `openweb.json`。"""
+    from ir_agent import citable
     from ir_agent.sources import openweb
     from ir_agent.sources.external import Corpus
 
+    # 引用区里的外部数字出自这些文档，跟着一起读回
+    cited = citable.load(r.ledger, out) if getattr(r, "ledger", None) is not None else []
     files = [(m, out / f"openweb_{m}.json") for m in openweb.MODULES]
     if not any(f.exists() for _, f in files):
-        return _restore_openweb_legacy(r, out)
+        return cited + _restore_openweb_legacy(r, out)
     from ir_agent import macro_track as MT
     if r.corpus is None:
         r.corpus = Corpus(as_of=r.as_of)
     code = getattr(r, "code", "") or ""
-    notes: list[str] = []
+    notes: list[str] = list(cited)
     for m, f in files:
         label = _MODULE_SHORT[m]
         if not f.exists():

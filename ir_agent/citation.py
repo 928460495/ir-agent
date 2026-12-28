@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from ir_agent import citable
 from ir_agent.ledger import Fact, FactLedger
 
 # 两种写法都支持:
@@ -36,6 +37,8 @@ class Footnote:
     as_of: date
     method: str
     display: str = ""      # 该引用在正文中渲染成的字符串
+    label: str = ""        # 引用区的数字：中文名与来源说明（`citable.Cite`）；账本事实留空
+    origin: str = ""
 
     def text(self) -> str:
         return (
@@ -81,7 +84,7 @@ def render(
     def _sub(m: re.Match[str]) -> str:
         source_id, key, period = m.group(1), m.group(2), m.group(3)
         try:
-            fact = ledger.get(key, period, as_of=as_of)
+            fact = citable.lookup(ledger, key, period, as_of)
         except KeyError as e:
             raise UnresolvedReferenceError(
                 f"账本中没有 {key}@{period}，但正文引用了它。"
@@ -98,10 +101,12 @@ def render(
         ident = (fact.source_id, key, period)
         if ident not in seen:
             seen[ident] = len(seen) + 1
+            cite = citable.find(ledger, key, period)
             notes.append(Footnote(
                 marker=seen[ident], key=key, period=period,
                 source_id=fact.source_id, as_of=fact.as_of,
                 method=fact.method.value, display=format_value(fact),
+                label=cite.label if cite else "", origin=cite.origin if cite else "",
             ))
         return format_value(fact)
 
@@ -231,7 +236,7 @@ def resolves(placeholder: str, ledger: FactLedger, as_of: date) -> bool:
     if m is None:
         return False
     try:
-        ledger.get(m.group(2), m.group(3), as_of=as_of)
+        citable.lookup(ledger, m.group(2), m.group(3), as_of)
     except Exception:                                        # noqa: BLE001
         return False
     return True
@@ -297,7 +302,7 @@ def share_doubts(fields: dict[str, str], ledger: FactLedger, as_of: date) -> lis
                 continue
             m = refs[0]
             try:
-                fact = ledger.get(m.group(2), m.group(3), as_of=as_of)
+                fact = citable.lookup(ledger, m.group(2), m.group(3), as_of)
             except Exception:                                # noqa: BLE001
                 continue
             if getattr(fact, "currency", None):
@@ -329,7 +334,7 @@ def audit_unit_duplication(body: str, ledger: FactLedger,
     out: list[str] = []
     for m in REF_RE.finditer(body):
         try:
-            fact = ledger.get(m.group(2), m.group(3), as_of=as_of)
+            fact = citable.lookup(ledger, m.group(2), m.group(3), as_of)
         except Exception:                                    # noqa: BLE001
             continue
         shown = format_value(fact)

@@ -21,7 +21,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from ir_agent import mdview
+from ir_agent import citable, mdview
 from ir_agent.citation import REF_RE, format_value
 from ir_agent.labels import fact_label, source_label
 from ir_agent.ledger import LookAheadError
@@ -33,7 +33,7 @@ _MISSING = "（账本未取到）"
 def _lookup(m: re.Match[str], ledger, as_of: date):
     source_id, key, period = m.group(1), m.group(2), m.group(3)
     try:
-        fact = ledger.get(key, period, as_of=as_of)
+        fact = citable.lookup(ledger, key, period, as_of)
     except (KeyError, LookAheadError):
         return None
     if source_id is not None and fact.source_id != source_id:
@@ -119,18 +119,22 @@ def render_readable(text: str, ledger, as_of: date) -> tuple[str, dict[str, str]
         ident = (fact.source_id, fact.key, fact.period)
         if ident not in seen:
             seen[ident] = str(len(seen) + 1)
-            notes[seen[ident]] = note_text(fact.key, fact.period, fact.source_id, fact.as_of, fact.method.value)
+            cite = citable.find(ledger, fact.key, fact.period)
+            notes[seen[ident]] = note_text(fact.key, fact.period, fact.source_id, fact.as_of, fact.method.value,
+                                           label=cite.label if cite else "", origin=cite.origin if cite else "")
         return f"{_display(m, fact, text)}[^{seen[ident]}]"
 
     return REF_RE.sub(_sub, text), notes
 
 
-def note_text(key: str, period: str, source_id: str, as_of, method: str) -> str:
+def note_text(key: str, period: str, source_id: str, as_of, method: str, *, label: str = "", origin: str = "") -> str:
     """来源说明：中文在前，内部键与 source_id 在后（反查要用）。"""
     how = {"reported": "披露值", "computed": "计算值"}.get(str(method), str(method))
-    name = fact_label(key)
+    if origin and str(method) in ("extracted", "estimated"):
+        how = {"extracted": "引用原文", "estimated": "预测值"}[str(method)]
+    name = label or fact_label(key)
     head = f"{name}（{period}）· " if name else ""
-    return (f"{head}来源 {source_label(source_id)} · 披露日 {as_of.isoformat()} · {how}"
+    return (f"{head}来源 {origin or source_label(source_id)} · 披露日 {as_of.isoformat()} · {how}"
             f" · {key}@{period} · {source_id}")
 
 
