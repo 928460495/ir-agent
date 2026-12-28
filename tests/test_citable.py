@@ -175,7 +175,7 @@ def test_写作输入文件带上引用区(tmp_path):
     from ir_agent import write_inputs as W
     from ir_agent.attribution import Evidence
     r = SimpleNamespace(code="600183", period="2025FY", as_of=AS_OF, ledger=_ledger(ROW), quotes=None, store=None)
-    r.anchor_y1 = (D("0.0814"), D("0.6267"))
+    r.anchor_y1 = (Decimal("0.0814"), Decimal("0.6267"))
     W.save(tmp_path, r, W.Texts(brief="简报", valuation="估值"), Evidence(corpus=None), None)
     assert W.load(tmp_path).anchor_y1 == r.anchor_y1
     back = W.load(tmp_path)
