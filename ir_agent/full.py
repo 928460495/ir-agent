@@ -1538,7 +1538,7 @@ def _debate_banner(debate_md: str, dnote: str) -> str:
     不进裸数字审计；阅读版与看板都由 report.md 生成，随之带上。"""
     if debate_md:
         return ""
-    why = (dnote or "").splitlines()[0] if dnote else "多空辩论未完成 —— 正文**未经证伪环节**"
+    why = (dnote or "").splitlines()[0] if dnote else "多空辩论没有完成，正文的判断没有经过质疑"
     return f"> ⚠ **本研报未经成稿多空辩论。** {why}\n\n"
 
 
@@ -1589,7 +1589,7 @@ def _debate_and_revise(cat, body: str, client, period: str, materials: str = "",
         # 材料包未生成 / 降级的说明不能跟着丢：辩论没跑成时它们没有辩论记录可进，就进这条说明
         return body, 0, "", "\n".join([
             f"多空辩论未完成（{str(e)[:160]}）—— "
-            "正文**未经证伪环节**，其结论未被交叉质疑过，阅读时请留意",
+            "正文的结论**没有经过质疑**，阅读时请留意",
             *(material_notes or [])])
 
     # 材料包降级 / 未生成的说明与放宽审计同一通道，进辩论记录（spec 2026-12-03 a-4）
@@ -3082,7 +3082,7 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
         info.append("**从第二年起，毛利率的合成基期已从年报基期改为"
                     "锚定后的首年水平**，不能用年报基期加累计变化手算复现")
     if unverified:
-        says.append("部分 DCF 判断项的依据**未能逐字核验**——出处是转述"
+        says.append("部分 DCF 估值假设的依据**未能逐字核验**——出处是转述"
                     "而非原文引用")
     if estimated:
         says.append("部分驱动因子**没有任何数据支撑、取值是估计**（该因子"
@@ -3094,10 +3094,10 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
         says.append("首年锚定毛利率**超出已公布与可比季度的范围**，估值一节须写明首年数字待核对")
     parts: list[str] = []
     if says:
-        parts.append("**注意：以下关于判断项的保留必须写进估值一节**（具体"
+        parts.append("**注意：以下关于估值假设的保留必须写进估值一节**（具体"
                      "条目见待核实清单 assumptions.md 上的逐行标注）："
                      + "；".join(says)
-                     + "。不要把它们写得与有确凿出处的判断项同等确定。")
+                     + "。不要把它们写得与有确凿出处的估值假设同等确定。")
     if info:
         parts.append("**估值一节还需如实说明**：" + "；".join(info) + "。")
     if (known := getattr(a, "disclosed", None)):     # 对照表在附录；正文只交代口径，不带数字（第二批第 2 项）
@@ -3109,7 +3109,7 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
         parts.append("**护城河与长期假设对照有疑点，列在附录**：估值一节要交代长期超额回报、稳态利润率凭什么成立。")
     prompt_line = "".join(parts)
 
-    body: list[str] = ["", "---", "", "## ⚠ 判断项依据核验", ""]
+    body: list[str] = ["", "---", "", "## ⚠ 估值假设依据核验", ""]
     if handed:
         from ir_agent import handoff as H
         body += H.lines(handed, a.handoff_rows) + [""]
@@ -3141,14 +3141,14 @@ def _assumption_caveats(a, anchor_note: str = "", *, anchor_doubt: str = "",
     if tested:
         body += [f"历史回算：{tested}。回算过的也只说明公式与口径对得上，不说明预测得准。", ""]
     if unverified:
-        body += [f"另有 {len(unverified)} 项判断项的依据**未能在来源里逐字"
+        body += [f"另有 {len(unverified)} 项估值假设的依据**未能在来源里逐字"
                  "核验**（已在 assumptions.md 上逐行标注，人工批准时可见）：",
                  "", "、".join(unverified), ""]
     # 这段讲的是转述与估计，只剩锚定时对不上号，不能照印。
     if unverified or estimated:
         body += ["这是一次有意的取舍：因子分解的依据允许转述、允许在确实没有"
                  "数据时给出估计，换来分解能真正跑通；代价是上述条目无法被逐字"
-                 "反查。请据此调整对相应判断项的信任度——它们未必错，但没有"
+                 "反查。请据此调整对相应估值假设的信任度——它们未必错，但没有"
                  "原文或数据替它们背书。", ""]
     if len(body) <= 6:                       # 只有标题（只剩首年锚定这条说明）：附录不留空节
         return prompt_line, ""
@@ -4925,7 +4925,7 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
 
     `head`、`appendix`（研报首尾由代码写的部分）只随写作输入一起存下，这里不拼。
     `freeze_only`：存下写作输入就返回，不调模型。"""
-    from ir_agent import compose, final_review, materials, review_prompts, revision, shared, write_inputs
+    from ir_agent import citable, compose, final_review, materials, outside, parallel, review_prompts, revision, shared, write_inputs
     from ir_agent.analyst import FactCatalog, write_body
 
     flow = compose.flow()    # 写错了在花钱之前就报
@@ -4951,6 +4951,22 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     if freeze_only:
         return None, 0.0, "", "", ""
     client = _client_for(out, "value", model=model)
+    if flow == compose.CHAPTERS:      # 外部数字先进引用区，清单、辩论、改稿、终审、脚注才看得到同一份
+        try:
+            got = outside.collect(r, client, code=code, model=models.resolve(model, "default"),
+                                  store=parallel.Store(Path(out) / compose.STORE) if out is not None else None)
+        except ClaudeCliError as e:
+            return None, client.total_cost_usd, f"完整研报（挑外部数字时中断，{e.__class__.__name__}: {str(e)[:160]}）", "", ""
+        if ck_notes is not None:
+            ck_notes.append(got.note())
+    else:
+        outside.clear(r.ledger)       # 旧写法不用；上次分章写留下的也不能混进来
+    if getattr(r.ledger, "cites", None) is not None:
+        if out is not None:
+            citable.save(r.ledger, Path(out))
+        evidence = cat.evidence
+        cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of, extra_periods=_catalog_periods(r))
+        cat.evidence = evidence
     # 前序材料包（spec 5.8）：撰写者与辩论三方、回写拿**同一份**（研报阶段：门①②③ 全部文件）。
     # 材料是增益，读不出来不能毙掉研报 —— 退回只给简报的旧行为并如实说明。
     try:

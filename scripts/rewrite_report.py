@@ -7,7 +7,10 @@
     python scripts/rewrite_report.py write 试跑/KO-固定 试跑/KO-旧写法 --flow single --paid
     python scripts/rewrite_report.py write 试跑/KO-固定 试跑/KO-新写法 --flow chapters --paid
 
-两条命令都先把目录整份复制到新位置，原来的产物目录一个字不动；新位置已经有东西就拒绝。
+    # 给两份成稿打分（调用模型，花额度）：不告诉模型哪份新哪份旧，两种先后顺序各打一次
+    python scripts/rewrite_report.py score 试跑/KO-旧写法 试跑/KO-新写法 --out 试跑/KO-打分.json --paid
+
+前两条命令都先把目录整份复制到新位置，原来的产物目录一个字不动；新位置已经有东西就拒绝。
 `write` 中途断了（例如额度用完），原命令加 `--resume` 接着写。写完另存一份 `试跑记录.json`：
 代码版本、模型、花费、用时、字数，和材料有没有变过。
 """
@@ -29,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from ir_agent import compose, full, models, write_inputs      # noqa: E402
+from ir_agent.analyst import AnalystRefused                   # noqa: E402
 from ir_agent.audit import audit                              # noqa: E402
 
 RECORD = "试跑记录.json"
@@ -120,22 +124,50 @@ def write(src: Path, dst: Path, model=None, *, resume: bool = False) -> dict:
     return rec
 
 
+def score(a: Path, b: Path, out: Path, model=None) -> dict:
+    """a、b 是产物目录或 .md 文件。模型与终审相同，用 `--model-for final_report=…` 换。"""
+    from ir_agent import score as SC
+    if out.exists():
+        raise SystemExit(f"{out} 已经有了，请换一个文件名")
+    texts = []
+    for p in (a, b):
+        f = p / full.REPORT if p.is_dir() else p
+        if not f.exists():
+            raise SystemExit(f"没有 {f}")
+        texts.append(f.read_text(encoding="utf-8"))
+    name = models.resolve(model, "final_report")
+    if name == models.OFF:
+        raise SystemExit("打分要用模型，final_report 不能写 none")
+    client = full.make_client(model=name)
+    rec = {"files": {"a": str(a), "b": str(b)}, "model": name, "chars": {k: chars(SC.body_of(t)) for k, t in zip("ab", texts)},
+           **SC.compare(*texts, client)}
+    rec["cost_usd"] = round(client.total_cost_usd, 4)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+    return rec
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="固定数据与估值，只重写研报")
     sub = p.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("freeze", help="重新建模并存下写作输入（不调模型）")
     w = sub.add_parser("write", help="用存下的输入写研报（调用模型）")
+    s = sub.add_parser("score", help="给两份成稿打分（调用模型）")
+    s.add_argument("a", type=Path)
+    s.add_argument("b", type=Path)
+    s.add_argument("--out", type=Path, required=True, help="结果写到哪个 json")
     for x in (f, w):
         x.add_argument("src", type=Path)
         x.add_argument("dst", type=Path)
     f.add_argument("--approved-by", required=True, help="判断项的批准人")
     f.add_argument("--snapshots", default="snapshots")
-    w.add_argument("--paid", action="store_true", help="确认这次会调用模型、花额度")
+    for x in (w, s):
+        x.add_argument("--paid", action="store_true", help="确认这次会调用模型、花额度")
+        x.add_argument("--model", default=None)
+        x.add_argument("--model-for", metavar="角色=模型", action="append", default=None)
     w.add_argument("--resume", action="store_true", help="接着写上次没写完的 dst")
     w.add_argument("--flow", choices=(compose.SINGLE, compose.CHAPTERS), default=None,
                    help=f"single 一次写完，chapters 分章写；不给时看环境变量 {compose.ENV}")
-    w.add_argument("--model", default=None)
-    w.add_argument("--model-for", metavar="角色=模型", action="append", default=None)
     a = p.parse_args(argv)
     try:
         if a.cmd == "freeze":
@@ -144,10 +176,17 @@ def main(argv: list[str] | None = None) -> int:
         if not a.paid:
             print("这一步会调用模型、花额度。确认后加上 --paid 再运行。", file=sys.stderr)
             return 2
+        choice = models.parse(a.model, a.model_for, None)
+        if a.cmd == "score":
+            rec = score(a.a, a.b, a.out, choice)
+            for k in "ab":
+                print(f"{rec['files'][k]}：{rec[k]['total']:g} 分（满分 20），{rec['chars'][k]} 字")
+            print(("两次先后顺序结论一致" if rec["stable"] else "两次先后顺序结论不一致，差距在误差之内") + f"，{rec['cost_usd']} 美元")
+            return 0
         if a.flow:
             os.environ[compose.ENV] = a.flow
-        rec = write(a.src, a.dst, models.parse(a.model, a.model_for, None), resume=a.resume)
-    except write_inputs.InputsError as e:
+        rec = write(a.src, a.dst, choice, resume=a.resume)
+    except (write_inputs.InputsError, AnalystRefused) as e:
         print(str(e), file=sys.stderr)
         return 2
     if rec["error"]:
