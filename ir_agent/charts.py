@@ -19,6 +19,8 @@ from pathlib import Path
 
 from ir_agent import citable
 from ir_agent import history as HI
+from ir_agent.labels import source_label
+from ir_agent.ledger import LookAheadError, Method
 
 FILE = "charts.json"
 VERSION = 1
@@ -71,6 +73,7 @@ class Chart:
     spans: list[Span] = field(default_factory=list)
     line: dict | None = None                     # 参考线：{"name", "value", "ref"}
     notes: list[str] = field(default_factory=list)
+    source: str = ""                             # 图下的资料来源，一句话
 
     @property
     def refs(self) -> list[str]:
@@ -115,6 +118,32 @@ def _latest(ledger, key: str, as_of: date):
     """分析时点前最新一期。估值结果的期间是建模日，不是年度。"""
     got = [f for (k, _), fs in ledger._facts.items() if k == key for f in fs if f.as_of <= as_of]      # noqa: SLF001
     return max(got, key=lambda f: (f.as_of, f.period), default=None)
+
+
+def _source(ledger, c: Chart, as_of: date) -> str:
+    """图下的资料来源：数字最初从哪里取的；有自己算的就写明。"""
+    names, own, todo, done = [], False, list(c.refs), set()
+    while todo:
+        ref = todo.pop(0)
+        if ref in done:
+            continue
+        done.add(ref)
+        key, per = ref.split("@")
+        if key.startswith("valuation.") and key != "valuation.price":
+            own = True
+            continue
+        try:
+            f = citable.lookup(ledger, key, per, as_of)
+        except (KeyError, LookAheadError):
+            continue
+        if f.method is Method.COMPUTED:
+            own = True
+            todo += [r for r in f.derived_from if r.count("@") == 1]
+            continue
+        cite = citable.find(ledger, key, per)
+        names.append(cite.source if cite else source_label(f.source_id))
+    names = list(dict.fromkeys(n for n in names if n))
+    return "资料来源：" + "、".join([*names, *(["本报告计算"] if own else [])]) if names or own else ""
 
 
 def _build(ledger, period: str, as_of: date) -> tuple[list[Chart], dict[str, str]]:
@@ -184,6 +213,8 @@ def _build(ledger, period: str, as_of: date) -> tuple[list[Chart], dict[str, str
         out.append(c)
     else:
         why["summary_table"] = f"营业收入不足 {MIN_YEARS} 年"
+    for c in out:
+        c.source = _source(ledger, c, as_of)
     return out, why
 
 
@@ -301,16 +332,22 @@ def from_json(d: dict) -> list[Chart]:
 # ── 画图（看板用；网站页面自己画） ─────────────────────────────
 
 W, LEFT, RIGHT = 720, 64, 16
+NAMED = 132                      # 折线末端直接写名称和数值时，右边留的宽度
 CSS = """
-.chart{--c1:#257de0;--c2:#f47230;--c3:#00b894;--grid:#e7e7e7;--axis:#c2c2c2;--cs:var(--card);margin:18px 0 22px}
-@media(prefers-color-scheme:dark){.chart{--c1:#338ced;--c2:#e76624;--c3:#00a888;--grid:#303030;--axis:#474747}}
-.chart figcaption b{display:block;font-size:1rem}.chart figcaption span,.chart .cn{color:var(--dim);font-size:.8rem}
+.chart{--c1:#24589c;--c2:#d9703a;--c3:#2f9e8f;--grid:#e7e7e7;--axis:#c2c2c2;--cs:var(--card);margin:18px 0 22px}
+@media(prefers-color-scheme:dark){.chart{--c1:#5b8fd9;--c2:#d9743f;--c3:#2a9d8a;--grid:#303030;--axis:#474747}}
+.chart figcaption b{display:block;font-size:1rem;line-height:1.5;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid var(--axis)}
+.chart figcaption .no{margin-right:.6em;color:inherit;font-size:inherit}.chart .src{margin-top:8px;padding-top:6px;border-top:1px solid var(--grid);color:var(--dim);font-size:.8rem}
+.chart figcaption span,.chart .cn{color:var(--dim);font-size:.8rem}
 .chart svg{display:block;width:100%;height:auto;margin-top:8px}.chart text{font-size:12px;fill:var(--dim)}
-.chart text.v{fill:var(--ink)}.chart .g{stroke:var(--grid)}.chart .a{stroke:var(--axis)}
+.chart text.v{fill:var(--ink)}.chart text.u{font-weight:600}.chart .g{stroke:var(--grid)}.chart .a{stroke:var(--axis)}
 .chart .ref{stroke:var(--dim);stroke-width:1.5;stroke-dasharray:6 4}
 .chart .key{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 5px 0 12px}
 .chart .key.dash{width:18px;height:0;border-radius:0;border-top:2px dashed var(--dim);vertical-align:middle}
-.chart .hit{fill:transparent}.chart .hit:hover{fill:var(--dim);fill-opacity:.08}
+.chart .pt{outline:none;cursor:pointer}.chart .hit{fill:transparent}.chart .pt:is(:hover,:focus) .hit{fill:var(--dim);fill-opacity:.1}
+.chart .tip{display:none;pointer-events:none}.chart .pt:is(:hover,:focus) .tip{display:block}
+.chart svg:has(.pt:hover) .pt:focus:not(:hover) :is(.tip,.hit){display:none}
+.chart .tip rect{fill:var(--cs);stroke:var(--axis)}.chart .tip text{fill:var(--ink)}.chart .tip .h{font-weight:600}
 .chart td:not(:first-child),.chart th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
 """
 
@@ -342,6 +379,42 @@ def _tick(v: float, unit: str, step: float) -> str:
     return f"{x + 0:,.{n}f}" + ("%" if unit == "ratio" else "")
 
 
+FADE = ' fill-opacity=".45"'       # 只有一组柱子时，往年用浅色，最近一年用实色
+
+
+def _right(c: Chart) -> float:
+    """右边留多宽：有一格是几条折线时，名称和数值写在线的末端。"""
+    return NAMED if any(p.form == "line" and len(p.series) > 1 for p in c.panels) else RIGHT
+
+
+def _labels(p: Panel, x, y, band: float) -> list[str]:
+    """直接标在图上的数，只标看图要用的：一组柱子标每年（挤不下只标首尾和高低点），一条线标首尾和高低点，几条线标最后一年。"""
+    say = lambda px, py, v, how="middle", name="": (
+        f'<text class="v" x="{px:.1f}" y="{py:.1f}" text-anchor="{how}">{escape(name)}{show(v, p.unit)}</text>')
+    last = [(s, max((i for i, v in enumerate(s.values) if v is not None), default=None)) for s in p.series]
+    if len(p.series) > 1:
+        if p.form != "line":
+            return []
+        ends = sorted(((y(s.values[i]), x(i), s.values[i], s.name) for s, i in last if i is not None), key=lambda e: e[0])
+        at, out = -1e9, []
+        for py, px, v, name in ends:                             # 靠得太近就往下错开
+            at = max(py + 4, at + 15)
+            out.append(say(max(px + 10, x(len(p.series[0].values) - 1) + 10), at, v, "start", name + " "))
+        return out
+    have = [(i, v) for i, v in enumerate(p.series[0].values) if v is not None]
+    if p.form == "bar" and band > max(_wide(show(v, p.unit)) for _, v in have) + 4:
+        pick = have
+    else:
+        ends = [have[0], have[-1], max(have, key=lambda t: t[1]), min(have, key=lambda t: t[1])]
+        pick = []
+        for t in dict.fromkeys(ends):                            # 首尾优先，挨着的不重复标
+            if all(abs(t[0] - o[0]) * band > 44 for o in pick):
+                pick.append(t)
+    near = lambda i: [v for j, v in have if abs(j - i) == 1]
+    up = lambda i, v: v >= 0 if p.form == "bar" else sum(n - v for n in near(i)) <= 0   # 线往哪边走，数就写在另一边
+    return [say(x(i), y(v) + (-9 if up(i, v) else 18), v) for i, v in pick]
+
+
 def _panel(p: Panel, c: Chart, top: float, h: float, named: bool) -> list[str]:
     vals = [v for s in p.series for v in s.values if v is not None] + ([c.line["value"]] if c.line else [])
     lo, hi = min(vals), max(vals)
@@ -349,11 +422,12 @@ def _panel(p: Panel, c: Chart, top: float, h: float, named: bool) -> list[str]:
         lo = min(lo, 0)
     tk = _ticks(lo, max(hi, 0) if p.form == "bar" else hi)
     y = lambda v: top + h - (v - tk[0]) / (tk[-1] - tk[0]) * h
-    band = (W - LEFT - RIGHT) / len(c.years)
+    band = (W - LEFT - _right(c)) / len(c.years)
     x = lambda i: LEFT + band * (i + .5)
-    out = [f'<text class="v" x="{LEFT}" y="{top - 10:.1f}">{escape(p.name)}</text>'] if named else []
+    edge = W - _right(c)
+    out = [f'<text class="v" x="{LEFT}" y="{top - 22:.1f}">{escape(p.name)}</text>'] if named else []
     for v in tk:
-        out.append(f'<line class="{"a" if abs(v) < 1e-12 else "g"}" x1="{LEFT}" x2="{W - RIGHT}" y1="{y(v):.1f}" y2="{y(v):.1f}"/>'
+        out.append(f'<line class="{"a" if abs(v) < 1e-12 else "g"}" x1="{LEFT}" x2="{edge:.1f}" y1="{y(v):.1f}" y2="{y(v):.1f}"/>'
                    f'<text x="{LEFT - 8}" y="{y(v) + 4:.1f}" text-anchor="end">{_tick(v, p.unit, tk[1] - tk[0])}</text>')
     if p.form == "bar":
         n = len(p.series)
@@ -365,11 +439,11 @@ def _panel(p: Panel, c: Chart, top: float, h: float, named: bool) -> list[str]:
                 x0 = x(i) - (n * w + 2 * (n - 1)) / 2 + j * (w + 2)
                 a, b, r = y(0), y(v), min(4.0, w / 2, abs(y(v) - y(0)))
                 d = 1 if b <= a else -1                          # 朝数据那一端圆角，基线那一端平直
-                out.append(f'<path fill="var(--c{j + 1})" d="M{x0:.1f},{a:.1f}V{b + d * r:.1f}Q{x0:.1f},{b:.1f} {x0 + r:.1f},{b:.1f}'
+                out.append(f'<path fill="var(--c{j + 1})"{"" if n > 1 or i == len(s.values) - 1 else FADE} d="M{x0:.1f},{a:.1f}V{b + d * r:.1f}Q{x0:.1f},{b:.1f} {x0 + r:.1f},{b:.1f}'
                            f'H{x0 + w - r:.1f}Q{x0 + w:.1f},{b:.1f} {x0 + w:.1f},{b + d * r:.1f}V{a:.1f}Z"/>')
     if c.line:
         v = c.line["value"]
-        out.append(f'<line class="ref" x1="{LEFT}" x2="{W - RIGHT}" y1="{y(v):.1f}" y2="{y(v):.1f}"/>')           # 名称和数值写在图题下面，不压在折线上
+        out.append(f'<line class="ref" x1="{LEFT}" x2="{edge:.1f}" y1="{y(v):.1f}" y2="{y(v):.1f}"/>')           # 名称和数值写在图题下面，不压在折线上
     if p.form == "line":
         for j, s in enumerate(p.series):
             run: list[str] = []
@@ -383,27 +457,45 @@ def _panel(p: Panel, c: Chart, top: float, h: float, named: bool) -> list[str]:
                 out += [f'<circle cx="{q.split(",")[0]}" cy="{q.split(",")[1]}" r="4" fill="var(--c{j + 1})" stroke="var(--cs)" stroke-width="2"/>'
                         for q in run]
                 run = []
-    if len(p.series) == 1:                                       # 只有一组：最后一年直接标数
-        i = max(k for k, v in enumerate(p.series[0].values) if v is not None)
-        v = p.series[0].values[i]
-        out.append(f'<text class="v" x="{x(i):.1f}" y="{y(v) + (-10 if v >= 0 or p.form == "line" else 16):.1f}" text-anchor="middle">{show(v, p.unit)}</text>')
+    out += _labels(p, x, y, band)
     for i, yr in enumerate(c.years):
-        tip = "\n".join([f"{yr[:4]} 年", *(f"{s.name} {show(s.values[i], p.unit)}" for s in p.series),
-                         *([f"{c.line['name']} {show(c.line['value'], p.unit)}"] if c.line else [])])
-        out.append(f'<rect class="hit" x="{x(i) - band / 2:.1f}" y="{top:.1f}" width="{band:.1f}" height="{h:.1f}"><title>{escape(tip)}</title></rect>')
+        out.append(_hit(x(i) - band / 2, top, band, h, [
+            (f"{yr[:4]} 年", ""), *((s.name, show(s.values[i], p.unit)) for s in p.series),
+            *([(c.line["name"], show(c.line["value"], p.unit))] if c.line else [])]))
     return out
+
+
+def _wide(text: str) -> float:
+    """12 号字大约多宽：汉字和全角标点一个字宽，其余六成。"""
+    return sum(12 if ord(ch) > 0x2E7F else 7.2 for ch in text)
+
+
+def _hit(x: float, y: float, w: float, h: float, rows: list[tuple[str, str]]) -> str:
+    """一块感应区：鼠标移上去或点一下就显示 `rows`（第一行是标题）。只用 CSS，看板、单独打开的网页都有效。"""
+    wide = max(_wide(a) + (_wide(b) + 16 if b else 0) for a, b in rows) + 20
+    tall = 18 * len(rows) + 12
+    left = x + w + 6 if x + w / 2 < W / 2 else x - wide - 6         # 放在旁边，不盖住正在看的数
+    if w > W / 3:                                                  # 整行的感应区：靠右放在行内
+        left = W - wide - 4
+    left, top = min(max(left, 2), W - wide - 2), max(y + min(0, h - tall) / 2, 2)
+    text = "".join(f'<text class="{"h" if i == 0 else "d"}" x="{left + 10:.1f}" y="{top + 19 + 18 * i:.1f}">{escape(a)}</text>'
+                   + (f'<text x="{left + wide - 10:.1f}" y="{top + 19 + 18 * i:.1f}" text-anchor="end">{escape(b)}</text>' if b else "")
+                   for i, (a, b) in enumerate(rows))
+    say = escape("，".join(f"{a} {b}".strip() for a, b in rows), quote=True)
+    return (f'<g class="pt" tabindex="0" role="img" aria-label="{say}"><rect class="hit" x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"/>'
+            f'<g class="tip"><rect x="{left:.1f}" y="{top:.1f}" width="{wide:.1f}" height="{tall}" rx="8"/>{text}</g></g>')
 
 
 def _years_svg(c: Chart) -> str:
     named, h = len(c.panels) > 1, {1: 220, 2: 150}.get(len(c.panels), 96)
     y, out = 14.0, []
     for p in c.panels:
-        y += 22 if named else 0
+        y += 34 if named else 0
         out += _panel(p, c, y, h, named)
         y += h + 16
-    band = (W - LEFT - RIGHT) / len(c.years)
-    out += [f'<text x="{LEFT + band * (i + .5):.1f}" y="{y + 2:.1f}" text-anchor="middle">{yr[:4]}</text>' for i, yr in enumerate(c.years)]
-    return _wrap(c, y + 12, out)
+    band = (W - LEFT - _right(c)) / len(c.years)
+    out += [f'<text x="{LEFT + band * (i + .5):.1f}" y="{y + 10:.1f}" text-anchor="middle">{yr[:4]}</text>' for i, yr in enumerate(c.years)]
+    return _wrap(c, y + 20, out)
 
 
 def _range_svg(c: Chart) -> str:
@@ -419,10 +511,13 @@ def _range_svg(c: Chart) -> str:
         cy = top + row * (i + .5)
         out.append(f'<text class="v" x="{left - 12}" y="{cy + 4:.1f}" text-anchor="end">{escape(s.name)}</text>'
                    f'<rect fill="var(--c1)" fill-opacity=".55" x="{x(s.low):.1f}" y="{cy - 6:.1f}" width="{max(x(s.high) - x(s.low), 2):.1f}" height="12" rx="4"/>')
+        out.append(f'<text class="v" x="{x(s.low) - 7:.1f}" y="{cy + 4:.1f}" text-anchor="end">{show(s.low, "")}</text>'
+                   f'<text class="v" x="{x(s.high) + 7:.1f}" y="{cy + 4:.1f}">{show(s.high, "")}</text>')
         if s.mid is not None:
             out.append(f'<circle cx="{x(s.mid):.1f}" cy="{cy:.1f}" r="5" fill="var(--c1)" stroke="var(--cs)" stroke-width="2"/>')
-        tip = f"{s.name}\n低 {s.low:,.2f}\n" + (f"中 {s.mid:,.2f}\n" if s.mid is not None else "") + f"高 {s.high:,.2f}"
-        out.append(f'<rect class="hit" x="{left}" y="{cy - row / 2:.1f}" width="{W - left}" height="{row}"><title>{escape(tip)}</title></rect>')
+        out.append(_hit(left, cy - row / 2, W - left, row, [
+            (s.name, ""), ("低", show(s.low, "")), *([("中", show(s.mid, ""))] if s.mid is not None else []), ("高", show(s.high, "")),
+            *([(c.line["name"], show(c.line["value"], ""))] if c.line else [])]))
     if c.line:
         v, near = c.line["value"], x(c.line["value"]) > W - 120
         out.append(f'<line class="ref" x1="{x(v):.1f}" x2="{x(v):.1f}" y1="{top - 8}" y2="{end}"/>'
@@ -431,6 +526,7 @@ def _range_svg(c: Chart) -> str:
 
 
 def _wrap(c: Chart, h: float, parts: list[str]) -> str:
+    parts = sorted(parts, key=lambda x: x.startswith('<g class="pt"'))       # 感应区和数值框放最上面，不被别的线和字盖住
     return f'<svg viewBox="0 0 {W} {h:.0f}" role="img" aria-label="{escape(c.title, quote=True)}">{"".join(parts)}</svg>'
 
 
@@ -453,19 +549,21 @@ def _data_table(c: Chart) -> str:
 def figures(out: Path | str) -> dict[str, str]:
     """{正文里的那一行: 图的 HTML}，给看板用。没有图时为空。"""
     d = load(out)
-    return {caption(c.title): figure(c) for c in from_json(d)} if d else {}
+    return {caption(c.title): figure(c, no=i) for i, c in enumerate(from_json(d), 1)} if d else {}
 
 
-def figure(c: Chart, title: str = "") -> str:
-    """一张图的 HTML：标题、单位与期间、图、备注、数据表。颜色随日夜外观变。"""
+def figure(c: Chart, title: str = "", no: int = 0) -> str:
+    """一张图的 HTML：图号和标题、单位与期间、图、备注、资料来源、数据表。颜色随日夜外观变。"""
     span = f"{c.years[0][:4]}–{c.years[-1][:4]} 年" if c.years else ""
     names = [s.name for p in c.panels for s in p.series]
     key = "".join(f'<i class="key" style="background:var(--c{i + 1})"></i>{escape(n)}' for i, n in enumerate(names)) \
         if len(c.panels) == 1 and len(names) > 1 else ""
     if c.line and c.kind == "years":
         key += f'<i class="key dash"></i>{escape(c.line["name"])} {show(c.line["value"], "ratio")}'
-    head = f'<figcaption><b>{escape(title or c.title)}</b><span>{"，".join(x for x in (c.unit_note, span) if x)}{key}</span></figcaption>'
-    note = f'<div class="cn">{escape("；".join(c.notes))}</div>' if c.notes else ""
+    tag = f'<span class="no">图 {no}</span>' if no else ""
+    head = f'<figcaption><b>{tag}{escape(title or c.title)}</b><span>{"，".join(x for x in (c.unit_note, span) if x)}{key}</span></figcaption>'
+    note = f'<div class="cn">注：{escape("；".join(c.notes))}</div>' if c.notes else ""
+    note += f'<div class="src">{escape(c.source)}</div>' if c.source else ""
     if c.kind == "table":
         return f'<figure class="chart">{head}{_data_table(c)}{note}</figure>'
     body = _range_svg(c) if c.kind == "range" else _years_svg(c)

@@ -164,3 +164,34 @@ def test_提醒只写在有关的图上():
     assert "营业收入后来重述" in text["revenue_growth"] and "按重述前" in text["revenue_growth"]
     assert "营业收入后来重述" in text["margins"] and "按重述前" not in text["margins"]
     assert "重述" not in text["cash"] + text["roic_wacc"]
+
+
+def test_每张图都写明资料来源():
+    got = _by(_full())
+    for c in got.values():
+        assert c.source.startswith("资料来源：") and c.source in C.figure(c)
+    assert "本报告计算" in got["margins"].source                            # 毛利率是算的
+    assert "本报告计算" in got["valuation_range"].source
+    old = C.to_json([(c, c.title) for c in got.values()])
+    for c in old["charts"]:
+        del c["source"]
+    assert all(c.source == "" and 'class="src"' not in C.figure(c) for c in C.from_json(old))    # 没有这个字段的旧文件照常画
+
+
+def test_鼠标移上去能看到每一年的数值():
+    c = _by(_full())["margins"]
+    html = C.figure(c, no=2)
+    assert '<span class="no">图 2</span>' in html
+    assert html.count('class="pt"') == len(c.years)
+    for i, y in enumerate(c.years):
+        tip = re.findall(r'aria-label="' + y[:4] + r' 年，([^"]*)"', html)
+        assert tip == ["，".join(f"{s.name} {C.show(s.values[i], 'ratio')}" for s in c.panels[0].series)]
+    assert html.rindex("<polyline") < html.index('class="pt"')              # 数值框在最上面，不被线盖住
+
+
+def test_几条线末端的名称不叠在一起():
+    c = _by(_full())["margins"]
+    for s in c.panels[0].series:
+        s.values[-1] = .5
+    ys = [float(m) for m in re.findall(r'<text class="v" x="[\d.]+" y="([\d.]+)" text-anchor="start">', C.figure(c))]
+    assert len(ys) == 3 and min(b - a for a, b in zip(ys, ys[1:])) >= 15
