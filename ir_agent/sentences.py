@@ -42,6 +42,7 @@ def _prev_word(buf: str) -> str:
 # 否则旧句号会指到别的句子上。2 = 2026-12-21 标题行整行一句、粗体收尾归上一句。
 SPLIT_VERSION = 2
 
+CHART = re.compile(r"\s*\{\{图:")              # 图表标记行（`charts.MARK`）：整行一句，改稿不许动
 _HEADING = re.compile(r"\s{0,3}(#{1,6})(?:\s|$)")
 
 
@@ -52,6 +53,8 @@ def _row_kind(line: str) -> str:
     句号处被切开，依据与占位符落到下一句，核对拿到半行（ce29af5 IndexError、推迟项 M3）。"""
     if _HEADING.match(line):
         return "标题"
+    if CHART.match(line):
+        return "图"
     if lineparse.row_head(line):
         return "格式"
     return "表格" if line.lstrip().startswith("|") else ""
@@ -293,6 +296,8 @@ def apply(text: str, patches: list[Patch], *, named: set[int], allow_append: boo
             rejected.append(f"{desc}：S{p.target} 未被点名")
         elif p.op == "增":
             adds.setdefault(p.target, []).append(p)
+        elif p.op in ("改", "删") and CHART.match(sents[p.target - 1].text):
+            rejected.append(f"{desc}：该句是图表，不得改动或删除")
         elif p.op == "删" and _MARK.search(sents[p.target - 1].text):
             rejected.append(f"{desc}：该句带待人工裁决标记，不得删除")
         elif p.op == "改" and (why := _row_guard(p.target, sents[p.target - 1].text, p.text,
