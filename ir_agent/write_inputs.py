@@ -31,7 +31,7 @@ VERSION = 1
 
 # 写研报这一步自己的产物，以及之后才生成的文件：不算输入
 OUTPUTS = {"report.md", "debate_report.md", "report_failed_raw.md", "report_loop.json",
-           "report_final_loop.json", "stage4_checkpoint.json", "chapters.json", "写作记录.md",
+           "report_final_loop.json", "stage4_checkpoint.json", "chapters.json", "charts.json", "写作记录.md",
             "争议记录_研报正文.md", "争议记录_研报终审.md", "终审记录_研报正文.md", "dashboard.html",
             "cost_log.jsonl", FILE}
 _LOGS = {"run_inputs.json", citable.CITES_JSON}      # 每一步都会改写的运行记录；引用区已逐条存在写作输入里

@@ -31,7 +31,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from ir_agent import compose, full, models, write_inputs      # noqa: E402
+from ir_agent import charts, compose, full, models, write_inputs      # noqa: E402
 from ir_agent.analyst import AnalystRefused                   # noqa: E402
 from ir_agent.audit import audit                              # noqa: E402
 
@@ -115,6 +115,8 @@ def write(src: Path, dst: Path, model=None, *, resume: bool = False) -> dict:
         (dst / full.DEBATE_REPORT).write_text(debate_md, encoding="utf-8")
     if body:
         # 与 `run_valuation` 写 report.md 的那几行同一拼法：首尾由代码写，不进审计
+        body, chart_notes = charts.place(dst, body, r.ledger, r.period, r.as_of)
+        rec["notes"] += chart_notes
         r.audit = audit(body, r.ledger, r.store, as_of=r.as_of)
         (dst / full.REPORT).write_text(t.head + full._debate_banner(debate_md, dnote) + r.audit.with_sources()  # noqa: SLF001
                                        + t.appendix, encoding="utf-8")

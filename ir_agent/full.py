@@ -4766,6 +4766,9 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
             if full and (p := out / f"{name}.md").exists():
                 arts[name] = str(p)
         if full:
+            from ir_agent import charts
+            full, chart_notes = charts.place(out, full, r.ledger, r.period, as_of)
+            skipped += chart_notes
             r.audit = audit(full, r.ledger, r.store, as_of=r.as_of)
             # 附录追加在 `audit()` **之后**：它是代码写的、不是模型写的，
             # 里面的行数不该被当成正文里的裸数字（与数据来源附录同一处

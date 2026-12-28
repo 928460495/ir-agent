@@ -192,7 +192,7 @@ def _own(led, period: str, as_of: date) -> tuple[list[Row], dict[str, list[str]]
                 if (f := _get(led, key, per, as_of)) is not None:
                     row.cells[per] = f
                 else:
-                    row.gaps[per] = "账本没有"
+                    row.gaps[per] = "没有取到"
                 continue
             name = key[len(PREFIX):]
             v, used = roic.get(per, (None, "科目不全")) if name == "roic" else years[per][name]
