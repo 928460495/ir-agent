@@ -3,8 +3,9 @@
     # 旧产物目录没有写作输入：复制一份，重新建模并存下写作输入（要联网取数，不调模型）
     python scripts/rewrite_report.py freeze out/KO-1223-2 试跑/KO-固定 --approved-by 姓名
 
-    # 用固定的输入写一份研报（调用模型，花额度，所以必须加 --paid）
-    python scripts/rewrite_report.py write 试跑/KO-固定 试跑/KO-新写法 --paid
+    # 用固定的输入写一份研报（调用模型，花额度，所以必须加 --paid）；新旧写法各写一份
+    python scripts/rewrite_report.py write 试跑/KO-固定 试跑/KO-旧写法 --flow single --paid
+    python scripts/rewrite_report.py write 试跑/KO-固定 试跑/KO-新写法 --flow chapters --paid
 
 两条命令都先把目录整份复制到新位置，原来的产物目录一个字不动；新位置已经有东西就拒绝。
 `write` 中途断了（例如额度用完），原命令加 `--resume` 接着写。写完另存一份 `试跑记录.json`：
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -26,7 +28,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from ir_agent import full, models, write_inputs               # noqa: E402
+from ir_agent import compose, full, models, write_inputs      # noqa: E402
 from ir_agent.audit import audit                              # noqa: E402
 
 RECORD = "试跑记录.json"
@@ -103,7 +105,7 @@ def write(src: Path, dst: Path, model=None, *, resume: bool = False) -> dict:
     rec = {"code": r.code, "period": r.period, "as_of": r.as_of.isoformat(), "from": str(src),
            "finished": datetime.now().isoformat(timespec="seconds"), "commit": _commit(),
            "model": {k: models.resolve(model, k) for k in models.DEFAULTS},
-           "resumed": resume, "cost_usd": round(cost, 4), "seconds": round(time.monotonic() - t0),
+           "flow": compose.flow(), "resumed": resume, "cost_usd": round(cost, 4), "seconds": round(time.monotonic() - t0),
            "changed_files": changed, "error": err, "notes": [*notes, *([dnote] if dnote else [])]}
     if debate_md:
         (dst / full.DEBATE_REPORT).write_text(debate_md, encoding="utf-8")
@@ -130,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--snapshots", default="snapshots")
     w.add_argument("--paid", action="store_true", help="确认这次会调用模型、花额度")
     w.add_argument("--resume", action="store_true", help="接着写上次没写完的 dst")
+    w.add_argument("--flow", choices=(compose.SINGLE, compose.CHAPTERS), default=None,
+                   help=f"single 一次写完，chapters 分章写；不给时看环境变量 {compose.ENV}")
     w.add_argument("--model", default=None)
     w.add_argument("--model-for", metavar="角色=模型", action="append", default=None)
     a = p.parse_args(argv)
@@ -140,6 +144,8 @@ def main(argv: list[str] | None = None) -> int:
         if not a.paid:
             print("这一步会调用模型、花额度。确认后加上 --paid 再运行。", file=sys.stderr)
             return 2
+        if a.flow:
+            os.environ[compose.ENV] = a.flow
         rec = write(a.src, a.dst, models.parse(a.model, a.model_for, None), resume=a.resume)
     except write_inputs.InputsError as e:
         print(str(e), file=sys.stderr)

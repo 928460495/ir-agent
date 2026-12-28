@@ -4752,7 +4752,7 @@ def run_valuation(code: str, r, as_of: date, out_dir: str | Path,
         # 没成稿就没有 report.md，也就没有这份记录要列
         if full and (dispute_md := out / "争议记录_研报正文.md").exists():
             arts["争议记录（研报正文）"] = str(dispute_md)
-        for name in ("终审记录_研报正文", "争议记录_研报终审"):
+        for name in ("写作记录", "终审记录_研报正文", "争议记录_研报终审"):
             if full and (p := out / f"{name}.md").exists():
                 arts[name] = str(p)
         if full:
@@ -4925,8 +4925,10 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
 
     `head`、`appendix`（研报首尾由代码写的部分）只随写作输入一起存下，这里不拼。
     `freeze_only`：存下写作输入就返回，不调模型。"""
-    from ir_agent import final_review, materials, review_prompts, revision, shared, write_inputs
+    from ir_agent import compose, final_review, materials, review_prompts, revision, shared, write_inputs
     from ir_agent.analyst import FactCatalog, write_body
+
+    flow = compose.flow()    # 写错了在花钱之前就报
 
     if out is not None:      # 上一次运行留下的回写产物与这次无关；撰写本身失败也不能留给产物清单
         (Path(out) / f"争议记录_{revision.MODULE}.md").unlink(missing_ok=True)
@@ -4934,6 +4936,8 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
         for name in (f"争议记录_{final_review.REPORT_MODULE}.md", final_review.REPORT_LOOP_JSON,
                      final_review.file_name(final_review.REPORT)):
             (Path(out) / name).unlink(missing_ok=True)
+        if flow != compose.CHAPTERS:                      # 这次不分章写，上次的写作记录就不是这份研报的
+            (Path(out) / compose.RECORD).unlink(missing_ok=True)
 
     cat = FactCatalog.from_ledger(r.ledger, period=r.period, as_of=r.as_of,
                                   extra_periods=_catalog_periods(r))
@@ -4972,10 +4976,16 @@ def _write_full_report(code, r, brief, model, dcf_res, out=None, caveat="",
     # 阶段④ 检查点（2026-12-18，NVDA-1216 回写撞额度）：指纹覆盖撰写与辩论的全部输入
     steps, save_step = _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes,
                                       catalog=facts,
-                                      as_of=str(getattr(r, "as_of", "")))
+                                      as_of=str(getattr(r, "as_of", "")), flow=flow)
     try:
         if "draft" in steps:
             full = steps["draft"]
+        elif flow == compose.CHAPTERS:
+            full = compose.write_report(cat, talk, code=code, period=r.period, as_of=r.as_of, context=context,
+                                        valuation=valuation, out=out, model=models.resolve(model, "default"),
+                                        notes=ck_notes)
+            if save_step is not None:
+                save_step("draft", full)
         else:
             print("撰写完整研报（含估值一节）…", file=sys.stderr)
             full, _ = write_body(cat, talk, code=code, period=r.period,
@@ -5049,7 +5059,7 @@ def _ck_valid_steps(steps: dict) -> tuple[dict, str]:
     return ok, ""
 
 
-def _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes, catalog="", as_of=""):
+def _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes, catalog="", as_of="", flow=""):
     """读阶段④ 检查点，返回 (已完成的步骤, 存步骤的回调)。没有产物目录时不做检查点。"""
     from ir_agent import stage4_ckpt as CK
     if out is None:
@@ -5057,9 +5067,9 @@ def _stage4_resume(out, code, brief, valuation, context, dmat, model, ck_notes, 
     js = Path(out) / ASSUMPTIONS_JSON
     assumptions = js.read_text(encoding="utf-8") if js.exists() else ""
     # 指纹含撰写者看到的事实目录（账本数值）：重抓快照、修了解析代码，账本值变了就不复用旧稿（终审）
-    from ir_agent import sentences
+    from ir_agent import compose, sentences
     fp = CK.fingerprint(f"split{sentences.SPLIT_VERSION}", code, as_of, assumptions, brief or "", valuation, context, dmat, catalog,
-                        models.resolve(model, "default"))
+                        models.resolve(model, "default"), *([flow] if flow == compose.CHAPTERS else []))
     steps, status = CK.load(Path(out), fp)
     notes = ck_notes if ck_notes is not None else []
     where = Path(out) / CK.CKPT

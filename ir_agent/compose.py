@@ -1,0 +1,589 @@
+"""分章写研报（2026-12-28）：定论点 → 分章写 → 统稿 → 深度检查与补写 → 首页。
+
+原来一次调用写完九节：标题对谁都一样，没有哪一步先定观点，也没人检查写得够不够深。设计与取舍见
+`docs/design/2026-12-28-分章写作.md`。产出的正文与 `analyst.write_body` 同一形状，后面的辩论、改稿、终审照旧。
+
+**占位符契约不放宽**：每一步的输出都过 `analyst._violations`，拼起来的全文再过一次。
+**做完一步存一步**（`chapters.json`）：指纹是整段提示词加模型名，前一步变了，后面的自然重做。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any, Callable
+
+from ir_agent import parallel, sentences as S
+from ir_agent.analyst import (INDUSTRY_CYCLE_RULE, PLACEHOLDER_RULES, QUOTE_OUTLOOK_RULE, AnalystRefused,
+                              FactCatalog, _violations, is_cosmetic, strip_preamble)
+from ir_agent.citation import REF_RE, audit_bare_numbers
+from ir_agent.stage4_ckpt import fingerprint
+
+Client = Callable[[str], str]
+
+ENV, SINGLE, CHAPTERS = "IR_REPORT_FLOW", "single", "chapters"
+STORE, RECORD = "chapters.json", "写作记录.md"
+FIRST_PAGE = "投资要点"
+ATTEMPTS = 3
+MAX_CUT = 0.15          # 统稿最多删掉全文这个比例的句子
+KEEP_REFS = 0.8         # 补写后至少保留原稿这个比例的事实引用
+
+
+def flow() -> str:
+    """用哪种写法。写错了直接报错，不悄悄退回旧写法。"""
+    v = os.environ.get(ENV, "").strip() or SINGLE
+    if v not in (SINGLE, CHAPTERS):
+        raise ValueError(f"{ENV}={v} 读不懂，只能是 {SINGLE} 或 {CHAPTERS}")
+    return v
+
+
+# ══ 每类章节：写什么、给哪些材料 ══
+
+@dataclass(frozen=True)
+class Kind:
+    name: str
+    brief: str
+    files: tuple[str, ...]      # 材料包里的文件（按标题开头匹配）
+
+
+KINDS: dict[str, Kind] = {
+    "industry": Kind("行业与竞争", """\
+- 这个行业在扩张还是收缩，由什么推动；公司在里面得份额还是失份额。
+- 产业链要解释议价能力从哪里来：上下游谁更集中，谁说了算，最后怎样反映到毛利率。
+- 竞争和护城河的判断要落到看得见的证据：集中度、价格、应收账款天数、客户集中度。哪些有数据、哪些只是定性判断，
+  写清楚。
+- 宏观只写和这家公司需求或成本直接相关的，不相关就不写。""",
+                     ("macro_view", "strategy", "value_chain", "阶段①·宏观", "阶段①·商业周期", "阶段①·行业", "factors.json")),
+    "business": Kind("业务", """\
+- 钱从哪几块业务来，哪一块决定未来的增长和利润，为什么。
+- 每条重要业务讲清量、价、结构中是哪一项在变，背后的原因是什么，能不能持续。""",
+                     ("drivers", "strategy", "value_chain", "stance_a.md", "stance_b.md", "阶段①·分部", "阶段①·集中度",
+                      "阶段①·公司公告", "factors.json")),
+    "financials": Kind("财务", """\
+- 利润率和净资产收益率（净利率、周转率、权益乘数）的变化由哪一项带动，对应业务里的什么事。
+- 利润和现金是否匹配，差在哪里；资产负债表能不能支撑公司要做的事。
+- 只写会改变判断的变化，不逐项念报表。""",
+                       ("drivers", "阶段①·分部", "阶段①·可比", "阶段①·公司公告")),
+    "forecast": Kind("盈利预测", """\
+- 收入增速和毛利率的关键假设各是什么，每一条的理由是什么，和历史比是偏高还是偏低。
+- 悲观、中性、乐观三种情形各自假设了什么，差别来自哪个判断。
+- 和市场预期比，差在哪里、为什么。没有市场预期数据就直接写没有，不要用别的数字代替。市场预期只作对照，
+  不能当作我们假设的依据。""",
+                     ("drivers", "assumptions", "stance_", "阶段①·外部资料", "阶段①·公司公告", "factors.json")),
+    "valuation": Kind("估值", """\
+- 现金流折现、同行比较、公司自己的历史估值分别给出什么，彼此一致还是矛盾，矛盾来自哪里。三种方法回答的问题不同：
+  和现金流比、和同行比、和自己的过去比，不能互相替代。同行都贵时，比同行便宜不等于便宜。
+- 三种情形各自对应的收入增速、毛利率和每股价值；估值倍数只有估值结果里给了才写。
+- 估值结果与前面对行业、业务、财务的判断是否一致。不一致就写出来，并说明取舍。
+- 结果有多依赖终值，在什么情况下会失真。强周期公司不能拿周期某一点的利润率推到永远；经营杠杆高、收入弹性大，
+  或 β 的解释力低，都要点明。
+- 有蒙特卡洛结果时，说明分布的中位数、宽窄、高于现价的概率和影响最大的三个因素，并写明波动取自公司历史，
+  不是人批准的三种情形；没有生成就如实说没有。悲观、乐观约为十次里最差、最好的一次，不是概率保证；「压力情形」用原名。
+- 不能用的回归只说明为什么不能用，不能拿它的数字支持或否定别的方法。
+- 历史市盈率分位要和市净率、市销率分位及同期利润变化一起看，不能单凭它说贵或便宜，也不能作综合区间的两端。
+- 最后给出综合区间，说明更信哪种方法、为什么。区间两端必须是某个方法已有的端点，不写平均数，不自己加减。""",
+                      ("assumptions", "stance_a.md", "stance_b.md", "阶段①·可比", "阶段①·外部资料", "阶段①·折现率输入")),
+    "risks": Kind("风险", """\
+- 每条风险写清：发生什么事会推翻前面的哪个判断，先看哪个指标，大致什么时候能看到，影响收入、毛利率还是估值。
+- 覆盖材料里已经识别的关键不确定性。不写「市场波动」这类对谁都成立的话。
+- 最后用一小段集中交代数据的局限：缺什么、哪些还没有核实、对结论有什么影响。别的章不再重复。""",
+                  ("strategy", "stance_", "assumptions", "争议记录_", "factors.json", "review.md")),
+}
+ALWAYS = ("brief.md", "sources.md")         # 每章都给；人工裁决另按标题里的字样给
+REQUIRED = ("financials", "forecast", "valuation", "risks")
+TAIL = ("forecast", "valuation", "risks")   # 顺序由代码保证：先预测、再估值、风险放最后
+MIN_CH, MAX_CH = 5, 8
+
+STYLE = f"""**写法**
+- 中文，券商研究报告的语体，不用第一人称。先说结论，再给证据，再讲原因，最后说对收入、利润或估值意味着什么。
+- 判断要明确。有依据就直接下结论，不要两边都说。依据不够时写清还缺什么。
+- 每段至少说明一个「为什么」。不要只复述数字，也不要用别的说法重复已经说过的话。篇幅由内容决定，不为写长而写。
+- 数字之间的比较要同一口径、同一期间。
+- 引号只用于逐字引述，并在紧邻处写明出处；强调时直接写，不加引号。
+{QUOTE_OUTLOOK_RULE}
+{INDUSTRY_CYCLE_RULE}
+- 不做投资评级，不给目标价。
+- 读者是投资人，看不到我们的工作过程。正文不要出现账本、占位符、材料包、判断项、门①、门②、门③、前序阶段这类内部说法。
+"""
+_DIRECT = "直接输出正文，不要写入文件，不要前言，不要说明你的写作过程。"
+_INTERNAL = re.compile(r"(?<!分布式)账本|占位符|材料包|判断项|门[①②③④]|前序阶段")
+
+# ══ 材料：按章挑文件 ══
+
+_ROW = re.compile(r"^\| [^|]+ \| ([^|]+) \| [^|]* \| [^|]* \| [^|]* \|$", re.M)
+_FRESH = "（本阶段产物，尚未经人审）"
+
+
+def split_pack(pack: str) -> list[tuple[str, str]]:
+    """材料包 → [(文件名, 这一段原文)]；不属于任何文件的（说明、规则、层标题）文件名为空串。
+    拼回去与原文逐字相同。只认说明表里列过的文件名，文件自己的小标题不会被当成分界。"""
+    names = {m.group(1).strip() for m in _ROW.finditer(pack)}
+    out: list[tuple[str, list[str]]] = [("", [])]
+    for line in pack.splitlines(keepends=True):
+        title = line[4:].strip() if line.startswith("### ") else ""
+        if title in names:
+            out.append((title.removesuffix(_FRESH), []))
+        elif line.startswith(("## 第一层：", "## 第二层：", "## 第三层：")):
+            out.append(("", []))
+        out[-1][1].append(line)
+    return [(n, "".join(ls)) for n, ls in out if ls]
+
+
+def pick(pack: str, kind: str) -> str:
+    """这一章用得到的材料。拆不开（没有材料包，只有简报）就原样全给。"""
+    parts = split_pack(pack)
+    if not any(n for n, _ in parts):
+        return pack
+    want = ALWAYS + KINDS[kind].files
+    left = [n for n, _ in parts if n and not (n.startswith(want) or "人工裁决" in n)]
+    text = "".join(t for n, t in parts if n not in left)
+    if left:
+        text += "\n\n**本章没有附上的材料**（内容在别的章处理；不要据此说资料缺失）：" + "、".join(left) + "\n"
+    return text
+
+
+# ══ 调用与核对 ══
+
+def _ask(client: Client, prompt: str, check: Callable[[str], tuple[Any, list[str]]], what: str) -> Any:
+    """调用、核对，不合格就把上一稿和问题一起退回去改；用尽抛 `AnalystRefused`。
+    最后一次只剩排版问题时照收（与 `write_body` 一致）。"""
+    p, raw, bad = prompt, "", []
+    for i in range(1, ATTEMPTS + 1):
+        raw = client(p)
+        value, bad = check(raw)
+        if not bad or (i == ATTEMPTS and value is not None and all(is_cosmetic(b) for b in bad)):
+            return value
+        print(f"{what}被退回（第 {i}/{ATTEMPTS} 次）：" + "；".join(b[:160] for b in bad[:3]), file=sys.stderr)
+        p = (f"{prompt}\n\n---\n**你的上一稿：**\n{raw}\n\n**上一稿有这些问题，必须改掉：**\n"
+             + "\n".join(f"- {b}" for b in bad) + "\n\n其余内容保留，按原来的格式重新完整输出。\n")
+    raise AnalystRefused(f"{what}连续 {ATTEMPTS} 次不合格：{'；'.join(bad)}", raw=raw)
+
+
+def _json(raw: str) -> dict | None:
+    lo, hi = raw.find("{"), raw.rfind("}")
+    try:
+        d = json.loads(raw[lo:hi + 1]) if lo >= 0 else None
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def _internal(text: str) -> list[str]:
+    got = sorted(set(_INTERNAL.findall(text)))
+    return [f"出现了读者看不懂的内部说法：{'、'.join(got)}。换成平常的说法"] if got else []
+
+
+def _text(x) -> str:
+    return x.strip() if isinstance(x, str) else ""
+
+
+def _facts(cat: FactCatalog) -> str:
+    return ("\n**可用事实**（左为含义，中为数值仅供你判断，右为必须写入的占位符）\n" + cat.render_for_prompt() + "\n")
+
+
+def _sources(cat: FactCatalog) -> str:
+    ev = getattr(cat, "evidence", None)
+    return "" if ev is None else (
+        f"\n**出处规则**\n写成「据年报披露，……」这类归属给外部来源的引述，引文必须逐字出自本次取回的资料，点名的机构也必须在其中。"
+        f"可引述的来源：{ev.catalogue()}。\n")
+
+
+# ══ 一、定论点 ══
+
+_THESIS = f"""你是首席分析师。研报动笔之前，由你先定下这份研报要说什么。各章会由不同的人按你的安排同时写。
+
+{PLACEHOLDER_RULES}
+**要定的事**
+1. **观点**：一句话，说清这家公司现在处在什么位置、市场定价是否合理，关键在哪一个变量。
+2. **三条理由**：每条有结论，也有支撑它的证据。
+3. **三到五个关键争论**：投资人真正会吵的问题。写清乐观一方和谨慎一方各自最强的理由、我们站哪边、什么事实会证明
+   我们错了。
+4. **和市场预期的差**：材料里有市场预期才写差在哪里和为什么；没有就把 available 写成 false，并在 text 里说明没有数据。
+5. **有日期的事件**：接下来哪些事会推动股价。日期必须在材料里找得到，晚于分析时点。没有就给空列表，不要猜日期。
+6. **章节安排**：{MIN_CH} 到 {MAX_CH} 章，按这家公司的关键争论来分，不套固定模板。
+   - kind 只能是：{"、".join(f"{k}（{v.name}）" for k, v in KINDS.items())}。
+   - {"、".join(REQUIRED)} 各一章；industry 和 business 合起来至少一章，重要的业务可以单独成章。
+   - title 直接写这一章的结论，读者只看标题也能知道你的判断。标题里不写数字，也不写「行业分析」「财务分析」这种栏目名。
+   - question 写这一章要回答的问题；points 写两到五个必须讲清的要点。同一个要点只安排给一章。
+
+**规则**
+- 观点必须有材料支持。材料之间有矛盾时说明取舍，不能挑对自己有利的说。
+- 不做评级，不给目标价。不要出现账本、占位符、材料包、判断项、门③这类内部说法。
+- 日期写成 2026-10-28、2026-10 或 2026年第三季度的形式。
+
+只输出一个 JSON：
+{{"view": "…",
+ "reasons": [{{"claim": "…", "evidence": "…"}}],
+ "debates": [{{"question": "…", "bull": "…", "bear": "…", "our_view": "…", "wrong_if": "…"}}],
+ "versus_market": {{"available": true, "text": "…"}},
+ "catalysts": [{{"date": "…", "event": "…", "effect": "…"}}],
+ "chapters": [{{"kind": "…", "title": "…", "question": "…", "points": ["…"]}}]}}
+"""
+
+_DATE = re.compile(r"(20\d{2})(?:-(\d{2})(?:-(\d{2}))?|年(第[一二三四]季度|上半年|下半年))")
+_GENERIC = re.compile(r"(行业|公司|财务|业务|竞争|宏观|盈利|估值|风险|经营|投资)?(与|和)?"
+                      r"(行业|公司|财务|业务|竞争|宏观|盈利|估值|风险|经营)?(格局|分析|概况|概览|情况|结构|预测|提示|环境|讨论|方法)?")
+
+
+def _date_ok(text: str, as_of: date, sources: str) -> str:
+    """日期的问题；没有问题为空串。日期要在材料里出现过，并且还没过去。"""
+    m = _DATE.fullmatch(text)
+    if not m:
+        return f"日期「{text}」格式不对，写成 2026-10-28、2026-10 或 2026年第三季度"
+    y, mo, d, span = m.groups()
+    flat = re.sub(r"\s+", "", sources)
+    if span:
+        end = {"第一季度": 3, "第二季度": 6, "上半年": 6, "第三季度": 9}.get(span, 12)
+        q = {"第一季度": "Q1", "第二季度": "Q2", "第三季度": "Q3", "第四季度": "Q4", "上半年": "H1", "下半年": "H2"}[span]
+        forms = [f"{y}年{span}", f"{y}年{span.removeprefix('第')}", f"{y}{q}", f"{q}{y}"]
+        past = (int(y), end) < (as_of.year, as_of.month)
+    else:
+        if not 1 <= int(mo) <= 12:
+            return f"日期「{text}」不存在"
+        forms = [f"{y}-{mo}", f"{y}/{mo}", f"{y}年{int(mo)}月", f"{y}年{mo}月"]
+        past = (int(y), int(mo)) < (as_of.year, as_of.month)
+        if d:
+            try:
+                past = date(int(y), int(mo), int(d)) < as_of
+            except ValueError:
+                return f"日期「{text}」不存在"
+            forms = [f"{y}-{mo}-{d}", f"{y}/{mo}/{d}", f"{y}年{int(mo)}月{int(d)}日", f"{y}年{mo}月{d}日"]
+    if past:
+        return f"日期「{text}」早于分析时点 {as_of}"
+    if not any(f in flat for f in forms):
+        return f"日期「{text}」在材料里找不到，删掉这条或换成材料里有的日期"
+    return ""
+
+
+def check_thesis(raw: str, cat: FactCatalog, as_of: date, sources: str) -> tuple[dict | None, list[str]]:
+    d = _json(raw)
+    if d is None:
+        return None, ["读不出 JSON，只输出一个完整的 JSON"]
+    bad: list[str] = []
+
+    def rows(key: str, fields: tuple[str, ...], lo: int, hi: int) -> list[dict]:
+        got = d.get(key)
+        got = [x for x in got if isinstance(x, dict)] if isinstance(got, list) else []
+        if not lo <= len(got) <= hi:
+            bad.append(f"{key} 要 {lo} 到 {hi} 条，现在 {len(got)} 条" if lo != hi else f"{key} 要 {lo} 条，现在 {len(got)} 条")
+        for i, x in enumerate(got, 1):
+            if miss := [f for f in fields if not _text(x.get(f))]:
+                bad.append(f"{key} 第 {i} 条缺 {'、'.join(miss)}")
+        return [{f: _text(x.get(f)) for f in fields} for x in got]
+
+    vm = d.get("versus_market")
+    vm = vm if isinstance(vm, dict) else {}
+    t = {"view": _text(d.get("view")), "reasons": rows("reasons", ("claim", "evidence"), 3, 3),
+         "debates": rows("debates", ("question", "bull", "bear", "our_view", "wrong_if"), 3, 5),
+         "versus_market": {"available": vm.get("available") is True, "text": _text(vm.get("text"))},
+         "catalysts": rows("catalysts", ("date", "event", "effect"), 0, 8)}
+    if not t["view"]:
+        bad.append("缺 view")
+    if not t["versus_market"]["text"]:
+        bad.append("versus_market 缺 text；没有市场预期数据就写明没有")
+    bad += [e for c in t["catalysts"] if c["date"] and (e := _date_ok(c["date"], as_of, sources))]
+    prose = "\n".join([t["view"], t["versus_market"]["text"],
+                       *(v for k in ("reasons", "debates", "catalysts") for x in t[k] for v in x.values())])
+    t["chapters"], ch_bad = _check_chapters(d.get("chapters"))
+    prose += "\n" + "\n".join("\n".join([c["question"], *c["points"]]) for c in t["chapters"])
+    return t, bad + ch_bad + _violations(prose, cat) + _internal(prose)
+
+
+def _check_chapters(got) -> tuple[list[dict], list[str]]:
+    got = [x for x in got if isinstance(x, dict)] if isinstance(got, list) else []
+    bad, chs = [], []
+    if not MIN_CH <= len(got) <= MAX_CH:
+        bad.append(f"章节要 {MIN_CH} 到 {MAX_CH} 章，现在 {len(got)} 章")
+    for i, x in enumerate(got, 1):
+        kind, title, points = _text(x.get("kind")), _text(x.get("title")).lstrip("# "), x.get("points")
+        points = [_text(p) for p in points if _text(p)] if isinstance(points, list) else []
+        if kind not in KINDS:
+            bad.append(f"第 {i} 章的 kind「{kind}」不认识")
+            continue
+        if not title or "\n" in title or _GENERIC.fullmatch(title):
+            bad.append(f"第 {i} 章的标题「{title}」没有结论，改成一句判断")
+        if REF_RE.search(title) or audit_bare_numbers(title):
+            bad.append(f"第 {i} 章的标题里不要写数字")
+        if not _text(x.get("question")) or not 2 <= len(points) <= 5:
+            bad.append(f"第 {i} 章要有 question 和两到五个 points")
+        chs.append({"kind": kind, "title": title, "question": _text(x.get("question")), "points": points})
+    kinds = [c["kind"] for c in chs]
+    bad += [f"{k}（{KINDS[k].name}）要正好一章，现在 {kinds.count(k)} 章" for k in REQUIRED if kinds.count(k) != 1]
+    if not {"industry", "business"} & set(kinds):
+        bad.append("industry 和 business 至少要有一章")
+    titles = [c["title"] for c in chs]
+    if len(set(titles)) != len(titles) or FIRST_PAGE in titles:
+        bad.append("章节标题有重复，或用了首页的标题")
+    order = {k: i for i, k in enumerate(TAIL, 1)}
+    return sorted(chs, key=lambda c: order.get(c["kind"], 0)), bad      # 稳定排序：其余章节保持给入的顺序
+
+
+def thesis_md(t: dict) -> str:
+    """论点写成文字：给各章、总编、首页看，也写进 `写作记录.md`。"""
+    out = [f"**观点**：{t['view']}", "", "**三条理由**"]
+    out += [f"{i}. {r['claim']} 依据：{r['evidence']}" for i, r in enumerate(t["reasons"], 1)]
+    out += ["", "**关键争论**"]
+    for i, x in enumerate(t["debates"], 1):
+        out += [f"{i}. {x['question']}", f"   - 乐观一方：{x['bull']}", f"   - 谨慎一方：{x['bear']}",
+                f"   - 我们的看法：{x['our_view']}", f"   - 什么会证明我们错了：{x['wrong_if']}"]
+    out += ["", f"**和市场预期比**：{t['versus_market']['text']}", "", "**有日期的事件**"]
+    out += [f"- {c['date']}：{c['event']} 影响：{c['effect']}" for c in t["catalysts"]] or ["- 材料里没有写明日期的事件"]
+    out += ["", "**章节安排**"]
+    out += [f"{i}. {c['title']}（{KINDS[c['kind']].name}）：{c['question']} 要点：{'；'.join(c['points'])}"
+            for i, c in enumerate(t["chapters"], 1)]
+    return "\n".join(out)
+
+
+# ══ 二、分章写 ══
+
+def _chapter_prompt(t: dict, i: int, base: str, material: str, valuation: str) -> str:
+    c = t["chapters"][i]
+    k = KINDS[c["kind"]]
+    val = f"\n**估值结果**（已由模型算出，只能解释，不能改）\n{valuation}\n" if c["kind"] in TAIL else ""
+    return (f"你是分析师，负责研报中的一章。其他章节由别人同时写，你只写自己这一章。\n\n{PLACEHOLDER_RULES}\n{STYLE}\n"
+            f"**整份研报的论点和分工**\n{thesis_md(t)}\n\n"
+            f"**你写的这一章**：第 {i + 1} 章「{c['title']}」\n要回答的问题：{c['question']}\n"
+            "必须讲清的要点：\n" + "\n".join(f"- {p}" for p in c["points"])
+            + f"\n\n**{k.name}这类章节的要求**\n{k.brief}\n\n"
+            "**格式**\n"
+            f"- 第一行写 `## {c['title']}`，一字不改。需要分段时用 ### 小标题，小标题也写结论。不要再写别的 ## 标题。\n"
+            "- 要点相同的比较（各业务、各情形、各同行）用一张表，表后说明它意味着什么。\n"
+            "- 安排给别的章的要点，用到时一句带过，不展开。材料和论点有冲突时照材料写，并指出冲突。\n"
+            f"- {_DIRECT}\n{base}{val}\n{material}\n")
+
+
+def _h2(text: str) -> list[str]:
+    return [ln[3:].strip() for ln in text.splitlines() if ln.startswith("## ")]
+
+
+def check_section(raw: str, title: str, cat: FactCatalog, old: str = "") -> tuple[str | None, list[str]]:
+    """一章（或首页）：只有自己的标题、占位符与出处都过、没有内部说法。给了 `old` 时还要求不丢原稿的内容。"""
+    body = strip_preamble(raw).strip()
+    bad = _violations(body, cat)
+    if _h2(body) != [title] or not body.startswith(f"## {title}"):
+        bad.append(f"第一行必须是「## {title}」，并且全章只有这一个 ## 标题")
+    bad += _internal(body)
+    if old:
+        a, b = ({m.group(0) for m in REF_RE.finditer(x)} for x in (old, body))
+        if a and len(a & b) < KEEP_REFS * len(a):
+            bad.append("补写时丢掉了原稿的事实：" + "、".join(sorted(a - b)[:12]) + "。保留原有内容，只补缺的部分")
+    return body or None, bad
+
+
+# ══ 三、统稿 ══
+
+_EDITOR = f"""你是研报总编。各章由不同的人同时写成，现在由你统稿。你只改衔接和重复，不重写观点。
+
+{PLACEHOLDER_RULES}
+**要做的事**
+- 同一个事实、同一段道理在几章里重复讲的，留在最该讲的那一章，别处删掉或改成一句话带过。
+- 同一件事在各章说法不一致、称呼不统一的，改成一致，以材料依据更充分的为准。
+- 章与章接不上的，改开头或结尾的一句，说明它承接前面的哪个判断。
+- 读起来拗口、绕弯、说了等于没说的句子，改得直接一些。
+
+**不要做的事**
+- 不改数字引用的含义，不加新的事实，不把明确的判断改成两边都说。
+- 不删标题。删掉的句子不能超过全文的百分之十五。
+
+正文每句前有句号 [S1]、[S2]…。只输出改动，每条一行，不要输出全文：
+  改 S12: <改好的整句>
+  删 S12
+  增 S12后: <新增的整句>
+没有要改的，就只回复「无需改动」。
+"""
+
+
+def check_edits(raw: str, draft: str, titles: list[str], cat: FactCatalog) -> tuple[str | None, list[str]]:
+    if re.sub(r"[\s*。.]", "", raw) == "无需改动":
+        return draft, []
+    patches, bad = S.parse_patches(S.strip_labels(raw))
+    if not patches:
+        return None, ["没有读到改动。按「改 S12: …」「删 S12」「增 S12后: …」逐行写，或只回复「无需改动」"]
+    sents = S.split(draft)
+    cut = {p.target for p in patches if p.op == "删"}
+    if len(cut) > MAX_CUT * len(sents):
+        bad.append(f"删了 {len(cut)} 句，超过上限 {int(MAX_CUT * len(sents))} 句")
+    got = S.apply(draft, patches, named=set(range(1, len(sents) + 1)), allow_append=False)
+    bad += got.rejected
+    if _h2(got.text) != titles:
+        bad.append("章节标题不能改、不能删")
+    return got.text, bad + _violations(got.text, cat) + _internal(got.text)
+
+
+# ══ 四、深度检查 ══
+
+DIMS = {"complete": "内容完整：论点里的理由、争论和要点都讲到了，没有只提一句就过去的",
+        "logic": "逻辑连贯：前面的判断支撑后面的预测和估值，各章之间没有矛盾",
+        "assumption": "假设有理由：每个关键假设都说明了为什么取这个水平，三种情形差在哪里",
+        "cause": "讲清原因：说明了为什么会这样、能不能持续、对收入利润估值意味着什么，不是复述数字"}
+
+_DEPTH = f"""你是研究总监，检查这份研报写得够不够深。数字和出处由别的环节核对，这里不查。
+
+**四项各打 1 到 5 分**（3 分是合格，5 分是可以直接交给专业投资人）
+{chr(10).join(f"- {k}：{v}" for k, v in DIMS.items())}
+
+**打分的规矩**
+- 篇幅长短不计分。短而讲透的给高分，长而重复的要扣分。
+- 有依据的明确判断是优点，不要因为没有写另一面就扣分。
+- 只指出用现有材料能补上的缺口。材料里确实没有的，不算缺口。
+- 每条缺口写清哪一章、缺什么、该用哪份材料或哪个事实来补。不提措辞和排版。最多 8 条，没有就给空列表。
+
+只输出一个 JSON：
+{{"scores": {{"complete": 3, "logic": 3, "assumption": 3, "cause": 3}},
+ "reasons": {{"complete": "…", "logic": "…", "assumption": "…", "cause": "…"}},
+ "gaps": [{{"chapter": 2, "missing": "…", "use": "…"}}]}}
+"""
+
+
+def check_depth(raw: str, n: int) -> tuple[dict | None, list[str]]:
+    d = _json(raw)
+    if d is None:
+        return None, ["读不出 JSON，只输出一个完整的 JSON"]
+    bad = []
+    sc, why, gaps = d.get("scores"), d.get("reasons"), d.get("gaps")
+    sc, why = sc if isinstance(sc, dict) else {}, why if isinstance(why, dict) else {}
+    for k in DIMS:
+        if type(sc.get(k)) is not int or not 1 <= sc[k] <= 5:
+            bad.append(f"scores.{k} 要写 1 到 5 的整数")
+    if not isinstance(gaps, list):
+        return None, bad + ["缺 gaps，没有缺口就写空列表"]
+    out = []
+    for i, g in enumerate(gaps, 1):
+        ok = isinstance(g, dict) and type(g.get("chapter")) is int and 1 <= g["chapter"] <= n and _text(g.get("missing"))
+        if not ok:
+            bad.append(f"第 {i} 条缺口要写 chapter（1 到 {n}）和 missing")
+            continue
+        out.append({"chapter": g["chapter"], "missing": _text(g["missing"]), "use": _text(g.get("use"))})
+    return {"scores": {k: sc.get(k) for k in DIMS}, "reasons": {k: _text(why.get(k)) for k in DIMS}, "gaps": out[:8]}, bad
+
+
+def _fill_prompt(chapter_prompt: str, old: str, gaps: list[dict]) -> str:
+    return (f"{chapter_prompt}\n\n---\n**这一章已经写好一稿，研究总监认为还不够深。请补上缺的内容。**\n\n**原稿**\n{old}\n\n"
+            "**要补的**\n" + "\n".join(f"- {g['missing']}" + (f"（可以用：{g['use']}）" if g["use"] else "") for g in gaps)
+            + "\n\n原稿里成立的内容和数字引用都保留，只补缺的，不重复已经说过的话。"
+            "材料不足以补上的，写清楚缺什么，不要编。输出补好的完整一章。\n")
+
+
+def split_chapters(text: str) -> list[str]:
+    """正文按 ## 标题切开，拼回去逐字相同。"""
+    return [p for p in re.split(r"(?m)^(?=## )", text) if p.strip()]
+
+
+# ══ 五、首页 ══
+
+_FIRST = f"""你是首席分析师。研报正文已经定稿，现在写首页。很多读者只看这一页。
+
+{PLACEHOLDER_RULES}
+{STYLE}
+**首页写这几件事，按这个顺序**
+1. 观点：一两句话，直接说判断和最关键的变量。
+2. 三条理由：每条先写结论，再写最有力的一个证据。
+3. 三种情形的每股价值和现价的比较：一张小表，写明每种情形的收入增速、毛利率；估值倍数只有估值结果里有才写。
+4. 和市场预期差在哪里。没有市场预期数据就用一句话写明没有。
+5. 接下来有日期的事件。没有就不写这一项。
+6. 什么情况会证明我们错了：一两条。
+
+- 首页是正文的提炼：每个判断和数字都要在正文或估值结果里找得到，不写新东西。
+- 第一行写 `## {FIRST_PAGE}`，不要再写别的 ## 标题。控制在一页以内。
+- {_DIRECT}
+"""
+
+
+def check_first(raw: str, cat: FactCatalog, known: str) -> tuple[str | None, list[str]]:
+    body, bad = check_section(raw, FIRST_PAGE, cat)
+    have = {(m.group(2), m.group(3)) for m in REF_RE.finditer(known)}
+    new = [m.group(0) for m in REF_RE.finditer(body or "") if (m.group(2), m.group(3)) not in have]
+    if new:
+        bad.append("首页引用了正文和估值结果里没有的数字：" + "、".join(dict.fromkeys(new)))
+    return body, bad
+
+
+# ══ 整个流程 ══
+
+def write_report(cat: FactCatalog, client: Client, *, code: str, period: str, as_of: date, context: str,
+                 valuation: str, out: Path | None, model: str = "", notes: list[str] | None = None) -> str:
+    """写出整份正文（首页在最前）。论点、分章、首页写不成抛 `AnalystRefused`；登录、额度问题原样抛出，
+    已做完的都已存下。`notes` 收说明：哪一步没做成、沿用了上次的哪几步。"""
+    from ir_agent import shared
+    notes = notes if notes is not None else []
+    # 材料会话只对「整份材料」有用；各章只带一部分，直接用原客户端
+    plain = client.inner if shared.is_shared(client) else client
+    store = parallel.Store(Path(out) / STORE) if out is not None else None
+    reused: list[str] = []
+
+    def job(name: str, prompt: str, check, talk: Client = plain) -> parallel.Job:
+        return parallel.Job(name, fingerprint(model, prompt), lambda: _ask(talk, prompt, check, name))
+
+    def run(jobs: list[parallel.Job], *, need: bool = True) -> dict:
+        got = parallel.run(jobs, store=store, label="研报·")
+        reused.extend(got.reused)
+        for e in got.failed.values():
+            if need or not isinstance(e, AnalystRefused):
+                raise e
+        for n, e in got.failed.items():
+            notes.append(f"分章写作：{n}没有做成，保留上一稿（{str(e)[:160]}）")
+        return got.results
+
+    base = f"\n**标的**：{code}　**报告期**：{period}　**分析时点**：{as_of}\n{_facts(cat)}{_sources(cat)}"
+
+    print("定论点…", file=sys.stderr)
+    prompt = f"{_THESIS}{base}\n**估值结果**\n{valuation}\n\n{context}\n"
+    given = f"{context}\n{valuation}"
+    t = run([job("定论点", prompt, lambda raw: check_thesis(raw, cat, as_of, given), client)])["定论点"]
+    chs = t["chapters"]
+    titles = [c["title"] for c in chs]
+
+    print(f"分 {len(chs)} 章写…", file=sys.stderr)
+    prompts = [_chapter_prompt(t, i, base, pick(context, c["kind"]), valuation) for i, c in enumerate(chs)]
+    names = [f"第 {i} 章 {x}" for i, x in enumerate(titles, 1)]
+    got = run([job(n, p, lambda raw, x=x: check_section(raw, x, cat)) for n, p, x in zip(names, prompts, titles)])
+    body = "\n\n".join(got[n] for n in names) + "\n"
+
+    print("统稿…", file=sys.stderr)
+    prompt = f"{_EDITOR}\n**论点和分工**\n{thesis_md(t)}\n{_facts(cat)}\n**正文（已编句号）**\n{S.numbered(body)}\n"
+    body = run([job("统稿", prompt, lambda raw: check_edits(raw, body, titles, cat))], need=False).get("统稿", body)
+
+    print("深度检查…", file=sys.stderr)
+    prompt = (f"{_DEPTH}\n**这份研报要讲清的论点和各章要点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n{context}\n"
+              f"\n**待检查的正文**\n{body}\n")
+    depth = run([job("深度检查", prompt, lambda raw: check_depth(raw, len(chs)), client)], need=False).get("深度检查")
+    gaps = depth["gaps"] if depth else []
+    if gaps:
+        parts, jobs = split_chapters(body), []
+        for i in sorted({g["chapter"] - 1 for g in gaps}):
+            p = _fill_prompt(prompts[i], parts[i], [g for g in gaps if g["chapter"] == i + 1])
+            jobs.append((i, job(f"补写第 {i + 1} 章", p,
+                                lambda raw, i=i: check_section(raw, titles[i], cat, old=parts[i]))))
+        print(f"补写 {len(jobs)} 章…", file=sys.stderr)
+        done = run([j for _, j in jobs], need=False)
+        body = "\n\n".join(done.get(f"补写第 {i + 1} 章", p).strip() for i, p in enumerate(parts)) + "\n"
+
+    print("写首页…", file=sys.stderr)
+    prompt = f"{_FIRST}{base}\n**论点**\n{thesis_md(t)}\n\n**估值结果**\n{valuation}\n\n**定稿的正文**\n{body}\n"
+    known = f"{body}\n{valuation}"
+    first = run([job("首页", prompt, lambda raw: check_first(raw, cat, known))])["首页"]
+    full = f"{first}\n\n{body}"
+    if hard := [v for v in _violations(full, cat) if not is_cosmetic(v)]:      # 各段都过了，合起来也要过
+        raise AnalystRefused(f"合成全文后核对没过：{'；'.join(hard)}", raw=full)
+    if reused:
+        notes.append(f"分章写作：沿用上次已完成的{'、'.join(reused)}（不再调用模型）")
+    if out is not None:
+        (Path(out) / RECORD).write_text(record_md(t, depth, notes), encoding="utf-8")
+    return full
+
+
+def record_md(t: dict, depth: dict | None, notes: list[str]) -> str:
+    out = ["# 写作记录", "", "## 论点和分工", "", thesis_md(t), "", "## 深度检查", ""]
+    if depth is None:
+        out.append("没有做成。")
+    else:
+        out.append("打分针对补写之前的稿子，满分 5 分，篇幅不计分。")
+        out += [""] + [f"- {DIMS[k].split('：')[0]}：{depth['scores'][k]} 分。{depth['reasons'][k]}" for k in DIMS]
+        out += ["", "**补写要求**"] + ([f"- 第 {g['chapter']} 章：{g['missing']}" for g in depth["gaps"]] or ["- 无"])
+    if notes:
+        out += ["", "## 说明", ""] + [f"- {n}" for n in notes]
+    return "\n".join(out) + "\n"
